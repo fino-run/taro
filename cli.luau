@@ -334,6 +334,7 @@ end
 local function locateError(message: string, maps: {[string]: any}): string
 	return (message:gsub('%[string "(.-)"%]:(%d+):', function(name: string, row: string)
 		local map = maps[name]
+		name = name:gsub("^repl#%d+$", "repl")
 		local line, column
 		if map then
 			line, column = taro.locate(map, tonumber(row) :: number, 1)
@@ -430,7 +431,9 @@ loadFile = function(path: string, script: boolean?): (...any) -> ...any
 		code = fs.readFile(path)
 	end
 	local environment = runtimeGlobals(if script then inputGlobals() else {}, path)
-	return luau.load(code, { debugName = path, environment = environment })
+	-- "=" shows the rest as it is. Without it, Luau shows a name that starts with "@", such as
+	-- @taro/core, without the [string "..."] that locateError looks for.
+	return luau.load(code, { debugName = ('=[string "%s"]'):format(path), environment = environment })
 end
 
 -- Values from `first` on, as the REPL shows them: strings quoted, separated by tabs.
@@ -466,7 +469,8 @@ end
 
 if command == "repl" then
 	local state: taro.Repl = { bindings = {}, macros = {} }
-	local environment = { __taro_repl = {}, require = requireFrom("repl") }
+	local environment = runtimeGlobals({ __taro_repl = {} }, "repl")
+	local inputs = 0
 	stdio.write("Taro " .. version .. " (Ctrl-D to exit)\n")
 	local buffer = ""
 	while true do
@@ -492,11 +496,16 @@ if command == "repl" then
 			stdio.ewrite(tostring(code) .. "\n")
 			continue
 		end
+		-- Each input has its own chunk name, since a later input can call a function from an
+		-- earlier one. locateError shows them all as "repl".
+		inputs += 1
+		local name = "repl#" .. inputs
+		maps[name] = map
 		local results = table.pack(pcall(function()
-			return luau.load(code, { debugName = "repl", environment = environment })()
+			return luau.load(code, { debugName = name, environment = environment })()
 		end))
 		if not results[1] then
-			stdio.ewrite(locateError(tostring(results[2]), { repl = map }) .. "\n")
+			stdio.ewrite(locateError(tostring(results[2]), maps) .. "\n")
 		elseif results.n > 1 then
 			stdio.write(shownValues(results, 2) .. "\n")
 		end

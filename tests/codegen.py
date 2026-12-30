@@ -659,6 +659,33 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("cannot find module ./missing", result.stderr)
 
+    def test_library_errors(self):
+        # Luau shows a chunk name that starts with @ or = without the [string "..."] around it.
+        # An error in a library, or in a module under a directory named so, still names its .taro line.
+        lines = (ROOT / "lib/core.taro").read_text(encoding="utf-8").splitlines()
+        row = next(at for at, line in enumerate(lines, 1) if "(tset result i (f x))" in line)
+        column = lines[row - 1].index("(tset") + 1
+        message = f"@taro/core:{row}:{column}: attempt to call a number value\n"
+        main = self.directory / "main.taro"
+        main.write_bytes(b"(local c (require :@taro/core))\n(print (pcall c.map 5 [1]))\n(c.map 5 [1])\n")
+        result = run("lune", "run", "cli.luau", main, check=False)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, f"false {message}", message))
+        result = run("lune", "run", "cli.luau", "repl", input="((. (require :@taro/core) :map) 5 [1])\n")
+        self.assertEqual(result.stderr, message)
+        # Each REPL input has its own lines: an error in a function from an earlier input names
+        # its line there, uncaught or caught by pcall.
+        session = '(fn g []\n (local a 1)\n (error "gg"))\n(do (print 1)\n (print 2)\n (print (pcall g))\n (g))\n'
+        result = run("lune", "run", "cli.luau", "repl", input=session)
+        self.assertIn("false repl:3:2: gg\n", result.stdout)
+        self.assertEqual(result.stderr, "repl:3:2: gg\n")
+        for name in ("@lib", "=lib"):
+            (self.directory / name).mkdir()
+            (self.directory / name / "a.taro").write_bytes(b'(local M {})\n(fn M.boom []\n\n  (error "x"))\nM\n')
+            main.write_bytes(f"(local a (require :./{name}/a))\n(a.boom)\n".encode())
+            result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), "main.taro"],
+                                    cwd=self.directory, text=True, capture_output=True)
+            self.assertEqual((result.returncode, result.stderr), (1, f"{name}/a.taro:4:3: x\n"))
+
     def test_caught_errors(self):
         # pcall and xpcall see errors at .taro lines, in the program and in modules it requires.
         (self.directory / "lib.taro").write_text(

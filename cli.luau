@@ -430,7 +430,9 @@ loadFile = function(path: string, script: boolean?): (...any) -> ...any
 		code = fs.readFile(path)
 	end
 	local environment = runtimeGlobals(if script then inputGlobals() else {}, path)
-	return luau.load(code, { debugName = path, environment = environment })
+	-- "=" shows the rest as it is. Without it, Luau shows a name that starts with "@", such as
+	-- @taro/core, without the [string "..."] that locateError looks for.
+	return luau.load(code, { debugName = ('=[string "%s"]'):format(path), environment = environment })
 end
 
 -- Values from `first` on, as the REPL shows them: strings quoted, separated by tabs.
@@ -492,11 +494,12 @@ if command == "repl" then
 			stdio.ewrite(tostring(code) .. "\n")
 			continue
 		end
+		maps.repl = map
 		local results = table.pack(pcall(function()
 			return luau.load(code, { debugName = "repl", environment = environment })()
 		end))
 		if not results[1] then
-			stdio.ewrite(locateError(tostring(results[2]), { repl = map }) .. "\n")
+			stdio.ewrite(locateError(tostring(results[2]), maps) .. "\n")
 		elseif results.n > 1 then
 			stdio.write(shownValues(results, 2) .. "\n")
 		end

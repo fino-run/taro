@@ -916,8 +916,11 @@ local analyzerArgs = { "--formatter=gnu" }
 for _, target in targets do
 	table.insert(analyzerArgs, target)
 end
-local analyzed = process.exec("luau-analyze", analyzerArgs, { cwd = mirror })
+local ok, analyzed = pcall(process.exec, "luau-analyze", analyzerArgs, { cwd = mirror })
 cleanup()
+if not ok then
+	exitWith("taro check could not run luau-analyze; put it on PATH (install Luau or run `rokit install` in a checkout)", 2)
+end
 
 -- luau-analyze --formatter=gnu prints "file:line.column-line.column: Kind: message", and a
 -- long message continues on the lines after it. It names a target as it was given, and a

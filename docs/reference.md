@@ -560,7 +560,7 @@ As in Luau, the last argument of a call and the last item of an array keep every
 
 Anywhere else, `(values x)` with one value is just `x`, and `(values a b)` is a compile error. A call that is an earlier argument, an earlier item, or an operand produces one value. `values` and `pick-values` are reserved and cannot be local names.
 
-Declare several results with a type pack: `(fn divmod [a: number b: number] -> (values number number) ...)` gives `: (number, number)`. The last type in a pack or in a function type's arguments can be variadic: `(-> [number ...string] (values ...number))` gives `((number, ...string) -> (...number))`.
+Declare several results with a type pack: `(fn divmod [a: number b: number] -> (values number number) ...)` gives `: (number, number)`. The last type in a pack or in a function type's arguments can be variadic: `(-> [number ...string] (values ...number))` gives `((number, ...string) -> (...number))`. The empty pack `(values)` is the result of a function that returns nothing: `(-> [number] (values))` gives `((number) -> ())`.
 
 ## Pattern matching
 
@@ -707,10 +707,12 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 | Diagnostic | Source | Fix |
 | --- | --- | --- |
 | `Expected this to be 'string', but got 'nil'` | A function that gives a string in one branch and `nil` in another, such as `(case x :a "one" _ nil)` or a `when` whose body has several forms. Luau takes the first `return` as the result type | Declare the result: `(fn f [x: string] -> string? ...)` |
-| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` or a declared `-> nil` gives the same error | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)` ([#106](https://github.com/joshrotenberg/taro/issues/106)) |
+| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` gives the same error, and so does a body like this for a type whose result is `(values)` | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/joshrotenberg/taro/issues/106)) |
+| `Expected this to be 'nil', but got '()'` | A result declared as `nil` for a function that ends in a call that returns nothing, such as `(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))` or `(fn f [x: number] -> nil (print x))` | Declare the empty pack: `(-> [number] (values))`, `(fn f [x: number] -> (values) (print x))`. Or keep `nil` and end the function with `nil` |
 | `Expected the indexer result to be exactly { kind: string, value: number }` | `(table.insert toks {:kind :num :value 1})`, where `toks` is `[Token]` and `Token` is a union of tables with a singleton `kind`. Luau infers `kind: string` for the literal | Give the literal a typed place first: `(local t: Token {:kind :num :value 1})`, or pass it to `(fn push [t: Token] (table.insert toks t))` |
 | `Operator '+' could not be applied` to an `unknown` operand, `Consider annotating the return`, `Consider placing the following annotations on the arguments` | A hash function that applies arithmetic or `..` to its arguments, passed to a generic function, such as `(c.map #(* 2 $.n) xs)`, `(c.reduce #(+ $1 $2.n) 0 xs)` or `(c.sort-by #(- $.n) xs)`. Luau does not infer a function literal's parameters from the generic function's other arguments | Type the parameters: `(c.map (fn [x: Item] (* 2 x.n)) xs)` |
 | `Operator '#' could not be applied to operand of type unknown` | `(local empty? #(= 0 (# $)))`: a hash function without a typed place | Type the local, `(local empty?: (-> [[any]] boolean) #(= 0 (# $)))`, or write `(fn empty? [xs: [any]] ...)` |
+| `Expected this to be 'number', but got 'unknown'` | A hash function without a typed place that indexes an array with its argument, such as `(local name #(. names $))` or the table field `{:name #(. names $)}` | Cast the argument, `{:name #(. names (:: $ number))}`, or write `(fn [i: number] (. names i))` |
 | `Operator '+' could not be applied to operands of types unknown and number` | The values of a table that starts empty and is filled later, such as `(local m {})` followed by `(set m.a 1)`, or `(doto {} (tset :a 1))` | Type the table: `(local m: {[string] number} {})` |
 | `Cannot iterate over a table without indexer` | `(each [k v {:a 1}] ...)`: a table literal has no indexer type | `(each [k v (pairs {:a 1})] ...)`, or a table typed with an indexer, such as `{[string] number}` |
 | `` op: string & ~"=" `` in a type that `is not a subtype of` the declared one | `(set lhs {:kind :bin : op ...})` where a test such as `(= op :=)` has narrowed `op`: the table takes the narrowed type | Bind the table to a typed local first, `(local node: Node {:kind :bin : op ...})`, then `(set lhs node)` |
@@ -843,13 +845,13 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 <!-- doctest: (local xs [10 20]) (local n 1) -->
 | Taro | Luau | Instead of | What the guess does |
 | --- | --- | --- | --- |
-| `[number]` | `{number}` | `{number}` | `record type expects field/type pairs` ([#128](https://github.com/joshrotenberg/taro/issues/128)) |
-| `{:name string}` | `{name: string}` | `{name: string}` | `expected a record field such as :name` |
-| `{[string] number}` | `{[string]: number}` | `{[string]: number}` | `record type expects field/type pairs` ([#128](https://github.com/joshrotenberg/taro/issues/128)) |
-| `(\| number string)` | `(number \| string)` | `number \| string` | `local expects exactly one value` ([#128](https://github.com/joshrotenberg/taro/issues/128)) |
+| `[number]` | `{number}` | `{number}` | `record type expects field/type pairs; an array of number is [number]` |
+| `{:name string}` | `{name: string}` | `{name: string}` | `expected a record field such as :name; a field is written :name string` |
+| `{[string] number}` | `{[string]: number}` | `{[string]: number}` | `record type expects field/type pairs; an indexer is written {[string] number}` |
+| `(\| number string)` | `(number \| string)` | `number \| string` | `a union is written (\| number string)` |
 | `(\| [number] nil)` | `({number} \| nil)` | `[number]?` | `unexpected ? after ]; write an optional array, record or type form as (\| T nil)` |
-| `(-> [number] string)` | `((number) -> string)` | `(number) -> string` | `invalid type form number` ([#128](https://github.com/joshrotenberg/taro/issues/128)) |
-| `(of Box number)` | `Box<number>` | `Box<number>` | `expected a Luau type name`. `<T>` only declares type parameters, as in `(type-alias Box<T> ...)` |
+| `(-> [number] string)` | `((number) -> string)` | `(number) -> string` | `a function type is written (-> [number] string)` |
+| `(of Box number)` | `Box<number>` | `Box<number>` | `expected a Luau type name; a generic type is written (of Box number)`. `<T>` only declares type parameters, as in `(type-alias Box<T> ...)` |
 | `(fn f [x: number] -> number x)` | `local function f(x: number): number` | `(fn f [x: number]: number ...)` | `invalid or unbound symbol :` |
 | `(:: n number)` | `(n :: number)` | `(n :: number)` | Calls `n`: `::` reads as the keyword `:` |
 | `(# xs)` | `(# xs)` | `#xs` | A hash function that returns `xs` |

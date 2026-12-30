@@ -672,6 +672,12 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (1, f"false {message}", message))
         result = run("lune", "run", "cli.luau", "repl", input="((. (require :@taro/core) :map) 5 [1])\n")
         self.assertEqual(result.stderr, message)
+        # Each REPL input has its own lines: an error in a function from an earlier input names
+        # its line there, uncaught or caught by pcall.
+        session = '(fn g []\n (local a 1)\n (error "gg"))\n(do (print 1)\n (print 2)\n (print (pcall g))\n (g))\n'
+        result = run("lune", "run", "cli.luau", "repl", input=session)
+        self.assertIn("false repl:3:2: gg\n", result.stdout)
+        self.assertEqual(result.stderr, "repl:3:2: gg\n")
         for name in ("@lib", "=lib"):
             (self.directory / name).mkdir()
             (self.directory / name / "a.taro").write_bytes(b'(local M {})\n(fn M.boom []\n\n  (error "x"))\nM\n')

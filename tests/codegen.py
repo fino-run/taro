@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 
@@ -2650,6 +2652,218 @@ class CodegenTests(unittest.TestCase):
         (self.directory / "tasks.taro").write_text('(task :hi "Greets" (print "hi" ...))\n')
         self.assertEqual(run(binary, "task", "hi", "you", cwd=self.directory).stdout, "hi you\n")
         run(binary, "check", "examples/inventory")
+
+    # An MCP server with the tools of a JSON file, in pages of two. A call gives its message back, or
+    # does what the tool's name says. It writes the file `ended` when its input ends.
+    MCP_SERVER = textwrap.dedent("""
+        import json, sys, time
+        tools = json.load(open(sys.argv[1], encoding="utf-8"))
+        for line in sys.stdin:
+            message = json.loads(line)
+            if "id" not in message:
+                continue
+            method, params = message["method"], message.get("params", {})
+            if method == "initialize":
+                print("starting", flush=True)
+                result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "fake", "version": "1.2"}}
+            elif method == "tools/list":
+                start = int(params.get("cursor", 0))
+                result = {"tools": tools[start:start + 2]}
+                if start + 2 < len(tools):
+                    result["nextCursor"] = str(start + 2)
+            elif params["name"] == "fail":
+                result = {"content": [{"type": "text", "text": "no such file"}], "isError": True}
+            elif params["name"] == "exit":
+                sys.exit("out of memory")
+            elif params["name"] == "sleep":
+                time.sleep(30)
+            else:
+                # A request of the server's own, which the client has to answer first.
+                print(json.dumps({"jsonrpc": "2.0", "id": "ask", "method": "ping"}), flush=True)
+                assert json.loads(sys.stdin.readline())["result"] == {}
+                result = {"content": [{"type": "text", "text": line.strip()}], "structuredContent": params["arguments"]}
+            print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+        open("ended", "w").close()
+    """)
+
+    def mcp_server(self, tools):
+        (self.directory / "server.py").write_text(self.MCP_SERVER)
+        (self.directory / "tools.json").write_text(json.dumps(tools))
+        return [sys.executable, "server.py", "tools.json"]
+
+    @staticmethod
+    def tool(name, properties=None, required=(), **more):
+        return {"name": name, "inputSchema": {"type": "object", "properties": properties or {}, "required": list(required)}, **more}
+
+    def test_add_mcp(self):
+        # A module with a typed function for each tool of an MCP server (#216).
+        def taro(*args, check=True):
+            return run("lune", "run", ROOT / "cli.luau", *args, check=check, cwd=self.directory)
+
+        node = {"type": "object", "properties": {"name": {"type": "string"}, "kids": {"type": "array", "items": {"$ref": "#/$defs/Node"}}},
+                "required": ["name"]}
+        tools = [
+            self.tool("read_file", {"path": {"type": "string", "description": 'The "path"'}, "head": {"type": "integer", "minimum": 1, "default": 5}},
+                      ["path"], description="Reads a file.\n\nSays (print) and \"quotes\" \\ too.\n"),
+            self.tool("a/b", {"x-y": {"type": "string"}, "a b": {"enum": ["p", "q", 1]}, "end": {"type": ["string", "null"]}}, ["x-y"]),
+            self.tool("a.b"), self.tool("a-b"), self.tool("end"), self.tool("1st"), self.tool("\u03bb"), self.tool("with-client"),
+            {**self.tool("tree", {"node": {"$ref": "#/$defs/Node"}, "at": {"anyOf": [{"type": "number"}, node]}}, ["node"]),
+             "outputSchema": self.tool("", {"node": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}, ["node"])["inputSchema"]},
+            self.tool("lists", {"names": {"type": "array", "items": {"type": "string"}}, "counts": {"type": "object", "additionalProperties": {"type": "integer"}}},
+                      ["names"]),
+        ]
+        tools[8]["inputSchema"]["$defs"] = {"Node": node}
+        command = self.mcp_server(tools)
+        self.assertEqual(taro("add", "mcp", "lib/m.taro", *command).stdout, "lib/m.taro: 10 tools\n")
+        module = self.directory / "lib/m.taro"
+        text = module.read_text(encoding="utf-8")
+        for part in [
+            '  {:path (where string {:doc "The \\"path\\""})\n   :head (where int? {:min 1 :doc "Default: 5"})})',
+            '  "Reads a file.\n\nSays (print) and \\"quotes\\" \\\\ too."\n',
+            '  {:x-y string\n   "a b" (| :p :q 1 nil)\n   :end string?})',
+            '  {:node TreeNode\n   :at (| number {:name string\n                  :kids (| [TreeNode] nil)} nil)}\n  TreeNode\n  {:name string\n   :kids (| [TreeNode] nil)})',
+            "(defschema TreeResult\n  {:node {:name string}})",
+            "  {:names [string]\n   :counts (| {[string] int} nil)})",
+            "(fn M.a-b [client: mcp.Client] -> mcp.Reply\n", "(fn M.a-b-2 [client", "(fn M.a-b-3<A> [client", "(fn M.end [client",
+            "(fn M.tool-1st [client", "(fn M.tool [client", "(fn M.with-client-2 [client",
+        ]:
+            self.assertIn(part, text)
+        self.assertEqual(taro("fmt", "--check", "lib/m.taro").stdout, "")
+
+        target = self.directory / "main.taro"
+        good = textwrap.dedent("""
+            (local m (require :./lib/m))
+            (print (m.with-client
+              (fn [client]
+                (print client.name client.version (# (client.list-tools)))
+                (print (. (m.read_file client {:path "a" :head 2}) :text))
+                (print (. (m.lists client {:names [] :counts {}}) :text))
+                (print (. (m.a-b client) :text))
+                (local tree (m.tree client {:node {:name "r" :kids [{:name "k" :kids []}]}}))
+                (local name: string tree.node.name)
+                (print name)
+                (print (pcall (fn [] (m.read_file client {:path "a" :head 0}))))
+                (print (pcall (fn [] (m.read_file client (:: {:pth "a"} any)))))
+                (values 1 "two"))))
+            (m.with-client (fn [client] (print (. (m.a-b-3 client {:x-y "1" "a b" :q}) :text))) {:timeout 20})
+        """)
+        target.write_text(good)
+        self.assertEqual(self.check(target), [])
+        expected = [
+            "fake 1.2 10",
+            {"path": "a", "head": 2}, {"names": [], "counts": {}}, {}, "r",
+            "false main.taro:12:26: read_file: head: expected an integer of at least 1, got 0",
+            "false main.taro:13:26: read_file: path: missing; expected a string",
+            "1 two",
+            {"x-y": "1", "a b": "q"},
+        ]
+        def shown(output):
+            return [json.loads(line)["params"]["arguments"] if line.startswith("{") else line for line in output.splitlines()]
+        self.assertEqual(shown(taro("main.taro").stdout), expected)
+        self.assertTrue((self.directory / "ended").exists())
+        # What `build` writes runs without taro, and ends when the script does.
+        taro("build", ".", "-o", "out")
+        started = time.monotonic()
+        built = run("lune", "run", "out/main.luau", cwd=self.directory).stdout
+        self.assertEqual([line for line in shown(built) if not str(line).startswith("false")],
+                         [line for line in expected if not str(line).startswith("false")])
+        self.assertLess(time.monotonic() - started, 15)
+
+        for call, message in [
+            ('(m.read_file client {:path "a" :haed 5})', "unknown field :haed; did you mean :head?"),
+            ("(m.read_file client {:head 5})", "missing field :path, string"),
+            ('(m.read_file client {:path "a" :head "5"})', "field :head is (| number nil), got string"),
+            ('(m.lists client {:names ["a"] :zz 1})', "unknown field :zz; the fields are :counts :names"),
+            ('(m.tree client {:node {:name "a" :kids [{:nme "b"}]}})', "in :node :kids: unknown field :nme; did you mean :name?"),
+            ('(m.a-b-3 client {:x-y "a" "a b" :r})', "field :a b is (| (| :p :q number) nil), got :r"),
+        ]:
+            with self.subTest(call=call):
+                target.write_text(f"(local m (require :./lib/m))\n(m.with-client (fn [client]\n{call}\nnil))\n")
+                self.assertEqual(self.check(target), [f"3:1: TypeError: {message}"])
+        target.write_text("(local m (require :./lib/m))\n(m.with-client (fn [client] nil) {:timeuot 5})\n")
+        self.assertEqual(self.check(target), ["2:1: TypeError: unknown field :timeuot; did you mean :timeout?"])
+        target.unlink()
+
+        # Without a command, it asks the same server and shows what changed.
+        self.assertEqual(taro("add", "mcp", "lib/m.taro").stdout, "lib/m.taro: 10 tools, no changes\n")
+        self.assertEqual(module.read_text(encoding="utf-8"), text)
+        tools[0]["inputSchema"]["required"].append("head")
+        tools[2] = self.tool("fresh")
+        self.mcp_server(tools)
+        self.assertEqual(taro("add", "mcp", "lib/m.taro").stdout, textwrap.dedent("""\
+            lib/m.taro: 10 tools, 1 new, 1 gone, 2 changed
+            new: fresh
+            gone: a.b
+            changed: a/b
+              - (defschema AB3Args
+              - (fn M.a-b-3<A> [client: mcp.Client args: (| A AB3Args)]
+              -   -> (of s.Exact AB3Args A mcp.Reply)
+              -   (mcp.call client "a/b" args AB3Args nil))
+              + (defschema AB2Args
+              + (fn M.a-b-2<A> [client: mcp.Client args: (| A AB2Args)]
+              +   -> (of s.Exact AB2Args A mcp.Reply)
+              +   (mcp.call client "a/b" args AB2Args nil))
+            changed: read_file
+              -    :head (where int? {:min 1 :doc "Default: 5"})})
+              +    :head (where int {:min 1 :doc "Default: 5"})})
+        """))
+
+        # A module that was not written by the command stays as it is.
+        (self.directory / "mine.taro").write_text("(local x 1)\n")
+        for args, message in [
+            (["mine.taro", *command], "mine.taro was not written by taro add mcp; name another file"),
+            (["new.taro"], "give the command that starts the server after the file"),
+            (["new.luau", *command], "new.luau is not the name of a .taro file"),
+        ]:
+            result = taro("add", "mcp", *args, check=False)
+            self.assertEqual((result.returncode, result.stderr), (1, f"taro add mcp: {message}\n"))
+        result = taro("add", "mcp", "lib/m.taro", "no-such-program", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no-such-program", result.stderr)
+        self.assertIn('"fresh"', module.read_text(encoding="utf-8"))
+
+    def test_add_mcp_with_many_tools(self):
+        # Each schema is a local, and a Luau function has 200 at most.
+        tools = [self.tool(f"tool_{i}", {"a": {"type": "string"}, "b": {"type": "integer"}}, ["a"]) for i in range(220)]
+        command = self.mcp_server(tools)
+        run("lune", "run", ROOT / "cli.luau", "add", "mcp", "m.taro", *command, cwd=self.directory)
+        target = self.directory / "main.taro"
+        target.write_text(textwrap.dedent("""\
+            (local m (require :./m))
+            (m.with-client (fn [client]
+              (print (. (m.tool_219 client {:a "x"}) :structured :a))
+              (m.tool_1 client {:a "x" :c 1})
+              nil))
+        """))
+        self.assertEqual(self.check(target), ["4:3: TypeError: unknown field :c; the fields are :a :b"])
+        self.assertEqual(run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout, "x\n")
+
+    def test_mcp_client_errors(self):
+        command = [json.dumps(part) for part in self.mcp_server([self.tool("echo")])]
+        server = f":command {command[0]} :args [{' '.join(command[1:])}]"
+        (self.directory / "main.taro").write_text(textwrap.dedent(f"""\
+            (local mcp (require :@taro/mcp))
+            (fn try [use: any] (print (. (string.split (tostring (select 2 (pcall mcp.with-client {{{server} :timeout 5}} use))) "\\n") 1)))
+            (try (fn [client] (client.call-tool :sleep {{}})))
+            (try (fn [client] (client.call-tool :exit {{}})))
+            (try (fn [client] (print (. (client.call-tool :fail) :failed)) (error "mine" 0)))
+            (try (fn [client] (mcp.call client :fail nil nil nil)))
+            (var kept: any nil)
+            (mcp.with-client {{{server}}} (fn [client] (set kept client)))
+            (print (pcall kept.list-tools))
+        """))
+        started = time.monotonic()
+        result = run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory)
+        shown = " ".join([sys.executable, "server.py", "tools.json"])
+        self.assertEqual(result.stdout.splitlines(), [
+            f"the MCP server {shown} did not answer in 5 seconds",
+            f"the MCP server {shown} stopped" + ("" if os.name == "nt" else ":"),
+            "true",
+            "mine",
+            "fail: no such file",
+            "false the MCP client is closed; use it inside the function given to with-client",
+        ])
+        self.assertLess(time.monotonic() - started, 25)
 
     def test_type_errors(self):
         for program in [

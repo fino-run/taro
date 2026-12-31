@@ -25,6 +25,7 @@ git config core.hooksPath .githooks
 | --- | --- |
 | `src/reader.luau` | Reader: source text to nodes with line and column |
 | `src/types.luau` | Type syntax to [Luau](https://luau.org) type annotations |
+| `src/mcp.luau` | The module that `taro add mcp` writes |
 | `src/macros.luau` | Forms and helper functions for macro code at compile time |
 | `src/signatures.luau` | The declared types of functions, read from their source |
 | `src/format.luau` | Formatter for `taro fmt` |

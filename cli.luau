@@ -12,6 +12,7 @@ local Paths = require("./src/paths")
 local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
 local Scaffold = require("./src/scaffold")
+local Mcp = require("./src/mcp")
 local Tags = require("./src/tags")
 
 -- The release workflow checks that a v* tag matches this.
@@ -49,6 +50,10 @@ Usage:
                                                 naming each task and sh! command on stderr
   taro new [--lib] <directory>                  Create a project, an application or with --lib a
                                                 library, named after the directory
+  taro add mcp <file.taro> [<command> ...]
+                                                Write a module with a typed function for each tool of
+                                                the MCP server that the command starts; without a
+                                                command, update the file and show what changed
   taro --version                                Print the version
 
 A command name wins over a file of the same name: `taro ./test` runs a file named test.
@@ -77,7 +82,7 @@ end
 local args = table.clone(process.args)
 -- Without a command, a file runs, -c compiles it, -e runs code, and no file starts the REPL.
 local command = "default"
-local commands = { new = true, build = true, check = true, run = true, repl = true, fmt = true, test = true, task = true, tasks = true }
+local commands = { new = true, build = true, check = true, run = true, repl = true, fmt = true, test = true, task = true, tasks = true, add = true }
 if commands[args[1]] then
 	command = table.remove(args, 1) :: string
 end
@@ -108,6 +113,11 @@ while i <= #args do
 	local arg = args[i]
 	if (command == "run" or command == "default" or command == "task") and given then
 		programArgs = table.move(args, i, #args, 1, {})
+		break
+	elseif command == "add" and arg == "mcp" and args[i + 1] and args[i + 1]:sub(1, 1) ~= "-" then
+		-- The rest is the server's command, whatever it looks like.
+		given = args[i + 1]
+		programArgs = table.move(args, i + 2, #args, 1, {})
 		break
 	elseif arg == "--help" or arg == "-h" then
 		stdio.write(usage)
@@ -155,7 +165,7 @@ while i <= #args do
 	elseif arg == "-o" and (command == "build" or command == "print") and args[i + 1] and not output then
 		output = args[i + 1]
 		i += 1
-	elseif arg:sub(1, 1) == "-" or given or command == "repl" or command == "tasks" then
+	elseif arg:sub(1, 1) == "-" or given or command == "repl" or command == "tasks" or command == "add" then
 		exitWith(usage, 2)
 	else
 		given = arg
@@ -856,6 +866,68 @@ if command == "new" then
 	end)
 	if not written then
 		refuse("cannot write " .. path .. ": " .. (tostring(problem):match("^[^\n]*") :: string))
+	end
+	process.exit(0)
+end
+
+if command == "add" then
+	local path = normalize(given :: string)
+	local function refuse(reason: string): never
+		return exitWith("taro add mcp: " .. reason, 1)
+	end
+	if not path:match("%.taro$") then
+		refuse(path .. " is not the name of a .taro file")
+	end
+	local readable, before = pcall(function(): string?
+		return if fs.isFile(path) then fs.readFile(path) else nil
+	end)
+	if not readable then
+		refuse("cannot read " .. path)
+	elseif before and not Mcp.isGenerated(before) then
+		refuse(path .. " was not written by taro add mcp; name another file")
+	end
+	local start: Mcp.Command? = nil
+	if programArgs[1] then
+		start = { command = programArgs[1], args = table.move(programArgs, 2, #programArgs, 1, {}) }
+	elseif before then
+		start = Mcp.command(before, path)
+	end
+	if not start then
+		refuse(if before then path .. " has no (local server {:command ... :args [...]}); give the command after the file"
+			else "give the command that starts the server after the file")
+	end
+	local text, count
+	local asked, problem = pcall(function()
+		requireFrom("taro add mcp")("@taro/mcp")["with-client"](start, function(client: any)
+			local tools = client["list-tools"]()
+			count = #tools
+			text = Mcp.generate({
+				path = path, command = start :: Mcp.Command, name = client.name, version = client.version, tools = tools,
+				encode = function(value: any): string
+					return serde.encode("json", value)
+				end,
+			})
+		end)
+	end)
+	if not asked then
+		refuse((tostring(problem):match("^(.-)\nstack traceback:") or tostring(problem)) :: string)
+	end
+	local saved = pcall(function()
+		fs.writeDir(parent(path))
+		fs.writeFile(path, text)
+	end)
+	if not saved then
+		refuse("cannot write " .. path)
+	end
+	local summary = ("%s: %d %s"):format(path, count, if count == 1 then "tool" else "tools")
+	if before then
+		local lines, added, gone, changed = Mcp.compare(before, text)
+		stdio.write(summary .. (if #lines == 0 then ", no changes" else (", %d new, %d gone, %d changed"):format(added, gone, changed)) .. "\n")
+		for _, line in lines do
+			stdio.write(line .. "\n")
+		end
+	else
+		stdio.write(summary .. "\n")
 	end
 	process.exit(0)
 end

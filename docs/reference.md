@@ -643,18 +643,19 @@ main.taro:5:15: TypeError: unknown field :haed; did you mean :head?
 main.taro:6:5: TypeError: missing field :path, string
 ```
 
-The words after the file are the command that starts the server, which talks over its standard input and output. No shell reads them. The module holds that command, so give a key that the server needs in an environment variable, not as an argument.
+The words after the file are the command that starts the server, which talks over its standard input and output. They are passed as they are: a shell's `*` or `$HOME` has no effect. The module holds that command, so give a key that the server needs in an environment variable, not as an argument.
 
 | The module has | |
 | --- | --- |
-| `(with-client use options)` | Starts the server, gives what `(use client)` gives, and stops the server, also when `use` raises an error |
+| `(with-client use options)` | Starts the server, gives what `(use client)` gives, one value or several, and stops the server, also when `use` raises an error |
 | `(tool client args)` | One function for each tool, with the tool's name and its description as the docstring. A tool without arguments takes only the client. `args` can be left out where all of them are optional |
-| `ToolArgs`, `ToolResult` | [Schemas](#schemas) for the arguments and the result, such as `ReadTextFileArgs` for `read_text_file` |
 
-- **Names** are the server's. A character that a Taro name cannot have, such as `/`, becomes `-`.
+- **Schemas:** each tool has a [schema](#schemas) for its arguments, such as `ReadTextFileArgs`, and one for its result where the server declares it. They are the module's own; other modules cannot name them.
+- **Names** are the server's. A character that a Taro name cannot have, such as `/`, becomes `-`, and a number follows a name that another tool has.
 - **Arguments** are also checked when the program runs, for what a type cannot say, such as a smallest number, and for values of type `any`.
 - **Results:** where the tool declares the schema of its result, the function gives a table of that type, checked. Most tools do not, and theirs is an `mcp.Reply`: `:text`, the text of the answer, and `:content`, all its parts as the server sent them, typed `any`.
-- **Errors:** a tool that reports a failure raises an error with its text, such as `read_text_file: no such file`.
+- **Errors:** a tool that reports a failure raises an error with its text, such as `read_text_file: no such file`. So does a server that stops or does not answer in time, with the last of what it wrote to its error output.
+- **An empty table** is sent as `[]` where the schema asks for an array, and as `{}` elsewhere. A field that is `nil` is left out, so `null` cannot be sent.
 - **What a schema says and a type cannot**, such as a regular expression, is left to the server. A part of a schema that Taro cannot express is `any`.
 
 `options` in `with-client` is a table. Its fields are optional:
@@ -672,11 +673,12 @@ src/files.taro: 14 tools, 1 new, 1 gone, 1 changed
 new: read_media_file
 gone: read_file
 changed: read_text_file
-  - (defschema ReadTextFileArgs {:path string :head number?})
-  + (defschema ReadTextFileArgs {:path string :head int? :tail int?})
+  -    :head number?})
+  +    :head int?
+  +    :tail int?})
 ```
 
-It replaces a file only if `taro add` wrote it. Edits to the module are lost, except to the command in `server`.
+It replaces a file only if `taro add mcp` wrote it. Edits to the module are lost, except to the command in `server`.
 
 `@taro/mcp` is the library under it, for a server that has no module:
 
@@ -694,7 +696,10 @@ It replaces a file only if `taro add` wrote it. Edits to the module are lost, ex
 | --- | --- |
 | `(mcp.with-client server use)` | What `(use client)` gives. `server` has `:command`, `:args` and the options above |
 | `(client.list-tools)` | The tools, as `{:name :description :inputSchema :outputSchema}` |
+| `client.name`, `client.version` | What the server calls itself |
 | `(client.call-tool name args)` | An `mcp.Reply`, also when the tool failed: `:failed` is then `true`. `:structured` has the result of a tool that declares one |
+
+A server is started through `/bin/sh`, except on Windows, since Lune cannot end the input of a program it started. A server that does not stop within two seconds of the end of its input is killed. Servers over HTTP are not supported.
 
 ## Language
 

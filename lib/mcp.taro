@@ -1,0 +1,288 @@
+; A client for servers of the Model Context Protocol, over their standard input and output.
+; `taro add mcp` writes modules that use it. Require it with (local mcp (require :@taro/mcp)).
+
+(local process (require :@lune/process))
+(local serde (require :@lune/serde))
+(local task (require :@lune/task))
+(local s (require :@taro/schema))
+
+; How to start a server: a program and its arguments, which no shell reads, environment variables to
+; add, the directory to start it in, and the seconds to wait for each of its answers.
+(export-type Server {:command string :args (| [string] nil) :env (| {[string] string} nil) :cwd string? :timeout number?})
+(export-type Options {:args (| [string] nil) :env (| {[string] string} nil) :cwd string? :timeout number?})
+(export-type Tool {:name string :description string? :inputSchema any :outputSchema any})
+; What a tool answered: the text of its answer, all the parts of it, and the result of a tool that
+; declares one. `failed` is true where the tool reports that it failed.
+(export-type Reply {:text string :content [any] :structured any :failed boolean})
+(export-type Client
+  {:list-tools (-> [] [Tool]) :call-tool (-> [string (| {[string] any} nil)] Reply) :name string :version string})
+
+; Stands for an empty array until the message is text: Lune writes an empty table as {}.
+(local empty-array "\0[]\0")
+(local empty-array-text (serde.encode :json empty-array))
+
+(fn message-text [message: any] -> string
+  (.. (table.concat (string.split (serde.encode :json message) empty-array-text) "[]") "\n"))
+
+; The JSON value in a line, or nil where it is something else, such as a log message.
+(fn message-of [line: string] -> any
+  (local (ok message) (pcall serde.decode :json line))
+  (if (and ok (= (type message) "table")) message nil))
+
+; The text parts of an answer, one after another.
+(fn text-of [content: [any]] -> string
+  (table.concat (icollect [_ part (ipairs content)] (if (= part.type "text") (tostring part.text) nil)) "\n"))
+
+; An MCP server stops when its input ends, and Lune 0.10 cannot end a program's input before the script
+; ends. It can also kill only the program it started, which for npx is not the server. So a shell
+; starts the server and passes the lines on. Three lines are for the shell: `taro-mcp end` ends the
+; server's input, `taro-mcp kill` kills the server, and `taro-mcp done` lets the shell go.
+(local relay "
+exec 3<&0 4>&1
+{
+exec <&3 3<&- 4>&- 2>/dev/null
+while IFS= read -r line; do
+case $line in
+\"$0 end\") exec >/dev/null ;;
+\"$0 kill\") kill \"$$\" ;;
+\"$0 done\") exit ;;
+*) printf '%s\\n' \"$line\" ;;
+esac
+done
+} | {
+exec 5<&0 3<&- </dev/null
+\"$@\" <&5 >&4 4>&- 5<&- &
+server=$!
+exec 4>&- 5<&-
+trap 'kill -9 \"$server\" 2>/dev/null' TERM
+wait \"$server\"
+kill -9 \"$$\"
+} &
+last=$!
+exec 3<&- 4>&- </dev/null >/dev/null
+trap 'kill \"$last\"' TERM
+wait \"$last\"
+")
+(local shell-name "taro-mcp")
+
+(fn connect [server: Server] -> (values Client (-> [] (values)))
+  (local seconds (or server.timeout 60))
+  (local shown (table.concat [server.command (table.unpack (or server.args []))] " "))
+  (local settings: any {:env server.env :cwd server.cwd})
+  (local direct (= process.os "windows"))
+  (local arguments (or server.args []))
+  (local program (if direct server.command "/bin/sh"))
+  (local given (if direct arguments ["-c" relay shell-name server.command (table.unpack arguments)]))
+  (local (started child) (pcall process.create program given settings))
+  (when (not started)
+    (error (.. "cannot start the MCP server " shown ": " (. (string.split (tostring child) "\n") 1)) 0))
+  (var buffer "")
+  ; The end of what the server wrote to its error output, for the error where it stops.
+  (var log "")
+  (var late false)
+  (var open true)
+  (var last-id 0)
+
+  (fn tell-shell [word: string]
+    (when (not direct)
+      (pcall (fn [] (child.stdin:write (.. shell-name " " word "\n")))))
+    nil)
+
+  ; On Windows a read of the error output could wait for a program that outlives the server.
+  (when (not direct)
+    (task.spawn (fn []
+                  (var chunk (child.stderr:read 4096))
+                  (while chunk
+                    (set log (string.sub (.. log chunk) -2000))
+                    (set chunk (child.stderr:read 4096)))
+                  nil)))
+
+  (fn close [] -> (values)
+    (when open
+      (set open false)
+      (tell-shell "end")
+      (var ended false)
+      (task.spawn (fn []
+                    (local started-at (os.clock))
+                    (var asked false)
+                    (while (not ended)
+                      (local passed (- (os.clock) started-at))
+                      (if (or direct (> passed 3)) (do (child:kill) (set ended true))
+                          (and (> passed 2) (not asked)) (do (set asked true) (tell-shell "kill")))
+                      (task.wait 0.05))
+                    nil))
+      (pcall (fn [] (child:status)))
+      (set ended true)
+      (tell-shell "done"))
+    (values))
+
+  (fn stopped [] -> never
+    (local why (if late (.. "did not answer in " (tostring seconds) " seconds") "stopped"))
+    (close)
+    (local said (string.match log "^%s*(.-)%s*$"))
+    (error (.. "the MCP server " shown " " why (if (= said "") "" (.. ":\n" (tostring said)))) 0))
+
+  (fn send [message: any]
+    (when (not (pcall (fn [] (child.stdin:write (message-text message)))))
+      (stopped))
+    nil)
+
+  ; What the server writes next, or nil where it stopped or `deadline` passes. A read cannot be given
+  ; a time limit, so it runs in a thread of its own. Lune does not exit before the time of a delayed
+  ; thread is up, even a cancelled one, so the limit is a loop of short waits.
+  (fn next-chunk [deadline: number] -> string?
+    (local here (coroutine.running))
+    (var chunk: string? nil)
+    (var done false)
+    (var waiting false)
+    (fn finish []
+      (when (not done)
+        (set done true)
+        (when waiting (task.spawn here)))
+      nil)
+    (local reader (task.spawn (fn []
+                                (local text (child.stdout:read 65536))
+                                (when (not done) (set chunk text))
+                                (finish))))
+    (when (not done)
+      (task.spawn (fn []
+                    (while (not done)
+                      (if (> (os.clock) deadline) (do (set late true) (task.cancel reader) (finish))
+                          (task.wait 0.05)))
+                    nil))
+      (when (not done)
+        (set waiting true)
+        (coroutine.yield)))
+    chunk)
+
+  ; The next line of the server's output.
+  (fn next-line [deadline: number] -> string
+    (var from 1)
+    (var at (string.find buffer "\n" 1 true))
+    (while (= nil at)
+      (local chunk (next-chunk deadline))
+      (if (= nil chunk) (stopped)
+          (do (set from (+ (# buffer) 1))
+              (set buffer (.. buffer chunk))
+              (set at (string.find buffer "\n" from true)))))
+    (local line (string.sub buffer 1 (- (:: at number) 1)))
+    (set buffer (string.sub buffer (+ (:: at number) 1)))
+    line)
+
+  ; The answer to a request. Answers the server's own requests on the way, and passes over the rest.
+  (fn request [method: string params: any] -> any
+    (when (not open)
+      (error "the MCP client is closed; use it inside the function given to with-client" 0))
+    (set last-id (+ last-id 1))
+    (local id last-id)
+    (local deadline (+ (os.clock) seconds))
+    (send {:jsonrpc "2.0" : id : method : params})
+    (var answer: any nil)
+    (while (= nil answer)
+      (local message (message-of (next-line deadline)))
+      (if (= nil message) nil
+          (= nil message.method) (when (= message.id id) (set answer message))
+          (= nil message.id) nil
+          (= message.method "ping") (send {:jsonrpc "2.0" :id message.id :result {}})
+          (send {:jsonrpc "2.0" :id message.id :error {:code -32601 :message "not supported"}})))
+    (when answer.error
+      (error (.. "the MCP server refused " method ": " (tostring answer.error.message)) 0))
+    (or answer.result {}))
+
+  (fn list-tools [] -> [Tool]
+    (local tools: [Tool] [])
+    (var cursor: any nil)
+    (var more true)
+    (while more
+      (local page (request "tools/list" {: cursor}))
+      (each [_ tool (ipairs (:: (or page.tools []) [Tool]))] (table.insert tools tool))
+      (set cursor page.nextCursor)
+      (set more (~= nil cursor)))
+    tools)
+
+  (fn call-tool [name: string args: (| {[string] any} nil)] -> Reply
+    (local result (request "tools/call" {: name :arguments (or args {})}))
+    (local content: [any] (or result.content []))
+    {:text (text-of content) : content :structured result.structuredContent :failed (= result.isError true)})
+
+  (local (ready info) (pcall request "initialize" {:protocolVersion "2025-06-18" :capabilities {}
+                                                   :clientInfo {:name "taro" :version "1"}}))
+  (when (not ready)
+    (close)
+    (error info 0))
+  (send {:jsonrpc "2.0" :method "notifications/initialized"})
+  (local about (or info.serverInfo {}))
+  (values {: list-tools : call-tool :name (tostring (or about.name shown)) :version (tostring (or about.version ""))} close))
+
+; What with-client and the function of the same name in a generated module do. `options` replace fields
+; of `server`.
+(fn run [server: Server options: (| Options nil) use: any] -> (values ...any)
+  (local settings: any (table.clone server))
+  (each [key value (pairs (:: (or options {}) {[string] any}))]
+    (tset settings key value))
+  (local (client close) (connect settings))
+  (local results: any (table.pack (pcall use client)))
+  (close)
+  (when (not (. results 1))
+    (error (. results 2) 0))
+  (table.unpack results 2 results.n))
+
+; `use` gets one value. Its second parameter is a place for the type that compares a literal `server`
+; with Server: with T... in a function's type, Luau rejects a literal without the optional fields.
+(fn with-client<S,T...> [server: (| Server S) use: (-> [Client (of s.Exact Server S nil)] T...)] -> T...
+  "Starts an MCP server, gives what (use client) gives, and stops the server."
+  ((:: run any) server nil use))
+
+(fn resolved [node: s.Node] -> s.Node
+  (var at: s.Node node)
+  (while (and (= at.kind "ref") at.schema)
+    (set at (. (:: at.schema any) :node)))
+  at)
+
+; value with a mark for each empty table that the schema says is an array.
+(fn marked [given: s.Node value: any] -> any
+  (local node (resolved given))
+  (if (~= (type value) "table") value
+      (= node.kind "union")
+      (let [empty? (= nil (next value)) array? (~= nil (. value 1))
+            tables: [s.Node] (icollect [_ option (ipairs (or node.options []))]
+                               (let [at (resolved option)]
+                                 (if (or (= at.kind "array") (= at.kind "map") (= at.kind "record")) at nil)))
+            ; The member with this shape and these literals, or for an empty table the only one there is.
+            likely (icollect [_ option (ipairs tables)]
+                     (if empty? option
+                         (and (= (= option.kind "array") array?)
+                              (accumulate [ok true _ field (ipairs (or option.fields [])) &until (not ok)]
+                                (or (~= field.node.kind "literal") (= (. value field.name) field.node.value))))
+                         option
+                         nil))]
+        (if (or (= 0 (# likely)) (and empty? (> (# likely) 1))) value (marked (. likely 1) value)))
+      (= node.kind "array")
+      (if (= nil (next value)) empty-array
+          (icollect [_ item (ipairs value)] (marked (:: node.item any) item)))
+      (= node.kind "map") (collect [key item (pairs value)] (values key (marked (:: node.item any) item)))
+      (= node.kind "record")
+      (let [result: any (table.clone value)]
+        (each [_ field (ipairs (or node.fields []))]
+          (tset result field.name (marked field.node (. value field.name))))
+        result)
+      value))
+
+(fn call [client: Client name: string args: any takes: any gives: any] -> any
+  "For the modules that `taro add mcp` writes: calls a tool, with the schemas of its arguments and of
+its result, each nil where there is none. Gives the result, or the reply of a tool without a schema for it."
+  (local given (if (= nil args) {} args))
+  (when takes
+    (local wrong (s.problems takes given))
+    (when (> (# wrong) 0)
+      (error (.. name ": " (s.report wrong)) 3)))
+  (local reply (client.call-tool name (if takes (marked takes.node given) given)))
+  (when reply.failed
+    (error (.. name ": " (if (= reply.text "") "the tool failed" reply.text)) 3))
+  (if (= nil gives) reply
+      (let [wrong (s.problems gives reply.structured)]
+        (when (> (# wrong) 0)
+          (error (.. name ": the server's result does not fit its schema\n" (s.report wrong)) 3))
+        reply.structured)))
+
+{: with-client : run : call}

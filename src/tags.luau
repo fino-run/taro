@@ -542,15 +542,24 @@ end
 -- The names of Luau's built-in types that a parameter is hardly ever named as.
 local typeNames: Set = { number = true, string = true, boolean = true, any = true, unknown = true, never = true }
 
--- Whether `node` reads the name `name`, also for a field or a method of it. In string.upper, `string`
--- is meant as Luau's library, so that is no use of a parameter with that name.
-local function mentions(node: Node, name: string): boolean
+-- Whether `node` reads the name `name`, also for a field or a method of it. A call such as
+-- (string.upper x) that passes the parameter `before` is most likely meant for Luau's library, so
+-- that is no use of a parameter named `string`.
+local function mentions(node: Node, name: string, before: string): boolean
 	if node.kind == "symbol" then
-		local field = node.value:match("^string%.([%w_]+)$")
-		return node.value:match("^[^.:]+") == name and not (field and (string :: any)[field])
+		return node.value:match("^[^.:]+") == name
 	end
-	for _, item in node.items do
-		if mentions(item, name) then
+	local head = if node.kind == "list" then node.items[1] else nil
+	local field = if head and head.kind == "symbol" then head.value:match("^string%.([%w_]+)$") else nil
+	local library = field ~= nil and name == "string" and (string :: any)[field] ~= nil
+	if library then
+		library = false
+		for i = 2, #node.items do
+			library = library or mentions(node.items[i], before, name)
+		end
+	end
+	for i, item in node.items do
+		if not (library and i == 1) and mentions(item, name, before) then
 			return true
 		end
 	end
@@ -570,7 +579,7 @@ local function misplacedTypes(vector: Node, forms: {Node}): {{name: Node, parame
 		end
 		local used = false
 		for _, form in forms do
-			used = used or mentions(form, item.value)
+			used = used or mentions(form, item.value, before.value)
 		end
 		if not used then
 			table.insert(found, { name = item, parameter = before })

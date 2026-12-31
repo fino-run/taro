@@ -996,6 +996,7 @@ class CodegenTests(unittest.TestCase):
             ("(fn f [x number] x)\n(print f)", ["1:10: " + parameter("number", "x")]),
             ("(fn f [x string y any] (string.upper (.. x y)))\n(print f)",
              ["1:10: " + parameter("string", "x"), "1:19: " + parameter("any", "y")]),
+            ("(fn f [x string] (string.len x))\n(print f)", ["1:10: " + parameter("string", "x")]),
             ("(print (fn [ok boolean] ok))", ["1:16: " + parameter("boolean", "ok")]),
         ]:
             with self.subTest(source=source):
@@ -1012,6 +1013,10 @@ class CodegenTests(unittest.TestCase):
             "(fn f [name string] (.. name string))\n(print f)",
             "(fn f [x string] (+ x string.value))\n(print f)",
             "(fn f [x string] (string:upper x))\n(print f)",
+            "(fn f [x string] (+ x string.len))\n(print (f 1 {:len 2}))",
+            "(fn f [x string] (print x [string.len x]) nil)\n(f 1 {:len 2})",
+            "(fn f [x string] (+ x (string.len)))\n(print (f 1 {:len (fn [] 2)}))",
+            "(fn f [x string] (string.format x string))\n(print f)",
             "(fn f [x any] (set any.count x) nil)\n(print f)",
             "(fn f [x any] (print x (. any :count)) nil)\n(print f)",
             "(fn f [number] number)\n(print f)",

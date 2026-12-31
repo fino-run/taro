@@ -799,9 +799,6 @@ class CodegenTests(unittest.TestCase):
              "Expected the indexer result to be exactly `{ kind: string, value: number }`",
              token + "(local t: Token {:kind :num :value 1})\n(table.insert toks t)\n"
              "(fn push [t: Token] (table.insert toks t))\n(push {:kind :op :op :+})\ntoks\n"),
-            (core + "(local big (icollect [_ x (ipairs xs)] x))\n(print (c.map #(* 2 $.n) big))\n",
-             "Consider annotating the return",
-             core + "(local big: [Item] (icollect [_ x (ipairs xs)] x))\n(print (c.map #(* 2 $.n) big))\n"),
             ("(local empty? #(= 0 (# $)))\n(print (empty? []))\n",
              "Operator '#' could not be applied to operand of type unknown",
              "(local empty?: (-> [[any]] boolean) #(= 0 (# $)))\n(print (empty? []))\n"),

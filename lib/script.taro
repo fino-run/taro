@@ -90,6 +90,10 @@ terminal. Raises an error that holds the exit code if it fails."
 ; The result of parse-args: the options by name, and the other arguments in order.
 (export-type ParsedArgs {:opts {[string] any} :args [string]})
 
+; Whether an argument is an option or --, not a value: - and a value such as -5 are not.
+(fn option? [arg: string] -> boolean
+  (~= nil (string.match arg "^%-%D")))
+
 (fn parse-args [args: [string] spec: (| ArgSpec nil)] -> ParsedArgs
   "Splits command-line arguments into options and the other arguments. --name value and
 --name=value give a string, a flag or an option with no value after it gives true, and
@@ -117,8 +121,8 @@ also a flag."
   (while (<= i (# args))
     (local arg (. args i))
     (local next-arg (. args (+ i 1)))
-    (local takes-next (and (~= nil next-arg) (not (string.match next-arg "^%-%D"))))
-    (if (or options-ended (= arg "-") (not (starts-with arg "-")))
+    (local takes-next (and (~= nil next-arg) (not (option? next-arg))))
+    (if (or options-ended (not (option? arg)))
         (table.insert positional arg)
         (= arg "--")
         (set options-ended true)

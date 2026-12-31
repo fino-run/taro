@@ -292,7 +292,7 @@ The arguments are passed as they are, with no shell; run `(sh "sh" "-c" "...")` 
 | `-n value`, `-n` | The option that `:alias` maps `n` to, or `n`, read as a long option |
 | `-abc` | `a`, `b` and `c` set to `true`, each through `:alias` |
 | `--` | Ends the options: the arguments after it are plain arguments |
-| `-`, and any argument not starting with `-` | A plain argument, in `args` |
+| `-`, any argument not starting with `-`, and one where a digit follows the `-`, such as `-5` | A plain argument, in `args` |
 
 A value that starts with `-` followed by a digit, such as `-5`, is a value, not an option. `:coerce` maps an option to `"number"` to convert its value, raising an error such as `--count expects a number, got many` for a value that is not one, and `--count expects a number, got no value` for an option without a value. An option that is also in `:flags` may have none: `--count` is then `true` and `--count=3` is 3. `--no-count` is `false` either way. A later option of the same name replaces an earlier one.
 

@@ -1135,10 +1135,13 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("# empty\n", (self.directory / "empty/README.md").read_text())
         (self.directory / "file").write_text("")
         for name, message in (("geo", "geo is not empty"), ("file", "file is a file"),
-                              ("a b", "a b cannot name a project; use letters, digits, - and _")):
+                              ("a b", "a b cannot name a project; use letters, digits, -, _ and ."),
+                              ("file/x", "cannot write file/x: ")):
             result = taro("new", name, check=False)
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", f"taro new: {message}\n"))
-        for args in (["new"], ["new", "a", "b"], ["new", "--native", "a"]):
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertTrue(result.stderr.startswith(f"taro new: {message}") and result.stderr.count("\n") == 1, result.stderr)
+        self.assertEqual(taro("new", "--lib", "Self", check=False).stderr, "taro new: Self cannot name a library\n")
+        for args in (["new"], ["new", ""], ["new", "a", "b"], ["new", "--native", "a"]):
             self.assertEqual(taro(*args, check=False).returncode, 2, args)
 
     # Luau on Windows cannot resolve an alias for a file given by an absolute path, so these tests

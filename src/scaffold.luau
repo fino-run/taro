@@ -101,6 +101,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - name: Install the versions in rokit.toml
         run: |
           version() { sed -n "s/^$1 = \".*@\(.*\)\"/\1/p" rokit.toml; }
@@ -138,7 +140,7 @@ rokit install
 | Command | Effect |
 | --- | --- |
 {commands}| `taro task check` | Check types and formatting, and run the tests |
-| `taro test` | Run the tests |
+| `taro test tests` | Run the tests |
 | `taro fmt src tests tasks.taro` | Format the source |
 | `taro task build` | Compile `src` to Luau in `out` |
 ]],
@@ -155,7 +157,7 @@ This project is written in [Taro](https://github.com/fino-run/taro) {taro}, a Li
 | Run a file | `taro path/to/file.taro` |
 | Type-check | `taro check src tests tasks.taro` |
 | Format | `taro fmt src tests tasks.taro` |
-| Test | `taro test` |
+| Test | `taro test tests` |
 | Everything CI runs | `taro task check` |
 
 ## When a guess fails

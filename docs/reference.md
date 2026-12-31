@@ -146,7 +146,7 @@ A request has an `op` and, for most operations, `code`. Each operation from `doc
 
 ### Projects
 
-`taro new name` creates an application in the directory `name`, and `taro new --lib name` a library. The directory must not exist, or be empty apart from `.git`. The project's name is the directory's, made of letters, digits, `-`, `_` and `.`.
+`taro new name` creates an application in the directory `name`, and `taro new --lib name` a library. The directory must not exist, or be empty apart from `.git`. The project's name is the directory's, made of letters, digits, `-`, `_` and `.`, and does not start with `.`. A library cannot be named `taro`, `lune`, `self` or `init`, which cannot be its alias.
 
 | File | Content |
 | --- | --- |

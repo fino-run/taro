@@ -156,7 +156,8 @@ if (readLines and ((command ~= "eval" and command ~= "run") or given == "-"))
 	or (writeLines and command ~= "eval" and command ~= "run" and command ~= "stdin") then
 	exitWith(usage, 2)
 end
-if (command ~= "repl" and command ~= "test" and command ~= "tasks" and not given) or (command == "build" and not output) then
+if (command ~= "repl" and command ~= "test" and command ~= "tasks" and not given) or (command == "build" and not output)
+	or (command == "new" and given == "") then
 	exitWith(usage, 2)
 end
 -- The names that -i gives the program, which it uses without binding them.
@@ -624,25 +625,37 @@ end
 
 if command == "new" then
 	local directory = trim(given :: string)
-	local name = Paths.absolute(directory, workingDirectory):match("[^/]*$") :: string
-	-- The name is also the alias that a library's README gives it.
-	if not name:match("^[%w_%-][%w._%-]*$") then
-		exitWith(`taro new: {name} cannot name a project; use letters, digits, - and _`, 1)
+	local function refuse(reason: string): never
+		return exitWith("taro new: " .. reason, 1)
 	end
-	if fs.isFile(directory) then
-		exitWith(`taro new: {directory} is a file`, 1)
-	elseif fs.isDir(directory) then
-		for _, entry in fs.readDir(directory) do
-			if entry ~= ".git" then
-				exitWith(`taro new: {directory} is not empty`, 1)
+	local name = Paths.absolute(directory, workingDirectory):match("[^/]*$") :: string
+	if not name:match("^[%w_%-][%w._%-]*$") then
+		refuse(name .. " cannot name a project; use letters, digits, -, _ and .")
+	elseif newLibrary and table.find({ "taro", "lune", "self", "init" }, name:lower()) then
+		-- The library's README uses the name as an alias, which these cannot be.
+		refuse(name .. " cannot name a library")
+	end
+	-- Lune's errors do not name the path, and hold a stack trace.
+	local path = directory
+	local written, problem = pcall(function()
+		if fs.isFile(directory) then
+			refuse(directory .. " is a file")
+		elseif fs.isDir(directory) then
+			for _, entry in fs.readDir(directory) do
+				if entry ~= ".git" then
+					refuse(directory .. " is not empty")
+				end
 			end
 		end
-	end
-	for _, file in Scaffold.files(name, if newLibrary then "lib" else "app", version) do
-		local path = join(directory, file.path)
-		fs.writeDir(parent(path))
-		fs.writeFile(path, file.text)
-		stdio.write("created " .. path .. "\n")
+		for _, file in Scaffold.files(name, if newLibrary then "lib" else "app", version) do
+			path = join(directory, file.path)
+			fs.writeDir(parent(path))
+			fs.writeFile(path, file.text)
+			stdio.write("created " .. path .. "\n")
+		end
+	end)
+	if not written then
+		refuse("cannot write " .. path .. ": " .. (tostring(problem):match("^[^\n]*") :: string))
 	end
 	process.exit(0)
 end

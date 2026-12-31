@@ -115,6 +115,11 @@ emits("(local require (fn [x] x)) (print (require 1) 2)", "print((require(1)), 2
 rejects("(local m 1) (local p: my-mod.Point 1)", "expected a Luau type name")
 rejects("(local p: a.b.C 1)", "expected a Luau type name")
 rejects("(export-type Point)", "export-type expects a name and a type")
+rejects("(type-fn F [t])", "type-fn expects a name, a parameter vector and a body")
+rejects("(type-fn fits? [t] t)", "invalid type function name")
+rejects("(fn f [] (type-fn F [t] t) 1)", "type-fn must be at the top level of a file")
+rejects("(local x 1) (type-fn F [t] (print x) t)", "unknown name x")
+rejects("(print types.any)", "unknown name types")
 rejects("(print (export-type T number))", "export-type requires a body position")
 -- Macros
 check("(macro unless [test ...] `(when (not ,test) ,@...)) (var n 0) (unless false (set n 5)) n", 5)

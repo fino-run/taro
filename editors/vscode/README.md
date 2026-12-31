@@ -1,6 +1,6 @@
 # Taro for VS Code
 
-Syntax highlighting, formatting, bracket matching and comment toggling for [Taro](https://github.com/joshrotenberg/taro) `.taro` files in [VS Code](https://code.visualstudio.com).
+Syntax highlighting, formatting, bracket matching and comment toggling for [Taro](https://github.com/fino-run/taro) `.taro` files in [VS Code](https://code.visualstudio.com).
 
 ## Install
 
@@ -17,7 +17,7 @@ The extension is not on the Marketplace yet. Install it from a checkout of the T
   ```sh
   cd editors/vscode
   npx @vscode/vsce package
-  code --install-extension taro-0.1.0.vsix
+  code --install-extension taro-*.vsix
   ```
 
 ## Formatting

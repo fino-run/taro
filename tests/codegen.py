@@ -1003,6 +1003,8 @@ class CodegenTests(unittest.TestCase):
         ".luaurc": '{\n  // "aliases": {},\n  "aliases": {"geo": "./vendor/geo/src",},\n}\n',
     }
 
+    # Luau on Windows cannot resolve an alias for a file given by an absolute path, so these tests
+    # give it relative ones.
     def test_alias_library(self):
         self.files(self.library)
         self.assertEqual(self.taro("src/main.taro").stdout, "2 4 6\n")
@@ -1021,8 +1023,8 @@ class CodegenTests(unittest.TestCase):
         (self.directory / "out").rename(self.directory / "moved")
         shutil.rmtree(self.directory / "vendor")
         self.assertEqual(run("lune", "run", self.directory / "moved/main").stdout, "2 4 6\n")
-        self.assertEqual(run("luau", self.directory / "moved/main.luau").stdout, "2\t4\t6\n")
-        run("luau-analyze", self.directory / "moved/main.luau")
+        self.assertEqual(run("luau", "moved/main.luau", cwd=self.directory).stdout, "2\t4\t6\n")
+        run("luau-analyze", "moved/main.luau", cwd=self.directory)
 
     def test_alias_check(self):
         self.files(self.library)
@@ -1064,7 +1066,7 @@ class CodegenTests(unittest.TestCase):
             ".luaurc", ".taro/aliases/src/helper.luau", ".taro/aliases/src/kit/init.luau", ".taro/aliases/src/kit/part.luau",
             ".taro/aliases/vendor/one.luau", ".taro/aliases/vendor/two.luau", "lib/own.luau", "main.luau"])
         self.assertEqual(run("lune", "run", app / "out/main").stdout, "7 two own\n")
-        run("luau-analyze", app / "out/main.luau")
+        run("luau-analyze", "out/main.luau", cwd=app)
 
     def test_alias_scopes(self):
         # Each library has a .luaurc of its own, and gives one name another meaning. The Luau in
@@ -1085,8 +1087,8 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(self.taro("check", "src").stderr, "")
         self.taro("build", "src", "-o", "out")
         self.assertEqual(run("lune", "run", self.directory / "out/main").stdout, "a b\n")
-        self.assertEqual(run("luau", self.directory / "out/main.luau").stdout, "a\tb\n")
-        run("luau-analyze", self.directory / "out/main.luau")
+        self.assertEqual(run("luau", "out/main.luau", cwd=self.directory).stdout, "a\tb\n")
+        run("luau-analyze", "out/main.luau", cwd=self.directory)
         # An alias for the project's directory widens what check copies.
         self.files({"src/other.taro": "(local a (require :@root/vendor/a/src)) (local m (require :@root/src/part)) (print a.v m)\n",
                     "src/part.taro": "1\n"})
@@ -1121,7 +1123,7 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(self.taro("check", "src").stderr, "")
         self.taro("build", "src", "-o", "out")
         self.assertEqual(run("lune", "run", self.directory / "out/init").stdout, expected)
-        self.assertEqual(run("luau", self.directory / "out/init.luau").stdout, expected.replace(" ", "\t"))
+        self.assertEqual(run("luau", "out/init.luau", cwd=self.directory).stdout, expected.replace(" ", "\t"))
         # The columns after a require are still right.
         self.files({"src/init.taro": '(print ((. (require :@geo) :double) "a"))\n'})
         self.assertEqual(self.taro("check", "src", check=False).stderr,

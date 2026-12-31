@@ -390,6 +390,10 @@ class CodegenTests(unittest.TestCase):
             (print (has #(= $1.name $2.name) tagged {:name "a" :tag "new"}))
             (fn any-of [xs] (lib.pick #$ xs))
             (print (# (any-of [1 false 2])))
+            ; Where nothing says what a parameter is, it is any.
+            (print (. (lib.map-with-index #(* $.price $2) grown) 2))
+            (fn total [xs] (fold #(+ $1 $2.price) 0 xs))
+            (print (total items))
         """
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -398,7 +402,7 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", str(ROOT / "cli.luau"), "check", folder.name, check=False)
         self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ""))
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(Path(folder.name, "main.taro"))).stdout.split(),
-                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "ink", "0", "pen", "1", "1", "7", "true", "0", "5", "1", "1", "32", "true", "2"])
+                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "ink", "0", "pen", "1", "1", "7", "true", "0", "5", "1", "1", "32", "true", "2", "10", "7"])
         # An argument saved to a name for its type does not add a local to a long body.
         long = Path(folder.name, "long.taro")
         long.write_text('(local lib (require "./lib"))\n(fn load [] [1])\n'
@@ -645,9 +649,6 @@ class CodegenTests(unittest.TestCase):
              "Expected the indexer result to be exactly `{ kind: string, value: number }`",
              token + "(local t: Token {:kind :num :value 1})\n(table.insert toks t)\n"
              "(fn push [t: Token] (table.insert toks t))\n(push {:kind :op :op :+})\ntoks\n"),
-            (core + "(local big (icollect [_ x (ipairs xs)] x))\n(print (c.map #(* 2 $.n) big))\n",
-             "Consider annotating the return",
-             core + "(local big: [Item] (icollect [_ x (ipairs xs)] x))\n(print (c.map #(* 2 $.n) big))\n"),
             ("(local empty? #(= 0 (# $)))\n(print (empty? []))\n",
              "Operator '#' could not be applied to operand of type unknown",
              "(local empty?: (-> [[any]] boolean) #(= 0 (# $)))\n(print (empty? []))\n"),

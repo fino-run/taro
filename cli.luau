@@ -393,14 +393,30 @@ end
 -- the next reply, and the Lune modules that write or read the terminal are replaced.
 local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
 local hostModules: {[string]: any} = {}
+local printers: {[string]: (...any) -> ()} = {}
 if json then
-	local function push(stream: {string}): (text: string) -> ()
-		return function(text: string)
-			table.insert(stream, text)
+	local function push(stream: {string}): (text: any) -> ()
+		return function(text: any)
+			if type(text) ~= "string" and type(text) ~= "number" then
+				error("expected a string, got " .. type(text), 2)
+			end
+			table.insert(stream, tostring(text))
 		end
 	end
 	local function unavailable()
 		error("standard input holds the editor's requests", 2)
+	end
+	-- Macros run with this script's globals, and loaded code gets the same two functions.
+	local globals: any = (getfenv :: any)(0)
+	for name, stream in { print = printed.out, warn = printed.err } do
+		printers[name] = function(...: any)
+			local shown: {string} = {}
+			for at = 1, select("#", ...) do
+				table.insert(shown, stdio.format((select(at, ...))))
+			end
+			table.insert(stream, table.concat(shown, " ") .. "\n")
+		end
+		globals[name] = printers[name]
 	end
 	local terminal: any = table.clone(stdio :: any)
 	terminal.write, terminal.ewrite = push(printed.out), push(printed.err)
@@ -427,13 +443,17 @@ if json then
 		end
 		return result
 	end
+	programs.exit = function()
+		error("process.exit would end the editor's session", 2)
+	end
 	hostModules["@lune/process"] = programs
 end
 
 local function requireFrom(from: string): (string) -> any
 	return function(required: string): any
 		if not (isLibrary(required) or required:match("^%.%.?/") or required:match("^@self/")) then
-			return hostModules[required] or require(required)
+			-- Lune ignores case in the names of its modules.
+			return hostModules[required:lower()] or require(required)
 		end
 		local path = modulePath(from, required)
 		if not path then
@@ -478,13 +498,7 @@ end
 local function runtimeGlobals(environment: {[string]: any}, from: string): {[string]: any}
 	environment.require = requireFrom(from)
 	if json then
-		environment.print = function(...: any)
-			local shown: {string} = {}
-			for at = 1, select("#", ...) do
-				table.insert(shown, stdio.format((select(at, ...))))
-			end
-			table.insert(printed.out, table.concat(shown, " ") .. "\n")
-		end
+		environment.print, environment.warn = printers.print, printers.warn
 	end
 	environment.pcall = locatingPcall
 	environment.xpcall = locatingXpcall
@@ -523,17 +537,13 @@ loadFile = function(path: string, script: boolean?, chunk: string?): (...any) ->
 	return luau.load(code, { debugName = ('=[string "%s"]'):format(name), environment = environment })
 end
 
-local function shownValue(value: any): string
-	return if type(value) == "string" then ("%q"):format(value) else stdio.format(value)
-end
-
--- Values from `first` on, as the REPL shows them: strings quoted, separated by tabs.
-local function shownValues(values: {n: number, [number]: any}, first: number): string
+-- Values from `first` on, as the REPL shows them: strings quoted.
+local function shownValues(values: {n: number, [number]: any}, first: number): {string}
 	local shown: {string} = {}
 	for at = first, values.n do
-		table.insert(shown, shownValue(values[at]))
+		table.insert(shown, if type(values[at]) == "string" then ("%q"):format(values[at]) else stdio.format(values[at]))
 	end
-	return table.concat(shown, "\t")
+	return shown
 end
 
 -- For -o: each value a program gives, from the second of `results`, on its own line, and
@@ -551,8 +561,12 @@ local function printLines(results: {n: number, [number]: any})
 	end
 end
 
--- Whether a compile error only says that the input stopped early.
-local function incomplete(message: string): boolean
+-- Whether an error from compiling `path` only says that the input stopped early, and not that a
+-- module it imports macros from does.
+local function incomplete(message: string, path: string): boolean
+	if message:sub(1, #path + 1) ~= path .. ":" then
+		return false
+	end
 	return message:find(": unclosed ", 1, true) ~= nil or message:find(": unterminated string", 1, true) ~= nil
 		or message:find(": expected a form after ", 1, true) ~= nil
 end
@@ -658,17 +672,11 @@ if command == "repl" then
 		editorHost.decodeJson = function(text: string): any
 			return serde.decode("json", text)
 		end
-		editorHost.run = function(source: string, file: string?): {string}
-			local compiled, chunk = pcall(enter, source, file)
-			if not compiled then
-				error({ taroProblem = chunk }, 0)
+		editorHost.load = function(source: string, file: string?): () -> {string}
+			local chunk = enter(source, file)
+			return function(): {string}
+				return shownValues(table.pack(chunk()), 1)
 			end
-			local results = table.pack(chunk())
-			local shown: {string} = {}
-			for at = 1, results.n do
-				table.insert(shown, shownValue(results[at]))
-			end
-			return shown
 		end
 		editorHost.printed = function(): (string, string)
 			local out, err = table.concat(printed.out), table.concat(printed.err)
@@ -679,12 +687,15 @@ if command == "repl" then
 		editorHost.describe = function(problem: any): string
 			return locateError(tostring(problem), maps)
 		end
-		editorHost.incomplete = incomplete
+		editorHost.incomplete = function(problem: string, file: string?): boolean
+			return incomplete(problem, if file then trim(file) else "repl")
+		end
 		while true do
-			local line = stdio.readLine()
+			-- A line that is not UTF-8 raises an error, and the next call reads the next line.
+			local read, line = pcall(stdio.readLine)
 			if line == "" then
 				break
-			elseif line:find("%S") then
+			elseif not read or line:find("%S") then
 				stdio.write(Protocol.reply(editorHost :: Protocol.Host, line) .. "\n")
 			end
 		end
@@ -707,7 +718,7 @@ if command == "repl" then
 		end
 		if Repl.parse(buffer) then
 			local ran, text = pcall(Repl.run, host, buffer)
-			if not ran and Repl.parse(buffer) == "compile" and incomplete(tostring(text)) then
+			if not ran and Repl.parse(buffer) == "compile" and incomplete(tostring(text), "repl") then
 				continue
 			end
 			buffer = ""
@@ -719,7 +730,7 @@ if command == "repl" then
 			continue
 		end
 		local compiled, chunk = pcall(enter, buffer)
-		if not compiled and incomplete(tostring(chunk)) then
+		if not compiled and incomplete(tostring(chunk), "repl") then
 			continue
 		end
 		buffer = ""
@@ -731,7 +742,7 @@ if command == "repl" then
 		if not results[1] then
 			stdio.ewrite(locateError(tostring(results[2]), maps) .. "\n")
 		elseif results.n > 1 then
-			stdio.write(shownValues(results, 2) .. "\n")
+			stdio.write(table.concat(shownValues(results, 2), "\t") .. "\n")
 		end
 	end
 	process.exit(0)
@@ -788,7 +799,7 @@ if command == "eval" or command == "stdin" then
 	elseif writeLines then
 		printLines(results)
 	elseif command == "eval" and (results.n > 2 or (results.n == 2 and results[2] ~= nil)) then
-		stdio.write(shownValues(results, 2) .. "\n")
+		stdio.write(table.concat(shownValues(results, 2), "\t") .. "\n")
 	end
 	process.exit(0)
 end

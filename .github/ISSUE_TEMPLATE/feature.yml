@@ -1,7 +1,12 @@
 name: Language or tooling feature
 description: Propose a new form, type syntax or tool.
+title: "feat(scope): "
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a conventional-commit title with a scope, such as `feat(compiler): add pick-values`. [Types and scopes](https://github.com/fino-run/taro/blob/main/CONTRIBUTING.md#commit-messages)
   - type: textarea
     id: example
     attributes:

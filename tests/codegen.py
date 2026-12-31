@@ -3606,19 +3606,21 @@ class CodegenTests(unittest.TestCase):
             "paths": {
                 "/form": upload("form", form(
                     {"file": binary, "more": {"type": "array", "items": {"$ref": "#/components/schemas/Upload"}}, "logo": {"anyOf": [binary, {"type": "null"}]},
-                     "raw": {}, "note": text, "tags": {"type": "array", "items": text}, "meta": {"type": "object", "properties": {"n": {"type": "integer"}}},
+                     "raw": {}, "docs": {"type": "array", "items": binary}, "note": text, "tags": {"type": "array", "items": text}, "meta": {"type": "object", "properties": {"n": {"type": "integer"}}},
                      "rows": {"type": "array", "items": {"type": "integer"}}, "encoded": {"type": "string", "contentMediaType": "image/png", "contentEncoding": "base64"}},
-                    "file", encoding={"raw": {"contentType": "image/png"}, "logo": {"contentType": "image/png, image/jpeg"}, "rows": {"contentType": "application/json"}})),
+                    "file", encoding={"raw": {"contentType": "image/png"}, "logo": {"contentType": "image/png, image/jpeg"}, "rows": {"contentType": "application/json"},
+                                              "docs": {"contentType": "application/json"}})),
                 "/plain": upload("plain", form({"a": text})),
                 "/both": upload("both", {**form({"a": text}), "application/x-www-form-urlencoded": {"schema": {"type": "object", "properties": {"a": text}}}}),
                 "/bytes": upload("bytes", {"application/octet-stream": {"schema": binary}}),
+                "/csv": upload("csv", {"text/csv": {"schema": binary}}),
                 "/any": upload("any", {"*/*": {"schema": binary}}),
                 "/elsewhere": upload("elsewhere", {"text/plain": {"schema": text}}, servers=[{"url": url + "/other/"}]),
             },
         }
         (self.directory / "up.json").write_text(json.dumps(description))
         added = run("lune", "run", ROOT / "cli.luau", "add", "api", "out", "up.json", cwd=self.directory)
-        self.assertEqual(added.stdout, "out: 1 module, 6 functions\n")
+        self.assertEqual(added.stdout, "out: 1 module, 7 functions\n")
         self.assertEqual(run("lune", "run", ROOT / "cli.luau", "fmt", "--check", "out", cwd=self.directory).stdout, "")
         data = bytes(range(256)) + b"\r\n--taro"
         (self.directory / "a b.PNG").write_bytes(data)
@@ -3628,12 +3630,15 @@ class CodegenTests(unittest.TestCase):
             (local logo (api.file "a b.PNG"))
             (print logo.name logo.type (# logo.content) (. (api.file "up.json") :type))
             (up.form client {:file logo :more [{:name "x\\"" :content "1"} {:name "y.txt" :content "2" :type "text/plain"}]
-                             :raw logo :note "é" :tags ["p" "q"] :meta {:n 1} :rows [1 2] :encoded "aGk="})
-            (up.form client {:file {:name "n" :content ""} :tags [] :rows [] :logo nil})
+                             :raw logo :note "é" :tags ["p" "q"] :meta {:n 1} :rows [1 2] :encoded "aGk="
+                             :docs [{:name "a.json" :content "1"} {:name "b.json" :content "[2]" :type "application/x-b"}]})
+            (up.form client {:file {:name "n" :content ""} :tags [] :rows [] :docs [] :logo nil})
             (up.plain client {:a "b"})
             (up.both client {:a "b"})
             (up.bytes client {:body logo})
             (up.bytes client {:body "raw"})
+            (up.csv client {:body {:name "a.csv" :content "a,b"}})
+            (up.csv client {:body "c,d"})
             (up.any client {:body {:name "z" :content "zz"}})
             (print (pcall (fn [] (up.plain client (:: {:a {:name "n"}} any)))))
             (print (pcall (fn [] (up.form client {:file {:name "n" :content "" :type "a\\r\\nb: c"}}))))
@@ -3643,7 +3648,7 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout.splitlines(), [
             f'a b.PNG image/png {len(data)} application/json', "true { }",
-            "false main.taro:15:22: up.form: a media type has a line break",
+            "false main.taro:18:22: up.form: a media type has a line break",
         ])
 
         def parts(kind, body):
@@ -3653,23 +3658,24 @@ class CodegenTests(unittest.TestCase):
 
         name = "a b.PNG"
         self.assertEqual(parts(seen[0][2], seen[0][3]), [
-            ("encoded", None, None, b"aGk="), ("file", name, "image/png", data), ("meta", None, "application/json", b'{"n":1}'),
+            ("docs", "a.json", "application/json", b"1"), ("docs", "b.json", "application/x-b", b"[2]"), ("encoded", None, None, b"aGk="), ("file", name, "image/png", data), ("meta", None, "application/json", b'{"n":1}'),
             ("more", "x%22", "application/octet-stream", b"1"), ("more", "y.txt", "text/plain", b"2"), ("note", None, None, "é".encode()),
             ("raw", name, "image/png", data), ("rows", None, "application/json", b"[1,2]"), ("tags", None, None, b"p"), ("tags", None, None, b"q"),
         ])
         self.assertEqual(parts(seen[1][2], seen[1][3]), [("file", "n", "application/octet-stream", b""), ("rows", None, "application/json", b"[]")])
         self.assertEqual(parts(seen[2][2], seen[2][3]), [("a", None, None, b"b")])
-        self.assertEqual([(path, kind, body) for _, path, kind, body, _ in seen[3:7]], [
+        self.assertEqual([(path, kind, body) for _, path, kind, body, _ in seen[3:9]], [
             ("/both", "application/x-www-form-urlencoded", "a=b"), ("/bytes", "image/png", data.decode(errors="surrogateescape")),
-            ("/bytes", "application/octet-stream", "raw"), ("/any", "application/octet-stream", "zz"),
+            ("/bytes", "application/octet-stream", "raw"), ("/csv", "text/csv", "a,b"), ("/csv", "text/csv", "c,d"), ("/any", "application/octet-stream", "zz"),
         ])
-        self.assertEqual([(path, body, headers.get("x-trace")) for _, path, _, body, headers in seen[8:]], [("/other/elsewhere", "here", "t"), ("/elsewhere", "there", None)])
+        self.assertEqual([(path, body, headers.get("x-trace")) for _, path, _, body, headers in seen[10:]], [("/other/elsewhere", "here", "t"), ("/elsewhere", "there", None)])
 
         for call, message in [
             ('(up.form client {:file "a.png"})', "field :file is"),
             ('(up.form client {:file {:name "a"}})', "field :file"),
             ("(up.form client {})", "missing field :file"),
             ("(up.bytes client {:body 1})", "field :body is"),
+            ("(up.csv client {:body 1})", "field :body is"),
         ]:
             with self.subTest(call=call):
                 target.write_text(head + call)

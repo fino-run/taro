@@ -120,9 +120,11 @@
     (local (text) (string.gsub name "[\"\r\n]" {"\"" "%22" "\r" "%0D" "\n" "%0A"}))
     text)
   (local value: any (marked-body endpoint given))
+  (fn takes-file [name: string] -> boolean
+    (~= nil (table.find (or endpoint.files []) name)))
   (fn add [name: string item: any]
     (local declared: string? (. (:: (or endpoint.types {}) {[string] string}) name))
-    (local file? (and (= (type item) "table") (~= nil (table.find (or endpoint.files []) name))))
+    (local file? (and (= (type item) "table") (takes-file name) (= (type item.content) "string") (= (type item.name) "string")))
     (local head (.. "content-disposition: form-data; name=\"" (quoted name) "\""))
     (local json? (or (= (type item) "table") (~= nil (string.find (or declared "") "json" 1 true))))
     (local kind: string? (if file? (or item.type declared "application/octet-stream")
@@ -138,7 +140,8 @@
   (each [_ name (ipairs names)]
     (local item (. value name))
     (local declared (or (. (:: (or endpoint.types {}) {[string] string}) name) ""))
-    (if (string.find declared "json" 1 true) (add name item)
+    ; An array is a part for each item, but one part where the type is JSON. Files are never in JSON.
+    (if (and (string.find declared "json" 1 true) (not (takes-file name))) (add name item)
         (= item json.empty-array) nil
         (and (= (type item) "table") (~= nil (. item 1)))
         (each [_ one (ipairs item)] (add name one))

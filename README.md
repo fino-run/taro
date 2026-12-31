@@ -126,7 +126,7 @@ See [Taro and Fennel](docs/fennel.md) for a form-by-form comparison with Fennel,
 
 ## Roadmap
 
-[docs/roadmap.md](docs/roadmap.md) lays out the next phases: scripting basics, tests and a core library, REPL and editor support, Babashka-style scripting and tasks, and Roblox. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
+[docs/roadmap.md](docs/roadmap.md) lists what is done and what comes next: REPL and editor support, then projects and libraries. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
 
 ## Contributing
 

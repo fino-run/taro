@@ -1,6 +1,6 @@
 # Taro language reference
 
-Taro compiles to a standalone [Luau](https://luau.org) module with `--!strict`. This page lists every form the compiler accepts. For planned features, see the [roadmap issues](https://github.com/joshrotenberg/taro/issues). If you know Fennel, Clojure or Luau, read [Coming from Fennel, Clojure or Luau](#coming-from-fennel-clojure-or-luau) first: it lists the guesses from those languages that compile to something else, or fail with an error that does not say what to write.
+Taro compiles to a standalone [Luau](https://luau.org) module with `--!strict`. This page lists every form the compiler accepts. For planned features, see the [roadmap issues](https://github.com/fino-run/taro/issues). If you know Fennel, Clojure or Luau, read [Coming from Fennel, Clojure or Luau](#coming-from-fennel-clojure-or-luau) first: it lists the guesses from those languages that compile to something else, or fail with an error that does not say what to write.
 
 ## Compiler API
 
@@ -732,7 +732,7 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 | Diagnostic | Source | Fix |
 | --- | --- | --- |
 | `Expected this to be 'string', but got 'nil'` | A function that gives a string in one branch and `nil` in another, such as `(case x :a "one" _ nil)` or a `when` whose body has several forms. Luau takes the first `return` as the result type | Declare the result: `(fn f [x: string] -> string? ...)` |
-| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` gives the same error, and so does a body like this for a type whose result is `(values)` | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/joshrotenberg/taro/issues/106)) |
+| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` gives the same error, and so does a body like this for a type whose result is `(values)` | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/fino-run/taro/issues/106)) |
 | `Expected this to be 'nil', but got '()'` | A result declared as `nil` for a function that ends in a call that returns nothing, such as `(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))` or `(fn f [x: number] -> nil (print x))` | Declare the empty pack: `(-> [number] (values))`, `(fn f [x: number] -> (values) (print x))`. Or keep `nil` and end the function with `nil` |
 | `Expected the indexer result to be exactly { kind: string, value: number }` | `(table.insert toks {:kind :num :value 1})`, where `toks` is `[Token]` and `Token` is a union of tables with a singleton `kind`. Luau infers `kind: string` for the literal | Give the literal a typed place first: `(local t: Token {:kind :num :value 1})`, or pass it to `(fn push [t: Token] (table.insert toks t))` |
 | `Operator '+' could not be applied` to an `unknown` operand, `Consider annotating the return`, `Consider placing the following annotations on the arguments` | A hash function that applies arithmetic or `..` to its arguments, passed to a generic function, such as `(c.map #(* 2 $.n) xs)`, `(c.reduce #(+ $1 $2.n) 0 xs)` or `(c.sort-by #(- $.n) xs)`. Luau does not infer a function literal's parameters from the generic function's other arguments | Type the parameters: `(c.map (fn [x: Item] (* 2 x.n)) xs)` |
@@ -898,7 +898,7 @@ Each row gives the Taro to write, the Luau it compiles to, the guess it replaces
 
 A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form; see **Source as forms** in [Macros](#macros).
 
-A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made, so run scripts with `taro` ([#125](https://github.com/joshrotenberg/taro/issues/125)).
+A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made, so run scripts with `taro` ([#125](https://github.com/fino-run/taro/issues/125)).
 
 ### From Luau
 

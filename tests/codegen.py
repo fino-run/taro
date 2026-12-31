@@ -975,6 +975,47 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr.splitlines()),
                          (1, ["key.taro:2:30: TypeError: case does not handle :b"]))
 
+    def test_check_wrong_guesses(self):
+        # Two guesses that run with another meaning are reports of check, and nothing else changes (#205).
+        def index(name, over="xs"):
+            return (f"TypeError: {name} is each index of the array, not each item; bind _ {name} (ipairs {over}) for the items, "
+                    f"or {name} _ (ipairs {over}) for the indexes")
+        def parameter(name, before):
+            return f"TypeError: {name} is a parameter of its own here, not the type of {before}; write {before}: {name}"
+        xs = "(local xs: [string] [\"a\"])\n"
+        for source, expected in [
+            (xs + "(each [x xs] (print x))", ["2:8: " + index("x")]),
+            (xs + "(each [x xs &until (= x 2)] (print x))", ["2:8: " + index("x")]),
+            (xs + "(print (# (icollect [x xs] x)))", ["2:22: " + index("x")]),
+            (xs + "(print (accumulate [n 0 x xs] (+ n x)))", ["2:25: " + index("x")]),
+            ("(local t {:xs [1]})\n(each [i t.xs] (print i))", ["2:8: " + index("i", "t.xs")]),
+            ("(fn get [] -> [number] [1])\n(each [n (get)] (print n))", ["2:8: " + index("n", "xs")]),
+            ("(fn f [xs: (| [number] nil)]\n  (when xs (each [x xs] (print x)))\n  nil)\n(f)", ["2:19: " + index("x")]),
+            (xs + "(each [[a] xs] (print a))",
+             ["2:8: TypeError: the pattern gets each index of the array, not each item; bind _ before it, over (ipairs xs)"]),
+            ("(fn f [x number] x)\n(print f)", ["1:10: " + parameter("number", "x")]),
+            ("(fn f [x string y any] (string.upper (.. x y)))\n(print f)",
+             ["1:10: " + parameter("string", "x"), "1:19: " + parameter("any", "y")]),
+            ("(print (fn [ok boolean] ok))", ["1:16: " + parameter("boolean", "ok")]),
+        ]:
+            with self.subTest(source=source):
+                returncode, lines = self.check_lines(source + "\n")
+                self.assertEqual(returncode, 1)
+                for line in expected:
+                    self.assertEqual(lines.count(line), 1, lines)
+        for source in [
+            xs + "(each [x (pairs xs)] (print x))\n(each [_ x (ipairs xs)] (print x))\n(each [i _ (ipairs xs)] (print i))",
+            xs + "(each [_ xs] (print 1))\n(each [i x xs] (print i x))",
+            "(local tags: {[string] boolean} {:a true})\n(each [k tags] (print k))",
+            '(each [w (string.gmatch "a b" "%a")] (print w))',
+            "(fn f [xs: any] (each [x xs] (print x)) nil)\n(f [1])",
+            "(fn f [name string] (.. name string))\n(print f)",
+            "(fn f [number] number)\n(print f)",
+            "(fn f [x: number any] x)\n(print f)",
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.check_lines(source + "\n"), (0, []))
+
     def test_luau_limits(self):
         # Code that passes one of Luau's limits is an error at its Taro position, also in check,
         # for which luau-analyze alone does not compile the code (#204).

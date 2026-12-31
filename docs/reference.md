@@ -23,7 +23,7 @@ Taro reports syntax and form errors as `file:line:column: message`, with byte co
 | `requires` | Names a module may use without binding them, such as `{ fs = "@lune/fs" }`: a module that uses `fs` starts with `local fs = require("@lune/fs")`. A table such as `{ module = "@taro/script", field = "sh!" }` binds one field of a module |
 | `macros` | Macro modules imported before the file's first form, such as `{ "@taro/task" }`; not passed on to the modules the file imports macros from |
 | `globals` | Globals the host provides beyond Luau's, such as `{ "game", "workspace" }`. Any other name that is not bound is a compile error; see [Names](#names) |
-| `check` | Emit code for `luau-analyze`, not to run: `case` and `match` also contain types that compare their tags with the type of the value, as `taro check` reports them. See [Pattern matching](#pattern-matching) |
+| `check` | Emit code for `luau-analyze`, not to run: the code also contains types that report mistakes, as `taro check` shows them: tags of `case` and `match` that do not fit the type of the value (see [Pattern matching](#pattern-matching)), a loop over the indexes of an array, and a type written as a parameter |
 
 ## Command line
 
@@ -1276,7 +1276,7 @@ Each row gives the Taro to write, the Luau it compiles to, the guess it replaces
 | `{:a true :b true}` | `{a = true, b = true}` | `#{:a :b}` | There is no set literal: `#` makes a hash function, here one that returns `{:a :b}` |
 | `#(+ $ 1)` | `function(__taro_arg1)` | `#(+ % 1)` | `invalid or unbound symbol %`. A hash function's arguments are `$`, `$1` to `$9` and `$...` |
 | `(fn f [a ...] [...])` | `local function f(a, ...)` | `(fn f [a & rest] ...)` | `expected a binding name`. `&` belongs to destructuring patterns, such as `(let [[a & rest] xs] ...)` |
-| `(each [_ x (ipairs xs)] (print x))` | `for _, x in ipairs(xs) do` | `(each [x xs] ...)` | Over a plain table, `each` binds the key first, so `x` is each index |
+| `(each [_ x (ipairs xs)] (print x))` | `for _, x in ipairs(xs) do` | `(each [x xs] ...)` | Over a plain table, `each` binds the key first, so `x` is each index. For an array, `taro check` reports `x is each index of the array, not each item` |
 | `(set _G.answer 42)` | `_G.answer = 42` | `(global answer 42)` | `unknown name global; set a global with (set _G.name value)` |
 | `(bit32.lshift 1 2)` | `bit32.lshift(1, 2)` | `(lshift 1 2)`, `(band a b)` | `unknown name lshift; use bit32.lshift` |
 | `(var f: (-> [number] number))` | `local f: ((number) -> number)` | `(var f)` for a function defined later | `var expects a name and a value`. Give the type instead of a value, and set `f` once the function exists |
@@ -1297,6 +1297,7 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 | `{[string] number}` | `{[string]: number}` | `{[string]: number}` | `record type expects field/type pairs; an indexer is written {[string] number}` |
 | `(\| number string)` | `(number \| string)` | `number \| string` | `a union is written (\| number string)` |
 | `(\| [number] nil)` | `({number} \| nil)` | `[number]?` | `unexpected ? after ]; write an optional array, record or type form as (\| T nil)` |
+| `(fn f [x: number] x)` | `local function f(x: number)` | `(fn f [x number] x)` | Declares two parameters, `x` and `number`. Where the function does not use the second, `taro check` reports `number is a parameter of its own here, not the type of x; write x: number` |
 | `(-> [number] string)` | `((number) -> string)` | `(number) -> string` | `a function type is written (-> [number] string)` |
 | `(of Box number)` | `Box<number>` | `Box<number>` | `expected a Luau type name; a generic type is written (of Box number)`. `<T>` only declares type parameters, as in `(type-alias Box<T> ...)` |
 | `(fn f [x: number] -> number x)` | `local function f(x: number): number` | `(fn f [x: number]: number ...)` | `invalid or unbound symbol :` |

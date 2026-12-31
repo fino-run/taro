@@ -94,7 +94,8 @@ terminal. Raises an error that holds the exit code if it fails."
   "Splits command-line arguments into options and the other arguments. --name value and
 --name=value give a string, a flag or an option with no value after it gives true, and
 --no-name gives false. -n is the option that (. spec.alias :n) names, or n; -abc sets a, b and
-c. -- ends the options."
+c. -- ends the options. An option that spec.coerce makes a number needs a value, unless it is
+also a flag."
   (local alias (or (and spec spec.alias) {}))
   (local coerce (or (and spec spec.coerce) {}))
   (local flags: {[string] boolean} {})
@@ -108,6 +109,8 @@ c. -- ends the options."
           (when (= nil number)
             (error (.. "--" name " expects a number, got " value) 0))
           (tset opts name number))
+        (and (= (. coerce name) "number") (= value true) (not (. flags name)))
+        (error (.. "--" name " expects a number, got no value") 0)
         (tset opts name value)))
   (var i 1)
   (var options-ended false)

@@ -1,25 +1,29 @@
-// Formats .taro documents through `taro fmt -`.
+// Formats .taro documents through `taro fmt -`, and evaluates code through `taro repl --json`.
 const path = require("node:path");
 const vscode = require("vscode");
+const { registerEvaluation } = require("./evaluate");
 const { runFormatter } = require("./run");
+
+/** The directory `taro` runs in for a document: its workspace folder, or else its own. */
+function directoryOf(document) {
+  const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+  if (folder) {
+    return folder.uri.fsPath;
+  }
+  return document.uri.scheme === "file" ? path.dirname(document.uri.fsPath) : undefined;
+}
 
 function activate(context) {
   const output = vscode.window.createOutputChannel("Taro");
   context.subscriptions.push(output);
+  registerEvaluation(context, output, directoryOf);
   context.subscriptions.push(
     vscode.languages.registerDocumentFormattingEditProvider("taro", {
       async provideDocumentFormattingEdits(document) {
         const command = vscode.workspace.getConfiguration("taro", document).get("command", ["taro"]);
-        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-        let cwd;
-        if (folder) {
-          cwd = folder.uri.fsPath;
-        } else if (document.uri.scheme === "file") {
-          cwd = path.dirname(document.uri.fsPath);
-        }
         const text = document.getText();
         try {
-          const formatted = await runFormatter(command, text, { cwd });
+          const formatted = await runFormatter(command, text, { cwd: directoryOf(document) });
           if (formatted === text) {
             return [];
           }

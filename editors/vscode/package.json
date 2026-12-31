@@ -1,7 +1,7 @@
 {
   "name": "taro",
   "displayName": "Taro",
-  "description": "Syntax highlighting and formatting for Taro, a Lisp that compiles to Luau",
+  "description": "Syntax highlighting, formatting and evaluation for Taro, a Lisp that compiles to Luau",
   "version": "0.2.0",
   "publisher": "joshrotenberg",
   "license": "MIT",
@@ -48,6 +48,43 @@
         "path": "./syntaxes/taro.tmLanguage.json"
       }
     ],
+    "commands": [
+      {
+        "command": "taro.evaluate",
+        "title": "Evaluate Selection or Form",
+        "category": "Taro",
+        "enablement": "editorLangId == taro"
+      },
+      {
+        "command": "taro.evaluateTopLevelForm",
+        "title": "Evaluate Top-Level Form",
+        "category": "Taro",
+        "enablement": "editorLangId == taro"
+      },
+      {
+        "command": "taro.evaluateFile",
+        "title": "Evaluate File",
+        "category": "Taro",
+        "enablement": "editorLangId == taro"
+      },
+      {
+        "command": "taro.restartSession",
+        "title": "Restart Session",
+        "category": "Taro"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "taro.evaluate",
+        "key": "ctrl+enter",
+        "when": "editorTextFocus && editorLangId == taro"
+      },
+      {
+        "command": "taro.evaluateTopLevelForm",
+        "key": "alt+enter",
+        "when": "editorTextFocus && editorLangId == taro"
+      }
+    ],
     "configuration": {
       "title": "Taro",
       "properties": {
@@ -59,13 +96,13 @@
           "default": [
             "taro"
           ],
-          "markdownDescription": "The Taro command line, as an executable and its arguments. Formatting runs it with `fmt -` appended. From a checkout, use `[\"lune\", \"run\", \"/path/to/taro/cli.luau\"]`."
+          "markdownDescription": "The Taro command line, as an executable and its arguments. Formatting runs it with `fmt -` appended, and evaluation with `repl --json`. From a checkout, use `[\"lune\", \"run\", \"/path/to/taro/cli.luau\"]`."
         }
       }
     }
   },
   "scripts": {
-    "test": "node --test --test-reporter=dot test/grammar.test.mjs test/run.test.mjs"
+    "test": "node --test --test-reporter=dot test/grammar.test.mjs test/run.test.mjs test/session.test.mjs"
   },
   "devDependencies": {
     "vscode-oniguruma": "^2.0.1",

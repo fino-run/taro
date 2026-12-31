@@ -919,7 +919,7 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 
 ## Macros
 
-A macro is a function that runs at compile time. It receives its arguments as unevaluated forms and returns the form to compile in place of the call.
+A macro is a function that runs at compile time. It receives its arguments as unevaluated forms and returns the form to compile in place of the call. With `splice` it can give several; see **Several forms** below.
 
 ```clojure
 (var x 1)
@@ -953,6 +953,7 @@ end
 | --- | --- |
 | `(macro name [params] body ...)` | Define a macro for the rest of the file. Only at the top level |
 | `(macros {:name (fn [params] body ...) ...})` | Define several macros. Only at the top level |
+| `(splice form ...)` | Compile the forms in place of the `splice`, as if written there. Only at the top level or in a body; see **Several forms** below |
 | `(macrodebug form)` | The expansion of `form`, with every macro call expanded, as a string |
 | `(macrodebug form true)` | The same string, as in Fennel |
 | `(macrodebug form false)` | `print` the expansion, as Fennel's `(macrodebug form)` does. `nil` works as `false` |
@@ -1036,6 +1037,31 @@ compiles to:
 local labels = {"draft", "docs"}
 return print((if ((# labels) > 1) then "many" else "one"))
 ```
+
+**Several forms.** `(splice form ...)` stands for its forms, so a macro can define a type and a value, or several functions, with one call:
+
+```clojure
+(macro defpoint [name]
+  `(splice
+     (export-type ,name {:x number :y number})
+     (fn ,(sym (.. "make-" name.value)) [x#: number y#: number] -> ,name
+       {:x x# :y y#})))
+
+(defpoint Point)
+(print (. (make-Point 1 2) :x))
+```
+
+compiles to:
+
+```luau
+export type Point = {x: number, y: number}
+local function make_Point(__taro_g1_x: number, __taro_g2_y: number): Point
+	return {x = __taro_g1_x, y = __taro_g2_y}
+end
+return print((make_Point(1, 2)).x)
+```
+
+At the top level its forms can be anything that the file can hold there, including `macro`, `import-macros` and another `splice`, and a macro that one form defines expands in the forms after it. In the body of `fn`, `let`, `do`, `when`, `while`, `for` or `each`, names bound in the `splice` stay bound for the rest of the body, unlike those in a `do`. In both, the last form gives the value when the `splice` comes last, and `(splice)` stands for nothing. Where one form is expected, such as an argument, the value of a `local`, an `if` branch or a `case` clause, `splice` is a compile error; write `do` there. `splice` is a reserved form, so a function or local of that name needs another, such as `splice-items`.
 
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 

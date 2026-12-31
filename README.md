@@ -72,7 +72,7 @@ luau --codegen words.luau
 
 `taro new hello` creates a project with a program, a test, tasks and a CI workflow, and `taro new --lib hello` a library. See [Projects](docs/reference.md#projects).
 
-Running a file compiles `.taro` modules on first `require`, and passes the arguments after the file to the program as `...`. `check` needs `luau-analyze` on the path.
+Running a file compiles `.taro` modules on first `require`, and passes the arguments after the file to the program as `...`; `(script-args)` from `@taro/script` gives them after `taro build` too. `check` needs `luau-analyze` on the path.
 
 `check` runs `luau-analyze` on the compiled module and reports each diagnostic at its `.taro` line and column:
 

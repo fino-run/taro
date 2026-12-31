@@ -2,7 +2,7 @@
 
 Taro compiles to typed Luau, runs scripts and tasks, as [Babashka](https://babashka.org) does for Clojure, and ships a core library. Next come evaluating code from an editor, and libraries that others can fetch.
 
-This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues). Phases 3 and 5 do not depend on each other.
+This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
 
 ## Where Taro stands
 
@@ -23,7 +23,7 @@ This page groups the planned work into phases and links each piece to its issue.
 | 2. Tests and a core library | Done: `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)) |
 | 3. REPL and editors | In progress. Done: REPL commands ([#93](https://github.com/fino-run/taro/issues/93)) |
 | 4. Everyday scripting | Done: run files by default ([#102](https://github.com/fino-run/taro/issues/102)), scripting mode ([#95](https://github.com/fino-run/taro/issues/95)), task runner ([#96](https://github.com/fino-run/taro/issues/96)) |
-| 5. Projects and libraries | In progress. Done: `taro new` ([#103](https://github.com/fino-run/taro/issues/103)), libraries through `.luaurc` aliases ([#111](https://github.com/fino-run/taro/issues/111)), `taro fmt` indents `def*` and `with-*` bodies ([#109](https://github.com/fino-run/taro/issues/109)) |
+| 5. Projects and libraries | Done: `taro new` ([#103](https://github.com/fino-run/taro/issues/103)), libraries through `.luaurc` aliases ([#111](https://github.com/fino-run/taro/issues/111)), `taro fmt` indents `def*` and `with-*` bodies ([#109](https://github.com/fino-run/taro/issues/109)), `(script-args)` reads a script's arguments, run or built ([#125](https://github.com/fino-run/taro/issues/125)) |
 | 6. Roblox | Parked until the runtime is decided |
 
 ### 3. REPL and editors
@@ -33,14 +33,6 @@ What lets an editor evaluate code.
 | Issue | Work |
 | --- | --- |
 | [#94](https://github.com/fino-run/taro/issues/94) | A machine-readable REPL protocol, used by the VS Code extension |
-
-### 5. Projects and libraries
-
-What a project of several files needs, and a library that others use.
-
-| Issue | Work |
-| --- | --- |
-| [#125](https://github.com/fino-run/taro/issues/125) | One way to read a script's arguments, run or built |
 
 ### 6. Roblox
 

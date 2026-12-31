@@ -156,7 +156,8 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		elseif type(v) == "boolean" or v == nil then
 			return at("symbol", tostring(v))
 		end
-		return error("expected a form, number, string, boolean or nil, got " .. typeof(v), 0)
+		local hint = if type(v) == "table" then "; insert the items of an array with ,@, as in [,@xs]" else ""
+		return error("expected a form, number, string, boolean or nil, got " .. typeof(v) .. hint, 0)
 	end
 
 	local function sym(name: any, quoted: boolean?): Node

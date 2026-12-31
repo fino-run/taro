@@ -97,11 +97,12 @@ local specialNumbers: {[string]: string} = {
 }
 -- Heads with compiler meaning. Every other list is a call.
 local special: {[string]: boolean} = {}
-for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type macro macros macrodebug import-macros quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
+for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type type-fn export-type-fn macro macros macrodebug import-macros quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
 	special[name] = true
 end
 -- Statement forms that need a function body when they appear inside an expression.
 local blockForms: {[string]: boolean} = {}
+local typeFunctionForms: {[string]: boolean} = { ["type-fn"] = true, ["export-type-fn"] = true }
 -- Types whose Taro and Luau spellings are the same.
 local plainTypes: {[string]: boolean} = {
 	string = true, number = true, boolean = true, any = true, unknown = true, thread = true, buffer = true,
@@ -186,7 +187,7 @@ local function simple(node: Node): boolean
 		return true
 	end
 	local op = head.value
-	if blockForms[op] or op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
+	if blockForms[op] or op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
 		return false
 	elseif op == "values" then
 		return #node.items == 2
@@ -211,7 +212,7 @@ function deepSimple(node: Node): boolean
 		local head = node.items[1]
 		if head and head.kind == "symbol" then
 			local op = head.value
-			if blockForms[op] or op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
+			if blockForms[op] or op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
 				return false
 			elseif op == "fn" then
 				return simple(node)
@@ -360,6 +361,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- of a function, and `arguments` is the first symbol that uses it.
 	local moduleVarargs: Binding = { target = "...", mutable = false }
 	local top: Env = { ["..."] = moduleVarargs }
+	-- What the body of a type-fn sees: `types` and the type functions of the file.
+	local typeFunctions: Env = { types = { target = "types", mutable = false, settled = "typed" } }
 	local arguments: Node? = nil
 	if entry then
 		for name, binding in entry.bindings do
@@ -1571,6 +1574,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return text
 		end
 		local function finish(codes: {string})
+			-- Luau gives a parameter without a type the type unknown, and rejects most of what the
+			-- literal does with it. Where no argument says the type, it is `any`.
+			local function open(form: Node)
+				if generics[form.value] and not found[form.value] then
+					found[form.value] = { text = "any" }
+				end
+				for _, item in form.items do
+					open(item)
+				end
+			end
+			for _, literal in literalAt do
+				for position, parameter in literal.given do
+					local form = literal.wanted[position]
+					if form and not parameter.type and not parameter.rest then
+						open(form)
+					end
+				end
+			end
 			for i, literal in literalAt do
 				local texts: {[Node]: string} = {}
 				local all, at = true, 1
@@ -3182,6 +3203,28 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Compile one form in a block. In tail position the code returns the form's value.
+	-- (type-fn Name [param ...] body ...): a Luau type function. Luau runs it apart from the
+	-- program, so its body sees no name of the file but the other type functions.
+	local function typeFunction(node: Node, env: Env): string
+		local op, name, params = node.items[1].value, node.items[2], node.items[3]
+		if env ~= top then
+			fail(node, op .. " must be at the top level of a file")
+		elseif not name or name.kind ~= "symbol" or not params or params.kind ~= "vector" or not node.items[4] then
+			fail(node, op .. " expects a name, a parameter vector and a body")
+		elseif not Types.typeName(name.value) then
+			fail(name, "invalid type function name; it is a Luau name such as Assoc, without type parameters")
+		end
+		for i = 1, #params.items do
+			local param = params.items[i]
+			if param.kind == "symbol" and param.value:sub(-1) ~= ":" and not token(params.items[i - 1], ":")
+				and (i == 1 or params.items[i - 1].value:sub(-1) ~= ":") then
+				parameterTypes[param] = "type"
+			end
+		end
+		local keyword = if op == "export-type-fn" then "export type function " else "type function "
+		return fn(node, table.clone(typeFunctions), keyword .. name.value, "", true, false)
+	end
+
 	statement = function(node: Node, env: Env, tail: Tail): string
 		local function finish(code: string, value: string): string
 			if tail == true then
@@ -3194,7 +3237,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local op = if node.kind == "list" and node.items[1] and node.items[1].kind == "symbol" then node.items[1].value else ""
 		local declared = if op == "fn" then fnName(node) else nil
 
-		if op == "type-alias" or op == "export-type" then
+		if typeFunctionForms[op] then
+			return finish(typeFunction(node, env), "nil")
+		elseif op == "type-alias" or op == "export-type" then
 			if #node.items < 3 or node.items[2].kind ~= "symbol" then
 				fail(node, op .. " expects a name and a type")
 			end
@@ -3539,7 +3584,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(node, "values with other than one value must be in tail position or bound with (local (a b) ...)")
 			end
 			return emit(items[2], env)
-		elseif op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
+		elseif op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
 			fail(node, op .. " requires a body position")
 		elseif op == "native" then
 			fail(node, "(native) must be the first form in the file")
@@ -4221,11 +4266,18 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			top[name] = { target = moduleName(name), mutable = binding.mutable }
 		end
 	end
+	for _, node in expanded do
+		if (isForm(node, "type-fn") or isForm(node, "export-type-fn")) and node.items[2] then
+			typeFunctions[node.items[2].value] = {
+				target = node.items[2].value, mutable = false, signature = (Signatures.ofFn(node)),
+			}
+		end
+	end
 	local header = if native then "--!strict\n--!native\n" else "--!strict\n"
 	if check then
 		scanned = Tags.scan(expanded)
 		for _, node in expanded do
-			if not isForm(node, "fn") then
+			if not isForm(node, "fn") and not isForm(node, "type-fn") and not isForm(node, "export-type-fn") then
 				compare(node)
 			end
 		end

@@ -1530,6 +1530,8 @@ for _, line in report:split("\n") do
 				local at = taro.locate(source.map, tonumber(other) :: number, 1)
 				return if at then " line " .. at else nil
 			end)
+			-- An error that a type-fn raises is a type error with its message.
+			message = message:gsub("^TypeError: '[%w_.]+' type function errored at runtime: ", "TypeError: ")
 			if sourceLine then
 				line = ("%s:%d:%d: %s"):format(source.path, sourceLine, sourceColumn, message)
 			else

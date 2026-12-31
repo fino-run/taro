@@ -95,6 +95,7 @@ const cases = [
   ["(fn f [] -> (values number number) (values 1 2))", "values", "keyword.control.taro"],
   ["(pick-values 2 (f))", "pick-values", "keyword.control.taro"],
   ["(local f: (-> [number] number) g)", "->", "keyword.operator.taro"],
+  ["(export-type-fn Assoc [t: type] t)", "Assoc", "entity.name.type.taro"],
   ["(type-alias U (| A B))", "|", "keyword.operator.type.taro"],
   ["(local b: (of Box number) x)", "of", "keyword.operator.type.taro"],
   ["(map #(+ $1 1) xs)", "#", "keyword.operator.macro.taro"],

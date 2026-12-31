@@ -1,8 +1,8 @@
 # Roadmap
 
-Taro compiles to typed Luau. The next step is to make it useful beyond the compiler: for everyday scripts and task running, as [Babashka](https://babashka.org) is for Clojure, and in the places Luau already runs.
+Taro compiles to typed Luau, runs scripts and tasks, as [Babashka](https://babashka.org) does for Clojure, and ships a core library. Next come evaluating code from an editor, and projects and libraries.
 
-This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues); this page explains the order.
+This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues). Phases 3 and 5 do not depend on each other.
 
 ## Where Taro stands (0.2.0)
 

@@ -17,7 +17,7 @@ The extension is not on the Marketplace yet. Install it from a checkout of the T
   ```sh
   cd editors/vscode
   npx @vscode/vsce package
-  code --install-extension taro-0.1.0.vsix
+  code --install-extension taro-*.vsix
   ```
 
 ## Formatting

@@ -1443,7 +1443,8 @@ end, cleanup)
 
 local analyzerArgs = { "--formatter=gnu" }
 for _, target in targets do
-	table.insert(analyzerArgs, target)
+	-- luau-analyze reads a name that starts with "-" as an option.
+	table.insert(analyzerArgs, if target:sub(1, 1) == "-" then "./" .. target else target)
 end
 -- Not process.exec: for a program that a signal ended, it gives the code 0 when the program wrote
 -- nothing to standard error, as if every file passed. process.create gives 9. It leaves standard

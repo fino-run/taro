@@ -2231,7 +2231,7 @@ class CodegenTests(unittest.TestCase):
             skipped reach.taro: caught uses @lune/fs
             skipped reach.taro: global uses getfenv
             skipped reach.taro: run uses @lune/process
-            skipped reach.taro: shell uses @lune/process
+            skipped reach.taro: shell uses @lune/fs
             skipped reach.taro: through uses @lune/fs
             skipped reach.taro: write uses @lune/fs
             3 functions, 3 passed, 0 failed, 6 skipped; seed 1

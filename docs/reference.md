@@ -655,7 +655,7 @@ The words after the file are the command that starts the server, which talks ove
 - **Arguments** are also checked when the program runs, for what a type cannot say, such as a smallest number, and for values of type `any`.
 - **Results:** where the tool declares the schema of its result, the function gives a table of that type, checked. Most tools do not, and theirs is an `mcp.Reply`: `:text`, the text of the answer, and `:content`, all its parts as the server sent them, typed `any`.
 - **Errors:** a tool that reports a failure raises an error with its text, such as `read_text_file: no such file`. So does a server that stops or does not answer in time, with the last of what it wrote to its error output.
-- **An empty table** is sent as `[]` where the schema asks for an array, and as `{}` elsewhere. A field that is `nil` is left out, so `null` cannot be sent.
+- **An empty table** is sent as `[]` where the schema asks for an array, and as `{}` elsewhere, also where it allows both. A field that is `nil` is left out, so `null` cannot be sent.
 - **What a schema says and a type cannot**, such as a regular expression, is left to the server. A part of a schema that Taro cannot express is `any`.
 
 `options` in `with-client` is a table. Its fields are optional:

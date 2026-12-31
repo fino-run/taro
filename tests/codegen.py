@@ -2856,6 +2856,37 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(self.check(target), ["4:3: TypeError: unknown field :c; the fields are :a :b"])
         self.assertEqual(run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout, "x\n")
 
+    def test_mcp_empty_arrays(self):
+        # An empty table is sent as [] where the member of a union that the value fits has an array.
+        def record(name, of):
+            return {"type": "object", "properties": {name: of}, "required": [name]}
+
+        text, texts = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
+        named, listed = record("name", text), record("items", texts)
+        loose = {"type": "object", "properties": {"note": text}}
+        command = self.mcp_server([
+            self.tool(name, {"payload": {"anyOf": members}}, ["payload"])
+            for name, members in [("a", [named, listed]), ("b", [listed, named]), ("c", [loose, listed]), ("d", [text, texts]),
+                                  ("e", [record("inner", named), record("inner", listed)])]
+        ])
+        run("lune", "run", ROOT / "cli.luau", "add", "mcp", "m.taro", *command, cwd=self.directory)
+        target = self.directory / "main.taro"
+        target.write_text(textwrap.dedent("""\
+            (local m (require :./m))
+            (m.with-client (fn [client]
+              (print (. (m.a client {:payload {:items []}}) :text))
+              (print (. (m.b client {:payload {:items []}}) :text))
+              (print (. (m.b client {:payload {:name "x"}}) :text))
+              (print (. (m.c client {:payload {:items []}}) :text))
+              (print (. (m.d client {:payload []}) :text))
+              (print (. (m.e client {:payload {:inner {:items []}}}) :text))
+              nil))
+        """))
+        self.assertEqual(self.check(target), [])
+        output = run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout
+        self.assertEqual([json.loads(line)["params"]["arguments"]["payload"] for line in output.splitlines()],
+                         [{"items": []}, {"items": []}, {"name": "x"}, {"items": []}, [], {"inner": {"items": []}}])
+
     def test_mcp_client_errors(self):
         command = [json.dumps(part) for part in self.mcp_server([self.tool("echo")])]
         server = f":command {command[0]} :args [{' '.join(command[1:])}]"

@@ -239,24 +239,22 @@ wait \"$last\"
     (set at (. (:: at.schema any) :node)))
   at)
 
+(fn fits? [node: s.Node value: any] -> boolean
+  (= 0 (# (s.problems (:: {: node :fits (fn [_] false)} any) value))))
+
 ; value with a mark for each empty table that the schema says is an array.
 (fn marked [given: s.Node value: any] -> any
   (local node (resolved given))
   (if (~= (type value) "table") value
       (= node.kind "union")
-      (let [empty? (= nil (next value)) array? (~= nil (. value 1))
-            tables: [s.Node] (icollect [_ option (ipairs (or node.options []))]
-                               (let [at (resolved option)]
-                                 (if (or (= at.kind "array") (= at.kind "map") (= at.kind "record")) at nil)))
-            ; The member with this shape and these literals, or for an empty table the only one there is.
-            likely (icollect [_ option (ipairs tables)]
-                     (if empty? option
-                         (and (= (= option.kind "array") array?)
-                              (accumulate [ok true _ field (ipairs (or option.fields [])) &until (not ok)]
-                                (or (~= field.node.kind "literal") (= (. value field.name) field.node.value))))
-                         option
-                         nil))]
-        (if (or (= 0 (# likely)) (and empty? (> (# likely) 1))) value (marked (. likely 1) value)))
+      ; A record may have fields that its type does not name, so a value can fit several members, and an
+      ; array in it may be a field of any of them.
+      (let [fitting: [s.Node] (icollect [_ option (ipairs (or node.options []))] (if (fits? option value) (resolved option) nil))]
+        (if (= nil (next value))
+            (if (accumulate [arrays (> (# fitting) 0) _ option (ipairs fitting)] (and arrays (= empty-array (marked option value))))
+                empty-array
+                value)
+            (accumulate [result value _ option (ipairs fitting)] (marked option result))))
       (= node.kind "array")
       (if (= nil (next value)) empty-array
           (icollect [_ item (ipairs value)] (marked (:: node.item any) item)))

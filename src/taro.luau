@@ -1180,10 +1180,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local prefix = if native then "@native " else ""
 		local outerNames = inferenceNames
 		inferenceNames = 0
-		local inner = stepped(withPrelude(prelude, body(items, start, scope, true)), scope)
+		local inner = withPrelude(prelude, body(items, start, scope, true))
 		inferenceNames = outerNames
 		doubted, compared = outerDoubted, outerCompared
-		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
+		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
 	end
 
 	local comparisons: {[string]: boolean} = { ["="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }

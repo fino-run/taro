@@ -475,6 +475,27 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- function 200 locals, so past a limit the literals stay without types.
 	local inferenceNames = 0
 
+	-- The items of a body, with the forms of each (splice form ...) from items[start] on in its
+	-- place.
+	local function spliced(items: {Node}, start: number): {Node}
+		local result: {Node}? = nil
+		for i = start, #items do
+			if isForm(items[i], "splice") then
+				local target = result or table.move(items, 1, i - 1, 1, {})
+				local inner = spliced(items[i].items, 2)
+				table.move(inner, 2, #inner, #target + 1, target)
+				result = target
+			elseif result then
+				table.insert(result, items[i])
+			end
+		end
+		return result or items
+	end
+
+	local function misplacedSplice(node: Node): never
+		return fail(node, "splice must be at the top level of a file or in a body, such as that of fn, let or do")
+	end
+
 	-- Compile items[start..] as a block. A tail block returns the value of its last form.
 	local function body(items: {Node}, start: number, env: Env, tail: Tail): string
 		items = spliced(items, start)

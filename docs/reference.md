@@ -431,6 +431,64 @@ A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, 
 
 A function literal passed to `map`, `filter`, `reduce`, `sort-by` and the others takes its parameters' types from the other arguments, as [Language](#language) describes: `(c.map #(* 2 $.n) xs)` passes `taro check` when the type of `xs` is known.
 
+### Schemas
+
+`@taro/schema` gives data from outside, such as decoded JSON, a type that has been checked. `defschema` defines a type and a value of the same name from one form:
+
+```clojure
+(import-macros {: defschema} :@taro/schema)
+(local s (require :@taro/schema))
+
+(defschema Item
+  {:sku string
+   :qty (where int {:min 1})})
+
+(defschema Order
+  {:id     (where int {:min 1 :doc "Order number"})
+   :status (| :open :paid :shipped)
+   :items  (where [Item] {:min 1})
+   :tags   {[string] boolean}
+   :note   string?})
+
+(fn first-sku [order: Order] -> string
+  (. order.items 1 :sku))
+
+(local raw: any {:id 1 :status "open" :items [{:sku "pen" :qty 2}] :tags {}})
+(print (first-sku (s.check Order raw)))
+```
+
+| Call | Gives |
+| --- | --- |
+| `(s.valid? Order x)` | Whether `x` fits the schema |
+| `(s.check Order x)` | `x`, typed as an `Order`. An error that lists every problem where it does not fit |
+| `(s.problems Order x)` | An array of `{:path [:items 2 :qty] :message "expected an integer of at least 1, got 0"}`, empty where `x` fits |
+| `(s.report problems)` | The problems as text, one to a line |
+
+```text
+id: expected an integer of at least 1, got 0
+status: expected :open, :paid or :shipped, got "shiped"
+items.2.sku: missing; expected a string
+```
+
+A schema is a type in Taro's [syntax](#types-and-native-code), except for functions, `(of ...)` and `(& ...)`. Two things are added:
+
+- `int` is a number without a fraction. Its type is `number`.
+- `(where schema {...})` adds what a type cannot say:
+
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `:min`, `:max` | `number`, `int`, `string`, arrays | The limits of the value, of the length in characters, or of the number of items |
+| `:pattern` | `string` | A Luau pattern that matches in the string. Anchor it with `^` and `$` to match all of it |
+| `:closed` | A record | `true` allows no fields but those listed. Otherwise other fields are allowed and kept |
+| `:test` | Any | A function that gives a truthy value for a valid one. It runs only for a value that fits the rest |
+| `:doc` | Any | What the value is. Where `:test` fails, the message is `expected` with this text |
+
+A field can be left out when its schema allows `nil`, as `string?` does. NaN is not a valid `number`. An array has the keys 1 to n and no other. For a union of records with a field that tells them apart, as `:kind` in `(| {:kind :key :code int} {:kind :click :x number})`, the problems are those of the record that the field names.
+
+A schema can name itself and the schemas before it, also those of other modules, as `shop.Item`. Schemas that refer to each other go in one form: `(defschema Husband {:wife Wife?} Wife {:husband Husband?})`. To use a schema in another file, return its value from the module; its type comes with it.
+
+`valid?` runs code that `defschema` generates for the schema, about as fast as a test written by hand. The problems are found by a second, slower walk, and only where a value does not fit.
+
 ## Language
 
 | Source | Meaning |

@@ -213,7 +213,9 @@
 (export-type Node
   {:kind string :optional boolean? :value any :item (| Node nil) :key (| Node nil) :schema (| (of Schema any) nil)
    :fields (| [{:name string :node Node}] nil) :options (| [Node] nil) :min number? :max number? :pattern string?
-   :default any :doc string? :closed boolean? :test (| (-> [any] any) nil) :examples (| [any] nil)})
+   :default any :doc string? :closed boolean? :test (| (-> [any] any) nil) :examples (| [any] nil)
+   ; Whether a number can be NaN, for the shapes of `taro test --auto`.
+   :nan boolean?})
 ; What defschema makes. T is the type of a valid value; `type` is never set.
 (export-type Schema<T> {:name string :node Node :fits (-> [any] boolean) :type (| (-> [] T) nil)})
 (export-type Problem {:path [any] :message string})
@@ -338,8 +340,8 @@
         (case node.kind
           "any" nil
           "string" (if (= (type value) "string") (limited) (unexpected))
-          "number" (if (and (= (type value) "number") (= value value)) (limited) (unexpected))
-          "integer" (if (and (= (type value) "number") (= (% value 1) 0)) (limited) (unexpected))
+          "number" (if (and (= (type value) "number") (or node.nan (= value value))) (limited) (unexpected))
+          "integer" (if (and (= (type value) "number") (or (= (% value 1) 0) (and node.nan (~= value value)))) (limited) (unexpected))
           "boolean" (when (~= (type value) "boolean") (unexpected))
           "nil" (when (~= nil value) (unexpected))
           "literal" (when (~= value node.value) (unexpected))
@@ -575,7 +577,8 @@
                 last (if int (math.floor high) high)
                 die (random)]
             ; The limits and 0 find more mistakes than other numbers.
-            (if (< die 0.1) first
+            (if (and node.nan (< (random) 0.03)) .nan
+                (< die 0.1) first
                 (< die 0.2) last
                 (and (< die 0.3) (<= low 0) (>= high 0)) 0
                 (or int (< die 0.6)) (math.clamp (between (math.ceil low) (math.floor high)) first last)

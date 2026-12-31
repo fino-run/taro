@@ -46,6 +46,9 @@ export type Options = {
 	-- Globals the host provides beyond Luau's, such as game on Roblox. A module may use these
 	-- and Luau's globals without binding them; any other unbound name is a compile error.
 	globals: {string}?,
+	-- A statement, such as do __taro_step() end, to run at the start of each function and of each turn of a
+	-- loop, for a host that ends code which runs without end.
+	step: string?,
 	-- Emit code for the type checker alone, not to run: a case also compares its tags with the
 	-- type of its value. See tags.luau.
 	check: boolean?,
@@ -386,6 +389,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local function fail(node: Node, message: string): never
 		error(("%s:%d:%d: %s"):format(path, node.line, node.column, message), 0)
+	end
+
+	-- A body that first runs the host's step, except in a macro or a type function.
+	local function stepped(code: string, scope: Env): string
+		local step = options and options.step
+		return if step and not scope[macroKey] and scope.types ~= typeFunctions.types then step .. (if code == "" then "" else "\n" .. code) else code
 	end
 
 	-- `code` without the source position markers before it.
@@ -1174,7 +1183,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local inner = withPrelude(prelude, body(items, start, scope, true))
 		inferenceNames = outerNames
 		doubted, compared = outerDoubted, outerCompared
-		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
+		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
 	end
 
 	local comparisons: {[string]: boolean} = { ["="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
@@ -3026,7 +3035,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			hoist = saved
 			table.insert(lines, "if " .. test .. " then\n\tbreak\nend")
 		end
-		return withPrelude(lines, if inner then inner(scope) else body(node.items, 3, scope, false))
+		return stepped(withPrelude(lines, if inner then inner(scope) else body(node.items, 3, scope, false)), scope)
 	end
 
 	local function forStatement(node: Node, env: Env, inner: ((Env) -> string)?): string

@@ -539,6 +539,13 @@
     (local low (or node.min (if node.max (math.max 0 (- node.max spread)) 0)))
     (if deep low (between low (or node.max (+ low spread)))))
 
+  ; Whether some value of the node is not nil.
+  (fn present? [node: Node] -> boolean
+    (local at (resolved node))
+    (if (~= at.kind "union") (~= at.kind "nil")
+        (accumulate [found false _ option (ipairs (:: at.options any)) &until found]
+          (present? option))))
+
   ; `free` is a value without regard to :pattern and :test. `needed` is one that is not nil, for
   ; an array, which has no holes.
   (fn make [node: Node depth: number free: boolean needed: boolean] -> any
@@ -581,13 +588,17 @@
                     items)
           "map" (let [result: any {}]
                   (for [_ 1 (if deep 0 (between 0 3))]
-                    (tset result (make (:: node.key any) (+ depth 1) false false) (make (:: node.item any) (+ depth 1) false false)))
+                    (let [key (make (:: node.key any) (+ depth 1) false true)]
+                      (when (~= nil key)
+                        (tset result key (make (:: node.item any) (+ depth 1) false false)))))
                   result)
           "record" (let [result: any {}]
                      (each [_ field (ipairs (or node.fields []))]
                        (tset result field.name (make field.node (+ depth 1) false false)))
                      result)
-          _ (let [options: [Node] (:: node.options any)
+          _ (let [every: [Node] (:: node.options any)
+                  some (if needed (icollect [_ option (ipairs every)] (if (present? option) option nil)) [])
+                  options (if (> (# some) 0) some every)
                   ; Far down, a member that holds no other values ends the value.
                   flat (icollect [_ option (ipairs options)]
                          (let [kind (. (resolved option) :kind)]

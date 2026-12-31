@@ -1417,6 +1417,39 @@ class CodegenTests(unittest.TestCase):
                          f"{script.as_posix()}:2:21: TypeError: Expected this to be 'number', but got 'string'\n")
         self.assertFalse((self.directory / ".taro-check").exists())
 
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for luau-analyze")
+    def test_check_unfinished_analyzer(self):
+        # A type error, so a pass is wrong even if the analyzer says nothing (#176).
+        source = self.directory / "a.taro"
+        source.write_bytes(b"(local x: number :a)\n(print x)\n")
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir()
+        analyzer = bin_dir / "luau-analyze"
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        killed = "taro check: luau-analyze did not finish: it crashed, was killed or ran out of memory\n"
+        for script, expected in [
+            ("kill -KILL $$", (2, killed)),
+            ("kill -SEGV $$", (2, killed)),
+            # What it wrote before it ended is still reported.
+            ("echo partial; kill -KILL $$", (2, "partial\n" + killed)),
+            ("echo bad_alloc >&2; kill -ABRT $$", (2, "bad_alloc\n" + killed)),
+            ("exit 1", (2, "taro check: luau-analyze did not finish: it exited with code 1 and reported nothing\n")),
+            ("exit 3", (2, "taro check: luau-analyze did not finish: it exited with code 3\n")),
+            ("echo problem; exit 1", (1, "problem\n")),
+            ("exit 0", (0, "")),
+            # More than a pipe holds, on both streams.
+            ("i=0; while [ $i -lt 3000 ]; do echo 'a long line of output, repeated' >&2; echo 'a long line of output, repeated'; "
+             "i=$((i + 1)); done; exit 1", (1, "a long line of output, repeated\n" * 6000)),
+        ]:
+            with self.subTest(script=script):
+                analyzer.write_text(f"#!/bin/sh\n{script}\n")
+                analyzer.chmod(0o755)
+                result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), "check", str(source)],
+                                        cwd=self.directory, env=env, text=True, capture_output=True, timeout=60)
+                self.assertEqual((result.returncode, result.stderr), expected)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse((self.directory / ".taro-check").exists())
+
     def test_check_missing_analyzer(self):
         source = self.directory / "a.taro"
         source.write_bytes(b"(print 1)\n")

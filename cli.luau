@@ -3,6 +3,7 @@ local luau = require("@lune/luau")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
+local task = require("@lune/task")
 local taro = require("./src/taro")
 local Format = require("./src/format")
 local Repl = require("./src/repl")
@@ -1386,7 +1387,26 @@ local analyzerArgs = { "--formatter=gnu" }
 for _, target in targets do
 	table.insert(analyzerArgs, target)
 end
-local ok, analyzed = pcall(process.exec, "luau-analyze", analyzerArgs, { cwd = mirror })
+-- Not process.exec: for a program that a signal ended, it gives the code 0 when the program wrote
+-- nothing to standard error, as if every file passed. process.create gives 9. It leaves standard
+-- input open, which luau-analyze does not read.
+local ok, analyzed = pcall(function(): {code: number, stdout: string, stderr: string}
+	local child = process.create("luau-analyze", analyzerArgs, { cwd = mirror })
+	-- Both at once, since a program that fills one pipe waits until it is read.
+	local errors: string? = nil
+	task.spawn(function()
+		local _, text = pcall(function(): string
+			return child.stderr:readToEnd()
+		end)
+		errors = tostring(text)
+	end)
+	local out = child.stdout:readToEnd()
+	local code = child:status().code
+	while not errors do
+		task.wait()
+	end
+	return { code = code, stdout = out, stderr = errors :: string }
+end)
 cleanup()
 if not ok then
 	exitWith("taro check could not run luau-analyze; put it on PATH (install Luau or run `rokit install` in a checkout)", 2)
@@ -1423,6 +1443,16 @@ for _, line in report:split("\n") do
 		table.insert(blocks[#blocks], line)
 	end
 end
+-- luau-analyze exits with 0, or with 1 after it reports something. After anything else, some
+-- files may not have been checked.
+local unfinished: string? = nil
+if analyzed.code == 9 then
+	unfinished = "it crashed, was killed or ran out of memory"
+elseif analyzed.code == 1 and #blocks == 0 then
+	unfinished = "it exited with code 1 and reported nothing"
+elseif analyzed.code ~= 0 and analyzed.code ~= 1 then
+	unfinished = "it exited with code " .. analyzed.code
+end
 local reported: {[string]: boolean} = {}
 for _, block in blocks do
 	local text = table.concat(block, "\n")
@@ -1430,5 +1460,8 @@ for _, block in blocks do
 		reported[text] = true
 		stdio.ewrite(text .. "\n")
 	end
+end
+if unfinished then
+	exitWith("taro check: luau-analyze did not finish: " .. unfinished, 2)
 end
 process.exit(analyzed.code)

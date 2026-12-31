@@ -62,12 +62,12 @@ Measured later than the table above, on another VM (Intel Xeon at 2.80GHz, 4 log
 
 | Benchmark | Before | After | Speedup |
 | --- | --- | --- | --- |
-| fib | 1.015 | 0.417 | 2.4x |
-| mandel | 1.723 | 0.271 | 6.4x |
-| sort | 1.400 | 1.159 | 1.2x |
-| strings | 0.935 | 0.836 | 1.1x |
-| hof | 3.298 | 0.579 | 5.7x |
-| match | 2.739 | 0.432 | 6.3x |
+| fib | 0.995 | 0.414 | 2.4x |
+| mandel | 1.660 | 0.270 | 6.2x |
+| sort | 1.404 | 1.153 | 1.2x |
+| strings | 1.013 | 0.833 | 1.2x |
+| hof | 3.315 | 0.570 | 5.8x |
+| match | 2.628 | 0.432 | 6.1x |
 
 A script that does little gains nothing: `(print "hi")` takes 18 ms with both. One that requires `@taro/core` takes about 3 ms more than before, to compile that library to native code.
 

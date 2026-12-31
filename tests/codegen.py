@@ -1427,7 +1427,7 @@ class CodegenTests(unittest.TestCase):
             self.assertIn(f"{source.as_posix()}:203:1: last", result.stderr)
 
         # Luau shares the closures of a function literal that captures only top-level names, as it
-        # does in the output of build, and nothing is left in _G.
+        # does in the output of build, and _G holds only what the program puts there.
         source.write_text("(local log [])\n(local seen {})\n"
                           "(for [i 1 3] (tset seen (fn [] (pcall table.insert log 1)) true))\n"
                           "(each [f (pairs seen)] (f))\n(print (# log) (next _G))\n")

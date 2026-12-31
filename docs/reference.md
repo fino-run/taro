@@ -824,6 +824,48 @@ A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is 
 
 `macrodebug` gives a string, so print it or evaluate it in the REPL to see the expansion. It prints `(+ (- 5 1) 1)` here. Fennel's `(macrodebug form)` compiles to a `print` of the expansion instead; in Taro, write `(macrodebug form false)` for that. A second argument other than `true`, `false` or `nil` is a compile error.
 
+**Source as forms.** A macro sees source as these forms. `x.kind` and `(view x)` in a macro body show what any other source gives:
+
+| Source | Form |
+| --- | --- |
+| `name`, `x.y`, `obj:method`, `...` | One symbol with that text. `multi-sym?` splits `x.y` and `obj:method` |
+| `:name` | A symbol whose `value` is `":name"`, not a string form |
+| `"name"` | A string form whose `value` is `name` |
+| `true`, `false`, `nil` | A symbol, so a written `false` or `nil` is truthy in the macro body; compare `x.value`. A parameter with no argument is `nil` itself |
+| `1.5`, `1e3`, `0x10` | A number form whose `value` is the text, such as `"1e3"` |
+| `name: string` | Two forms, the symbol `name:` and the type form `string`, so `[a: number b]` has three items. Without the space, `a:number` is one symbol |
+| `number?` | One symbol, `number?` |
+| `[number]`, `(\| :a :b)` | As outside a type: a vector, and a list whose head is the symbol `\|` |
+| `{:x number}` | A map form whose `items` alternate keys and values |
+| `{: x}` | A map form whose `items` are the symbols `:` and `x` |
+| `#(+ $ 1)`, `'x`, `` `x ``, `,x`, `,@x` | Lists headed by `hashfn`, `quote`, `quasiquote`, `unquote` and `unquote-splicing` |
+
+There is no `keyword?` helper: a keyword is a symbol whose name is `:` and at least one more character. To test for one keyword, compare `value` with its text, colon included. To put a Luau array in a template, splice it into a vector, `[,@xs]`, or into a table when it alternates keys and values, `{,@items}`; `,xs` is an error, because an array is not a form.
+
+```clojure
+(macros
+  (let [keyword? (fn [x] (and (sym? x) (not= (x.value:match "^:.") nil)))]
+    {:tags (fn [...]
+             (let [names []]
+               (each [_ k (ipairs [...])]
+                 (assert-compile (keyword? k) "tags expects keywords" k)
+                 (table.insert names (k.value:sub 2)))
+               `[,@names]))
+     :choose (fn [test value other default]
+               (assert-compile (and (sym? other) (= other.value ":else")) "expected :else" other)
+               `(if ,test ,value ,default))}))
+
+(local labels (tags :draft :docs))
+(print (choose (> (# labels) 1) "many" :else "one"))
+```
+
+compiles to:
+
+```luau
+local labels = {"draft", "docs"}
+return print((if ((# labels) > 1) then "many" else "one"))
+```
+
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 
 **Positions.** Forms built by a macro, with a template, a helper or as a table, carry the position of the macro call, and arguments keep their own, so compile errors and `check` diagnostics point at the call or at the argument.
@@ -855,14 +897,7 @@ Each row gives the Taro to write, the Luau it compiles to, the guess it replaces
 
 `=` compares tables by identity, as in Fennel and Luau, so `(= [1] [1])` is `false`.
 
-A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form ([#112](https://github.com/joshrotenberg/taro/issues/112)):
-
-```clojure
-(macro key-name [k]
-  (assert-compile (and (sym? k) (= (k.value:sub 1 1) ":")) "expected a keyword" k)
-  (k.value:sub 2))
-(print (key-name :clean))
-```
+A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form; see **Source as forms** in [Macros](#macros).
 
 A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made. [`(script-args)`](#scripts) works in both.
 

@@ -12,6 +12,7 @@ local Paths = require("./src/paths")
 local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
 local Scaffold = require("./src/scaffold")
+local Tags = require("./src/tags")
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.2.0" -- x-release-please-version
@@ -338,8 +339,8 @@ local function readModule(required: string, from: string): (string, string)
 end
 
 -- The Luau of a file, its source map and its source. Raises "path:line:column: message" on a
--- read or compile error.
-local function compile(path: string): (string, any, string)
+-- read or compile error. With `check`, the Luau is for luau-analyze, not to run.
+local function compile(path: string, check: boolean?): (string, any, string)
 	local readable, source = pcall(function(): string
 		if isLibrary(path) then
 			return library(path) or error("no such library", 0)
@@ -357,6 +358,7 @@ local function compile(path: string): (string, any, string)
 		macros = if tasks then { "@taro/task" } else nil,
 		globals = inputNames,
 		step = if auto then "do __taro_step() end" else nil,
+		check = check,
 	})
 	return code, map, source
 end
@@ -1452,7 +1454,7 @@ attempt(function()
 		seen[path] = true
 		local code, map
 		if isTaro(path) then
-			code, map = compile(path)
+			code, map = compile(path, not isLibrary(path))
 		else
 			code = fs.readFile(path)
 		end
@@ -1549,13 +1551,13 @@ local mirrorConfigs = attempt(function()
 	return Aliases.place(workingDirectory, edges, placed)
 end)
 
-local sources: {[string]: {path: string, map: any}} = {}
+local sources: {[string]: {path: string, map: any, lines: {string}}} = {}
 local targets: {string} = {}
 local checked: {[string]: boolean} = {}
 for _, seed in seeds do
 	checked[seed] = true
 end
-attempt(function()
+local function writeModules()
 	for _, module in modules do
 		-- Targets are relative to the mirror, where luau-analyze runs: on Windows it cannot
 		-- resolve requires from a module given by an absolute path.
@@ -1566,12 +1568,13 @@ attempt(function()
 		fs.writeFile(join(mirror, target), if target == "init.luau"
 			then selfRequires(module.path, module.code, placed, module.map)
 			else module.code)
-		sources[target] = { path = module.path, map = module.map }
-		if checked[module.path] then
+		sources[target] = { path = module.path, map = module.map, lines = module.code:split("\n") }
+		if checked[module.path] and not table.find(targets, target) then
 			table.insert(targets, target)
 		end
 	end
-end, cleanup)
+end
+attempt(writeModules, cleanup)
 
 -- Aliases in the mirror, relative to it, since luau-analyze on Windows does not resolve absolute
 -- ones: `@taro/` requires resolve to the compiled libraries in .taro-check/.taro, and `@lune/`
@@ -1620,7 +1623,7 @@ end
 -- Not process.exec: for a program that a signal ended, it gives the code 0 when the program wrote
 -- nothing to standard error, as if every file passed. process.create gives 9. It leaves standard
 -- input open, which luau-analyze does not read.
-local ok, analyzed = pcall(function(): {code: number, stdout: string, stderr: string}
+local function analyze(): {code: number, stdout: string, stderr: string}
 	local child = process.create("luau-analyze", analyzerArgs, { cwd = mirror })
 	-- Both at once, since a program that fills one pipe waits until it is read.
 	local errors: string? = nil
@@ -1636,7 +1639,37 @@ local ok, analyzed = pcall(function(): {code: number, stdout: string, stderr: st
 		task.wait()
 	end
 	return { code = code, stdout = out, stderr = errors :: string }
-end)
+end
+local ok, analyzed = pcall(analyze)
+-- The target that luau-analyze names in a diagnostic: as it was given, or by its absolute path.
+local function targetOf(file: string): string
+	local name = file:gsub("\\", "/"):gsub("^%./", "")
+	local _, last = name:find(".*/%.taro%-check/")
+	return if last then name:sub(last + 1) else name
+end
+if ok then
+	-- Luau gives up on a module above a size, and the checks of case add to it: try such a module
+	-- without them.
+	local large: {[string]: boolean} = {}
+	for line in (analyzed.stdout .. "\n" .. analyzed.stderr):gmatch("[^\r\n]+") do
+		local file = line:match("^(.-):%d+%.%d+%-%d+%.%d+: .*too complex to typecheck")
+		local source = if file then sources[targetOf(file)] else nil
+		if source and source.map then
+			large[source.path] = true
+		end
+	end
+	if next(large) then
+		attempt(function()
+			for _, module in modules do
+				if large[module.path] then
+					module.code, module.map = compile(module.path)
+				end
+			end
+			writeModules()
+		end, cleanup)
+		ok, analyzed = pcall(analyze)
+	end
+end
 cleanup()
 if not ok then
 	exitWith("taro check could not run luau-analyze; put it on PATH (install Luau or run `rokit install` in a checkout)", 2)
@@ -1648,26 +1681,48 @@ end
 -- analyzed, a diagnostic comes once for each, so each is reported once.
 local report = analyzed.stdout .. analyzed.stderr
 local blocks: {{string}} = {}
+-- A report about the type function that check adds gives its own lines, or says nothing of the
+-- program and is left out. When nothing but lints remains, every file passed.
+local code = analyzed.code
+local errors, dropped = 0, 0
+local ownReport: {path: string}? = nil
 for _, line in report:split("\n") do
 	line = line:gsub("\r$", "")
 	local file, row, column, message = line:match("^(.-):(%d+)%.(%d+)%-%d+%.%d+: (.*)$")
 	if file then
-		local name = file:gsub("\\", "/"):gsub("^%./", "")
-		local _, last = name:find(".*/%.taro%-check/")
-		local source = sources[if last then name:sub(last + 1) else name]
+		local name = targetOf(file)
+		local source = sources[name]
 		if source and not source.map then
 			line = ("%s:%s:%s: %s"):format(source.path, row, column, message)
 		elseif source then
 			local sourceLine, sourceColumn = taro.locate(source.map, tonumber(row) :: number, tonumber(column) :: number)
 			-- An error that a type-fn raises is a type error with its message.
 			message = message:gsub("^TypeError: '[%w_.]+' type function errored at runtime: ", "TypeError: ")
+			-- A lint such as LocalShadow names another line of the generated code.
+			message = message:gsub(" line (%d+)$", function(other)
+				local at = taro.locate(source.map, tonumber(other) :: number, 1)
+				return if at then " line " .. at else nil
+			end)
 			if sourceLine then
 				line = ("%s:%d:%d: %s"):format(source.path, sourceLine, sourceColumn, message)
 			else
 				line = ("%s: %s"):format(source.path, message)
 			end
 		end
-		table.insert(blocks, { line })
+		ownReport = nil
+		if source and source.map and Tags.isCheck(source.lines[tonumber(row) :: number]) then
+			dropped += 1
+			ownReport = { path = if source then source.path else name }
+		else
+			errors += if message:find("^%a+Error: ") then 1 else 0
+			table.insert(blocks, { line })
+		end
+	elseif ownReport then
+		local atLine, atColumn, text = line:match("^ *(%d+): *(%d+) (.*)$")
+		if text then
+			errors += 1
+			table.insert(blocks, { ("%s:%s:%s: TypeError: %s"):format(ownReport.path, atLine, atColumn, text) })
+		end
 	elseif line ~= "" then
 		if #blocks == 0 then
 			table.insert(blocks, {})
@@ -1680,6 +1735,8 @@ end
 local unfinished: string? = nil
 if analyzed.code == 9 then
 	unfinished = "it crashed, was killed or ran out of memory"
+elseif analyzed.code == 1 and dropped > 0 and errors == 0 then
+	code = 0
 elseif analyzed.code == 1 and #blocks == 0 then
 	unfinished = "it exited with code 1 and reported nothing"
 elseif analyzed.code ~= 0 and analyzed.code ~= 1 then
@@ -1696,4 +1753,4 @@ end
 if unfinished then
 	exitWith("taro check: luau-analyze did not finish: " .. unfinished, 2)
 end
-process.exit(analyzed.code)
+process.exit(code)

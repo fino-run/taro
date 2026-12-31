@@ -845,6 +845,139 @@ class CodegenTests(unittest.TestCase):
                 result = run("lune", "run", "cli.luau", "check", source, check=False)
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
 
+    # Runs `check` on `program` and returns its exit code and what it reports, without the path.
+    def check_lines(self, program):
+        source = self.directory / "main.taro"
+        source.write_text(program, newline="\n")
+        result = run("lune", "run", "cli.luau", "check", source, check=False)
+        return result.returncode, result.stderr.replace(source.as_posix() + ":", "").splitlines()
+
+    CASE_TYPES = """(type-alias Key (| :a :b :c))
+(type-alias Shape (| {:kind :circle :r number} {:kind :rect :w number :h number} {:kind :dot}))
+(type-alias Reply (| {:ok true :key Key} {:ok false :error string}))
+(type-alias Expr (| {:op :num :value number} {:op :add :left Expr :right Expr}
+                    {:op :mul :left Expr :right Expr :unit string} {:op :text :left string}))
+"""
+
+    def test_check_case_tags(self):
+        # check compares the tags of a case with the type of its value (#197).
+        tags, missing = "TypeError: no value here is ", "TypeError: case does not handle "
+        for program, reports in [
+            ("(fn f [s: Shape] -> number\n  (case s\n    {:kind :circle : r} r\n    {:kind :rct : w} 1\n    {:kind :dot} 0))",
+             ["2:3: " + missing + "{:kind :rect}", "4:12: " + tags + ":rct; the type has :circle :dot :rect"]),
+            ("(fn f [k: Key]\n  (case k (or :a :e) (print 1)) nil)", ["2:18: " + tags + ":e; the type has :a :b :c"]),
+            ("(fn f [k: Key?] -> number?\n  (case k :a 1 :b 2))", ["2:3: " + missing + ":c"]),
+            ("(fn f [k: Key]\n  (local n (case k :a 1))\n  n)", ["2:12: " + missing + ":b, :c"]),
+            ("(fn f [r: Reply] -> number?\n  (case r {:ok true} 1))", ["2:3: " + missing + "{:ok false}"]),
+            ("(fn f [r: Reply] -> number?\n  (case r {:ok true :key (or :a :d)} 1 _ 2))",
+             ["2:33: " + tags + ":d; the type has :a :b :c"]),
+            # A guard, or a test of another field, leaves some values of the tag.
+            ("(fn f [k: Key n: number] -> number?\n  (case k :a 1 :b 2 (where :c (> n 1)) 3))", ["2:3: " + missing + ":c"]),
+            ("(fn f [r: Reply] -> number?\n  (case r {:ok true :key :a} 1 {:ok true :key :b} 2 {:ok false} 3))",
+             ["2:3: " + missing + "{:ok true}"]),
+            ("(fn f [k: Key other: Key] -> number?\n  (match k other 1 :a 2 :b 3))", ["2:3: " + missing + ":c"]),
+            ("(fn f [k: Key s: Shape] -> number?\n  (case (values k s) (:d _) 1 (_ {:kind :dto}) 2))",
+             ["2:23: " + tags + ":d; the type has :a :b :c", "2:41: " + tags + ":dto; the type has :circle :dot :rect"]),
+            # The catch clauses of case-try are for the values of every step.
+            ("(fn f [k: Key next: (-> [Key] Key)] -> number?\n  (case-try k :d (next k) :a 1 (catch :e 2)))",
+             ["2:15: " + tags + ":d; the type has :a :b :c"]),
+            # A var has the types of all its values, also in a loop after it is set.
+            ("(var k: Key :a)\n(set k :b)\n(for [_ 1 3]\n  (case k\n    :a (set k :b)\n    :b (set k :c)\n    :d (set k :a)))\n",
+             ["7:5: " + tags + ":d; the type has :a :b :c"]),
+        ]:
+            with self.subTest(program=program):
+                lines = self.CASE_TYPES.count("\n")
+                expected = [f"{int(line) + lines}:{rest}" for line, rest in (r.split(":", 1) for r in reports)]
+                use = "\n(print f)\n" if "(fn f" in program else ""
+                self.assertEqual(self.check_lines(self.CASE_TYPES + program + use), (1, expected))
+
+    def test_check_accepts_cases(self):
+        # Cases that check has no ground to report, for their values or their types.
+        program = self.CASE_TYPES + """
+(fn shapes [s: Shape] -> number (case s {:kind :circle : r} r {:kind (or :rect :dot)} 1))
+(fn keys [k: Key] -> number (case k :a 1 (or :b :c) 2))
+(fn replies [r: Reply] -> number
+  (case r {:ok true :key :a} 1 {:ok true :key (or :b :c)} 2 {:ok false :error ?e} 3))
+(fn nested [s: Shape k: Key] -> number
+  (case s
+    {:kind (or :circle :dot)} 1
+    _ (case s {:kind :rect : w} (case k :a w _ (case k :b 1 :c 2)))))
+(fn statements [s: Shape k: Key]
+  (case s {:kind :dot} (print "dot"))
+  (case k :a (print "a"))
+  nil)
+(fn effects [k: Key] -> (values) (case k :a (print "a")))
+(var last "")
+(fn assigns [k: Key] (case k :a (set last "a") :b (set last "b")))
+(fn finish [] (print last))
+(fn optional [k: Key ks: [Key]]
+  (local n (or (case k :a 1) 0))
+  (local ones (icollect [_ k (ipairs ks)] (case k :a 1)))
+  (if (case k :b true) n (# ones)))
+(fn untyped [x] (case x :a 1 :b 2 _ 3))
+(fn others [x: any s: string b: boolean n: (| number :a)] -> number
+  (+ (case x {:kind :a} 1 :b 2 _ 0) (case s :a 1 _ 0) (case b true 1 _ 0) (case n :z 1 _ 0)))
+(fn generic<T> [x: T d: number] -> number (case (:: x any) :a 1 _ d))
+(macro size [x] `(case ,x :a 1 :huge 2 _ 3))
+(fn sized [k: Key] -> number (size k))
+; Luau takes the type of k for "b" in this loop, and of door.state for "a" after the call.
+(fn loop [ks: [Key]]
+  (var k: Key :a)
+  (var todo: [Shape] [])
+  (set k :b)
+  (set todo [{:kind :dot}])
+  (each [_ next (ipairs ks)]
+    (let [now k] (case now :a (print "a") :b (print "b") :c (print "c")))
+    (each [_ s (ipairs todo)] (case s {:kind :rect} (print "rect") _ nil))
+    (set todo [{:kind :rect :w 1 :h 2}])
+    (set k next)))
+(fn door [door: {:state Key :go (-> [] (values))}]
+  (when (= door.state :a)
+    (door.go)
+    (case door.state :b (print "b") _ nil)
+    (case door {:state :c} (print "c") _ nil))
+  nil)
+(print shapes keys replies nested statements finish effects assigns optional untyped others generic sized loop door)
+"""
+        self.assertEqual(self.check_lines(program), (0, []))
+
+    def test_check_narrows_or_patterns(self):
+        # Fields bound beside an `or` of tags had `~nil`, and the types of other members.
+        program = self.CASE_TYPES + """(fn total [e: Expr] -> number
+  (case e
+    (where {:op (or :add :mul) : left : right} (= left right)) (* 2 (total left))
+    {:op (or :add :mul) : left : right} (+ (total left) (total right))
+    {:op :num : value} value
+    {:op :text : left} (# left)))
+(print (total {:op :add :left {:op :num :value 1} :right {:op :text :left "ab"}}))
+"""
+        self.assertEqual(self.check_lines(program), (0, []))
+        self.assertEqual(run("luau", self.compile(program)).stdout.strip(), "3")
+
+    def test_check_large_module(self):
+        # Luau gives up on a module of this size with what check adds to it, but not without.
+        program = self.CASE_TYPES + "".join(
+            f"(fn f{i} [s: Shape] -> number (case s {{:kind :circle : r}} r {{:kind :rect : w}} w {{:kind :dot}} 0))\n(print f{i})\n"
+            for i in range(500))
+        self.assertEqual(self.check_lines(program), (0, []))
+
+        # The other files of the same command keep their reports.
+        (self.directory / "large.taro").write_text(program)
+        (self.directory / "key.taro").write_text(
+            "(type-alias Key (| :a :b))\n(fn check [k: Key] -> number (case k :a 1))\n(print check)\n")
+        result = run("lune", "run", ROOT / "cli.luau", "check", "key.taro", "large.taro", check=False, cwd=self.directory)
+        self.assertEqual((result.returncode, result.stderr.splitlines()),
+                         (1, ["key.taro:2:30: TypeError: case does not handle :b"]))
+
+    def test_check_reports_a_type_error_that_names_the_check(self):
+        self.assertEqual(self.check_lines("(local x: :__taro_case :other)\n(print x)\n"),
+                         (1, ["1:1: TypeError: Expected this to be '\"__taro_case\"', but got '\"other\"'"]))
+
+    def test_check_maps_lines_in_messages(self):
+        program = "; a comment\n\n(fn f [x: number]\n  (let [x (+ x 1)] (print x))\n  nil)\n(f 1)\n"
+        self.assertEqual(self.check_lines(program),
+                         (0, ["4:11: LocalShadow: Variable 'x' shadows previous declaration at line 3"]))
+
     def test_check_maps_required_modules(self):
         # luau-analyze names a required module by its absolute path in the mirror (#121).
         project = self.directory / "req"

@@ -2021,6 +2021,16 @@ for _, module in modules do
 		typeFunctions[name] = true
 	end
 end
+-- A report has the name alone, without its module. Where another type has it too, the report can be
+-- about that one, and stays.
+for _, module in modules do
+	for line in module.code:gmatch("[^\n]+") do
+		local name = line:match("^%s*type ([%w_]+)%s*[<=]") or line:match("^%s*export type ([%w_]+)%s*[<=]")
+		if name then
+			typeFunctions[name] = nil
+		end
+	end
+end
 -- Whether a report names the result of a type function that got such a value.
 local function unresolved(text: string): boolean
 	for name, after in text:gmatch("([%w_]+)<()") do

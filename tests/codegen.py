@@ -533,6 +533,18 @@ class CodegenTests(unittest.TestCase):
             with self.subTest(line=line):
                 target.write_text(source + line)
                 self.assertIn(message, " ".join(self.check(target)))
+        # Also where the type has the name of a type function, here or in another module.
+        (self.directory / "other.taro").write_text("(export-type Assoc<T> {:value T})\n(fn box<T> [value: T] -> (of Assoc T) {: value})\n{: box}\n")
+        for lines in [
+            "(type-alias Assoc<T> {:value T})\n(fn box<T> [value: T] -> (of Assoc T) {: value})",
+            "(local {: box} (require :./other))\n(print :two)",
+        ]:
+            with self.subTest(lines=lines):
+                target.write_text(f"(local c (require :@taro/core))\n{lines}\n(local config: any {{}})\n(local n: number (box (or config.a 1)))\n(print (+ n 1) c)\n")
+                found = self.check(target)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("5:", found[0])
+                self.assertIn("Expected this to be 'number'", found[0])
 
     def test_core_records(self):
         # assoc, merge and the paths keep a record's type (#224).

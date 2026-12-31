@@ -522,8 +522,8 @@ end
 local Trial = {
 	-- The module that the call needed and could not have.
 	touched = nil :: string?,
-	-- What the code raised with error or assert.
-	raised = nil :: any,
+	-- Whether the error on its way out is one that the code raised with error or assert.
+	raised = false,
 	-- The steps that the call may still take, or nil outside a call.
 	left = nil :: number?,
 	-- The schemas that each file defined, by name.
@@ -557,14 +557,13 @@ Trial.names = {
 		end
 	end,
 	error = function(message: any, level: number?): never
-		Trial.raised = message
+		Trial.raised = true
 		-- One level more, for this function.
 		return error(message, if level == 0 then 0 else (level or 1) + 1)
 	end,
 	assert = function(...: any): ...any
 		if not (...) then
-			local message = select(2, ...)
-			Trial.raised = if message == nil then "assertion failed!" else message
+			Trial.raised = true
 		end
 		return assert(...)
 	end,
@@ -575,7 +574,16 @@ Trial.names = {
 	loadstring = Trial.refuse("loadstring"),
 	_G = {},
 	shared = {},
+	coroutine = table.clone(coroutine),
 } :: {[string]: any}
+-- As pcall does, coroutine.resume catches an error.
+function Trial.names.coroutine.resume(thread: thread, ...: any): ...any
+	local results = table.pack(coroutine.resume(thread, ...))
+	if not results[1] then
+		Trial.raised = false
+	end
+	return table.unpack(results, 1, results.n)
+end
 
 -- What a module gives when it runs. (script-args) gives the program's arguments, where Lune's
 -- process.args holds taro's own.
@@ -636,14 +644,19 @@ end
 local function locatingPcall(f: (...any) -> ...any, ...: any): ...any
 	local results = table.pack(pcall(f, ...))
 	if not results[1] then
+		Trial.raised = false
 		results[2] = located(results[2])
 	end
 	return table.unpack(results, 1, results.n)
 end
 local function locatingXpcall(f: (...any) -> ...any, handler: (any) -> ...any, ...: any): ...any
-	return xpcall(f, function(message: any): ...any
+	local results = table.pack(xpcall(f, function(message: any): ...any
 		return handler(located(message))
-	end, ...)
+	end, ...))
+	if not results[1] then
+		Trial.raised = false
+	end
+	return table.unpack(results, 1, results.n)
 end
 -- The names that loaded code has beside Luau's globals, or in place of them, added to `names`.
 local function runtimeNames(names: {[string]: any}, from: string): {[string]: any}
@@ -1056,7 +1069,7 @@ if command == "eval" or command == "stdin" then
 end
 
 if command == "test" and auto then
-	local library = requireFrom("test")("@taro/auto")
+	local autoTests = requireFrom("test")("@taro/auto")
 	local files = attempt(function()
 		return taroFiles(if #testPaths > 0 then testPaths else { "." })
 	end)
@@ -1096,8 +1109,8 @@ if command == "test" and auto then
 				continue
 			end
 			local f = module[case.name]
-			local report = library["test-function"](case, function(given: {any}, count: number): any
-				Trial.touched, Trial.raised, Trial.left = nil, nil, 5000000
+			local report = autoTests["test-function"](case, function(given: {any}, count: number): any
+				Trial.touched, Trial.raised, Trial.left = nil, false, 5000000
 				local results = table.pack(pcall(f, table.unpack(given, 1, count)))
 				local ended = Trial.left :: number > 0
 				Trial.left = nil
@@ -1109,9 +1122,7 @@ if command == "test" and auto then
 					return { kind = "gave", message = "", results = table.move(results, 2, results.n, 1, {}) }
 				end
 				local problem = results[2]
-				local own = Trial.raised ~= nil and (problem == Trial.raised
-					or (type(problem) == "string" and problem:find(tostring(Trial.raised), 1, true) ~= nil))
-				return { kind = if own then "raised" else "failed", message = text(problem), results = {} }
+				return { kind = if Trial.raised then "raised" else "failed", message = text(problem), results = {} }
 			end, firstSeed, 300)
 			if report.skipped then
 				table.insert(others, { name = case.name, reason = report.skipped })
@@ -1696,13 +1707,13 @@ for _, line in report:split("\n") do
 			line = ("%s:%s:%s: %s"):format(source.path, row, column, message)
 		elseif source then
 			local sourceLine, sourceColumn = taro.locate(source.map, tonumber(row) :: number, tonumber(column) :: number)
-			-- An error that a type-fn raises is a type error with its message.
-			message = message:gsub("^TypeError: '[%w_.]+' type function errored at runtime: ", "TypeError: ")
 			-- A lint such as LocalShadow names another line of the generated code.
 			message = message:gsub(" line (%d+)$", function(other)
 				local at = taro.locate(source.map, tonumber(other) :: number, 1)
 				return if at then " line " .. at else nil
 			end)
+			-- An error that a type-fn raises is a type error with its message.
+			message = message:gsub("^TypeError: '[%w_.]+' type function errored at runtime: ", "TypeError: ")
 			if sourceLine then
 				line = ("%s:%d:%d: %s"):format(source.path, sourceLine, sourceColumn, message)
 			else

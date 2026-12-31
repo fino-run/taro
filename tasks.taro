@@ -5,12 +5,11 @@
 (local root {:cwd (task-root)})
 
 (task :analyze "Type-check the compiler with luau-analyze"
-  (local files (icollect [_ name (ipairs (fs.readDir (.. (task-root) "/src")))]
-                 (.. "src/" name)))
-  (table.sort files)
-  (local result (process.exec "luau-analyze" files {:cwd (task-root) :stdio "forward"}))
-  (when (not result.ok)
-    (error (.. "luau-analyze exited with code " result.code))))
+  (local args: [any] (icollect [_ name (ipairs (fs.readDir (.. (task-root) "/src")))]
+                       (.. "src/" name)))
+  (table.sort args)
+  (table.insert args root)
+  (sh! "luau-analyze" (table.unpack args)))
 
 (task :unit "Run tests/unit.luau"
   (sh! "luau" "tests/unit.luau" root))

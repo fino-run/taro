@@ -1048,7 +1048,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return true
 	end
 
-	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
 	-- Whether Luau has no type for `node` until the function ends: a table that starts empty or
 	-- that a loop fills, an unannotated parameter, and what comes from them.
 	local function loose(node: Node, env: Env): boolean
@@ -1067,29 +1066,65 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- As the value of a script, or of a function with no declared result, that branch would return
 	-- no value, beside others that return one, which Luau rejects. Such a form is a statement.
 	local function endsByPrinting(items: {Node}, start: number, env: Env): boolean
+		-- Forms that can bind a name where the last form's branches see it.
+		local binders: {Node} = {}
+		-- Whether `node` holds the symbol `name` other than as the head of a call.
+		local function mentions(node: Node, name: string): boolean
+			for i, item in node.items do
+				if not (i == 1 and node.kind == "list" and item.kind == "symbol") and mentions(item, name) then
+					return true
+				end
+			end
+			-- A name can end in its type parameters or in the colon before its type.
+			return node.kind == "symbol" and node.value:match("^[^:<]+") == name
+		end
+		local function printer(op: string): boolean
+			local name = op:match("^[^.]+") or op
+			if not givesNothing[op] or env[name] then
+				return false
+			end
+			for _, binder in binders do
+				if mentions(binder, name) then
+					return false
+				end
+			end
+			return true
+		end
 		local function prints(node: Node?): boolean
 			if not node or node.kind ~= "list" or not node.items[1] then
 				return false
 			end
 			local op, parts = node.items[1].value, node.items
-			if givesNothing[op] and not env[op:match("^[^.]+") or op] then
+			if printer(op) then
 				return true
-			elseif op == "do" or op == "let" or op == "when" then
-				return prints(parts[#parts])
+			end
+			local outer, found = #binders, false
+			if op == "do" or op == "let" or op == "when" then
+				table.move(parts, 2, #parts - 1, outer + 1, binders)
+				found = prints(parts[#parts])
 			elseif op == "if" or op == "case" or op == "match" then
 				for i = if op == "if" then 3 else 4, #parts, 2 do
-					if prints(parts[i]) then
-						return true
+					if op ~= "if" then
+						binders[outer + 1] = parts[i - 1]
 					end
+					found = found or prints(parts[i])
 				end
-				return op == "if" and #parts % 2 == 0 and prints(parts[#parts])
+				found = found or (op == "if" and #parts % 2 == 0 and prints(parts[#parts]))
 			end
-			return false
+			for i = #binders, outer + 1, -1 do
+				binders[i] = nil
+			end
+			return found
 		end
 		local last = if #items >= start then items[#items] else nil
-		return check and last ~= nil and not (last.items[1] and givesNothing[last.items[1].value]) and prints(last)
+		if not check or not last then
+			return false
+		end
+		table.move(items, start, #items - 1, 1, binders)
+		return not (last.items[1] and givesNothing[last.items[1].value]) and prints(last)
 	end
 
+	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
 	local function fn(node: Node, env: Env, header: string, generics: string, named: boolean, method: boolean,
 		explicitSelf: boolean?): string
 		local items = node.items
@@ -1190,10 +1225,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local prefix = if native then "@native " else ""
 		local outerNames = inferenceNames
 		inferenceNames = 0
-		local inner = stepped(withPrelude(prelude, body(items, start, scope, resultType ~= "" or not endsByPrinting(items, start, scope))), scope)
+		local inner = withPrelude(prelude, body(items, start, scope, resultType ~= "" or not endsByPrinting(items, start, scope)))
 		inferenceNames = outerNames
 		doubted, compared = outerDoubted, outerCompared
-		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
+		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
 	end
 
 	local comparisons: {[string]: boolean} = { ["="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
@@ -1790,8 +1825,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for i, text in paths do
 				codes[i] = "((" .. codes[i] .. " :: any) :: " .. text .. ")"
 			end
-			-- Luau says of a parameter without a type that it is unknown, and rejects most of what the
-			-- literal does with it. `any` allows it.
+			-- Luau gives a parameter without a type the type unknown, and rejects most of what the
+			-- literal does with it. Where no argument says the type, it is `any`.
 			local function open(form: Node)
 				if generics[form.value] and not found[form.value] then
 					found[form.value] = { text = "any" }
@@ -1802,8 +1837,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			for _, literal in literalAt do
 				for position, parameter in literal.given do
-					if not parameter.type and not parameter.rest and literal.wanted[position] then
-						open(literal.wanted[position])
+					local form = literal.wanted[position]
+					if form and not parameter.type and not parameter.rest then
+						open(form)
 					end
 				end
 			end
@@ -2634,7 +2670,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			subjectCode = value
 		end
-		local typeChecks = if check and env.types ~= typeFunctions.types then caseChecks(node, env, tail, pin, values, binding) else nil
+		local typeChecks = if check then caseChecks(node, env, tail, pin, values, binding) else nil
 
 		-- A top-level pattern may match several values, or be an or of such patterns.
 		local function clauseTests(pattern: Node, tests: {Test}, binds: {CaseBinding}, bound: {[string]: string})
@@ -2677,6 +2713,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				return ""
 			end)
+			local outerCompared = compared
+			if check then
+				-- In the clause, the value and a name for all of it have been compared.
+				compared = table.clone(compared)
+				for word in (values[1] .. " " .. subjectCode):gsub("\1[^\2]*\2", ""):gmatch("[%a_][%w_]*") do
+					compared[word] = true
+				end
+			end
 			-- Only the names that the body uses become locals, so strict Luau sees none unused.
 			local branchEnv = table.clone(env)
 			local locals: {{ target: string, binding: Binding, path: string }} = {}
@@ -2685,29 +2729,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				if check and doubtful(entry.path) then
 					doubted[target] = true
 				end
+				if check and entry.path == values[1] then
+					compared[target] = true
+				end
 				table.insert(locals, { target = target, binding = branchEnv[entry.name.value], path = entry.path })
 			end
-			local outerCompared = compared
-			if check then
-				-- In the clause, the value and a name for all of it have been compared.
-				compared = table.clone(compared)
-				for word in (values[1] .. " " .. subjectCode):gsub("\1[^\2]*\2", ""):gmatch("[%a_][%w_]*") do
-					compared[word] = true
-				end
-				for _, entry in locals do
-					if entry.path == values[1] then
-						compared[entry.target] = true
-					end
-				end
-			end
 			local inner = branchBody(clause.body, branchEnv, tail)
-			compared = outerCompared
 			local prelude: {string} = {}
 			for _, entry in locals do
 				if entry.binding.used then
 					table.insert(prelude, "local " .. entry.target .. " = " .. entry.path)
 				end
 			end
+			compared = outerCompared
 			table.insert(arms, { tests = tests, code = withPrelude(prelude, inner) })
 			if #tests == 0 then
 				exhaustive = true

@@ -274,7 +274,11 @@ This fails with `pair: expected [1 2], got [1 3]`.
 | `(script-args)` | Give the arguments after the script's name as an array of strings, the same under `taro file.taro` as when Lune runs the file that `taro build` made. Under `taro task`, the arguments after the task's name, in its dependencies too |
 | `(set-echo on)` | Set whether `sh!` writes each command to standard error before running it, as `$ git push origin main`. Off, except under `taro task` |
 
-The arguments are passed as they are, with no shell; run `(sh "sh" "-c" "...")` for one. The optional table at the end sets `:cwd`, the directory to run in, `:env`, a table of environment variables to add, and `:stdin`, text for the program's standard input. Lune 0.10 cannot pass that text to a program on Windows, so there `:stdin` raises an error instead of running the program with no input. A program that cannot start raises an error such as `sh: cannot run gti: No such file or directory`.
+`sh` and `sh!` pass the arguments as they are: no shell expands or splits them. Run `(sh "sh" "-c" "...")` for a command line with shell syntax. The optional table at the end sets `:cwd`, the directory to run in, `:env`, a table of environment variables to add, and `:stdin`, text for the program's standard input. Lune 0.10 cannot pass that text to a program on Windows, so there `:stdin` raises an error instead of running the program with no input. A program that cannot start raises an error such as `sh: cannot run gti: No such file or directory`.
+
+A program that a signal ends, such as one the system kills when memory runs out, raises an error with 128 plus the signal's number, such as `exited with code 137`. This holds for `sh` and `sh!` on Linux and macOS, for a file that starts with a `#!` line or is a binary in the system's own format. They start such a file through `/bin/sh`, which reports the signal and adds one or two milliseconds to each call. The shell sets variables of its own for the program, such as `PWD` and `IFS`, and some shells leave out variables whose names are not letters, digits and `_`.
+
+Any other file starts without the shell, as `process.exec` starts it, so on Linux an executable text file with no `#!` line is an error, not a shell script. A file that `taro` cannot read and a name that starts with `-` also start without the shell. When a signal ends one of these and it wrote no error output, `sh` and `sh!` return as if it had passed.
 
 `(parse-args args spec)` splits command-line arguments, such as `(script-args)`, into options and the other arguments, as [babashka.cli](https://github.com/babashka/cli) does:
 
@@ -377,6 +381,7 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(sort-by key xs)` | The items ordered by `(key x)` with `<`; items with equal keys keep their order |
 | `(distinct xs)` | The items without repeats, each where it first occurs. Every NaN is kept, since NaN does not equal itself |
 | `(keys t)`, `(vals t)` | The keys or values of a table, in the order `pairs` gives them |
+| `(assoc t key value)` | A copy of `t` with `value` at `key`. `nil` as `t` gives a new table |
 | `(merge t ...)` | A table with the entries of each table; a later table's value for a key wins |
 | `(get-in t path default)` | The value found by looking up each key of `path` in turn, or `default` (optional) where there is none |
 | `(assoc-in t path value)` | A copy of `t` with `value` at `path`. Copies each table along the path, starts a new one where a key is missing, and raises an error where a value on the path is not a table |
@@ -395,11 +400,94 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(partial f arg ...)` | A function that calls `f` with these arguments, followed by its own |
 | `(inc x)`, `(dec x)` | `x` plus or minus 1 |
 
-A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc-in` and `update-in` raise an error such as `frequencies: NaN cannot be a key` for one.
+A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, `assoc-in` and `update-in` raise an error such as `frequencies: NaN cannot be a key` for one.
+
+`check` follows the type of a record through `assoc`, `merge`, `get-in`, `assoc-in` and `update-in`:
+
+```clojure
+(local c (require :@taro/core))
+(type-alias Item {:sku string :qty number})
+(type-alias Order {:id number :status (| :open :paid) :items [Item] :note string?})
+(local order: Order {:id 1 :status :open :items [{:sku "pen" :qty 2}]})
+
+(local paid: Order (c.assoc order :status :paid))
+(local gift: Order (c.merge order {:note "gift"}))
+(local more: Order (c.update-in order [:items 1 :qty] c.inc))
+(local sku: string (c.get-in order [:items 1 :sku]))
+(local priced (c.assoc order :total 12))
+(print paid.status gift.note (. more.items 1 :qty) sku (+ priced.total 1))
+```
+
+| Call | Report |
+| --- | --- |
+| `(c.assoc order :status :payd)` | `assoc: field :status is (\| :open :paid), got :payd` |
+| `(c.merge order {:note 1})` | `merge: field :note is (\| string nil), got number` |
+| `(c.update-in order [:items 1 :qty] tostring)` | `update-in: field :qty is number, got string` |
+| `(c.get-in order [:itms 1])` | `get-in: no field :itms; the table has :id :items :note :status` |
+
+`merge` of five tables or more gives `any`. A field that the type does not have is allowed in `assoc`, `merge` and `assoc-in`, and the result's type has it, so a misspelled new field is not reported. In `get-in` it is an error, also with a default. Cast the table, `(c.get-in (:: config any) [:retries] 3)`, where the type leaves out fields that the data can have. A value of type `any`, such as decoded JSON, gives `any`. So does a table that a loop fills, until the function ends, and an accumulator that starts as `{}` or `[]`: `(c.reduce #(c.update-in $1 [$2.kind] ...) {} xs)`. A path must be written in the call for its fields to be checked.
 
 `set` is a special form, so destructuring the module as `(local {: set} ...)` does not work; call it as `c.set`.
 
 A function literal passed to `map`, `filter`, `reduce`, `sort-by` and the others takes its parameters' types from the other arguments, as [Language](#language) describes: `(c.map #(* 2 $.n) xs)` passes `taro check` when the type of `xs` is known.
+
+### Schemas
+
+`@taro/schema` gives data from outside, such as decoded JSON, a type that has been checked. `defschema` defines a type and a value of the same name from one form:
+
+```clojure
+(import-macros {: defschema} :@taro/schema)
+(local s (require :@taro/schema))
+
+(defschema Item
+  {:sku string
+   :qty (where int {:min 1})})
+
+(defschema Order
+  {:id     (where int {:min 1 :doc "Order number"})
+   :status (| :open :paid :shipped)
+   :items  (where [Item] {:min 1})
+   :tags   {[string] boolean}
+   :note   string?})
+
+(fn first-sku [order: Order] -> string
+  (. order.items 1 :sku))
+
+(local raw: any {:id 1 :status "open" :items [{:sku "pen" :qty 2}] :tags {}})
+(print (first-sku (s.check Order raw)))
+```
+
+| Call | Gives |
+| --- | --- |
+| `(s.valid? Order x)` | Whether `x` fits the schema |
+| `(s.check Order x)` | `x`, typed as an `Order`. An error that lists every problem where it does not fit |
+| `(s.problems Order x)` | An array of `{:path [:items 2 :qty] :message "expected an integer of at least 1, got 0"}`, empty where `x` fits |
+| `(s.report problems)` | The problems as text, one to a line |
+
+```text
+id: expected an integer of at least 1, got 0
+status: expected :open, :paid or :shipped, got "shiped"
+items.2.sku: missing; expected a string
+```
+
+A schema is a type in Taro's [syntax](#types-and-native-code), except for functions, `(of ...)` and `(& ...)`. Two things are added:
+
+- `int` is a number without a fraction. Its type is `number`.
+- `(where schema {...})` adds what a type cannot say:
+
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `:min`, `:max` | `number`, `int`, `string`, arrays | The limits of the value, of the length in characters, or of the number of items |
+| `:pattern` | `string` | A Luau pattern that matches in the string. Anchor it with `^` and `$` to match all of it |
+| `:closed` | A record | `true` allows no fields but those listed. Otherwise other fields are allowed and kept |
+| `:test` | Any | A function that gives a truthy value for a valid one. It runs only for a value that fits the rest |
+| `:doc` | Any | What the value is. Where `:test` fails, the message is `expected` with this text |
+
+A field can be left out when its schema allows `nil`, as `string?` does. NaN is not a valid `number`. An array has the keys 1 to n and no other. For a union of records with a field that tells them apart, as `:kind` in `(| {:kind :key :code int} {:kind :click :x number})`, the problems are those of the record that the field names.
+
+A schema can name itself and the schemas before it, also those of other modules, as `shop.Item`. Schemas that refer to each other go in one form: `(defschema Husband {:wife Wife?} Wife {:husband Husband?})`. To use a schema in another file, return its value from the module; its type comes with it.
+
+`valid?` runs code that `defschema` generates for the schema, about as fast as a test written by hand. The problems are found by a second, slower walk, and only where a value does not fit.
 
 ## Language
 
@@ -887,6 +975,8 @@ It compiles to a Luau [type function](https://luau.org/types/type-functions/), w
 - `key: (| K "")` keeps the string itself as the type of a keyword argument, `"x"`. For `key: K`, Luau infers `string`.
 - `type-fn` stands at the top level of a file.
 
+`path: (path P)` is for a parameter that takes an array of keys. For an array literal, `P` is a table type with the type of each item under `"1"`, `"2"` and so on, so that a type function can follow the path; `[:items 1 :sku]` gives `{["1"]: "items", ["2"]: number, ["3"]: "sku"}`. `get-in` in `@taro/core` is `(fn get-in<T,P,D> [t: T path: (path P) default: D?] -> (of GetOr T P D) ...)`.
+
 ### Native code
 
 `(fn @native ...)` marks one named or anonymous function. Put `(native)` first in a file to emit `--!native` for the whole module. The CLI flag `--native` and the compiler option `{native = true}` request the same module directive. These markers request native compilation when the host enables it. `taro` runs all Taro code as native code without them; with the module directive, Luau also optimizes more, such as by inlining small functions. To inspect assembly, run `luau-compile --codegenasm -t1 out.luau`. [Luau function attributes](https://luau.org/attributes/)
@@ -912,7 +1002,7 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 
 ## Macros
 
-A macro is a function that runs at compile time. It receives its arguments as unevaluated forms and returns the form to compile in place of the call.
+A macro is a function that runs at compile time. It receives its arguments as unevaluated forms and returns the form to compile in place of the call. With `splice` it can give several; see **Several forms** below.
 
 ```clojure
 (var x 1)
@@ -946,6 +1036,7 @@ end
 | --- | --- |
 | `(macro name [params] body ...)` | Define a macro for the rest of the file. Only at the top level |
 | `(macros {:name (fn [params] body ...) ...})` | Define several macros. Only at the top level |
+| `(splice form ...)` | Compile the forms in place of the `splice`, as if written there. Only at the top level or in a body; see **Several forms** below |
 | `(macrodebug form)` | The expansion of `form`, with every macro call expanded, as a string |
 | `(macrodebug form true)` | The same string, as in Fennel |
 | `(macrodebug form false)` | `print` the expansion, as Fennel's `(macrodebug form)` does. `nil` works as `false` |
@@ -1029,6 +1120,31 @@ compiles to:
 local labels = {"draft", "docs"}
 return print((if ((# labels) > 1) then "many" else "one"))
 ```
+
+**Several forms.** `(splice form ...)` stands for its forms, so a macro can define a type and a value, or several functions, with one call:
+
+```clojure
+(macro defpoint [name]
+  `(splice
+     (export-type ,name {:x number :y number})
+     (fn ,(sym (.. "make-" name.value)) [x#: number y#: number] -> ,name
+       {:x x# :y y#})))
+
+(defpoint Point)
+(print (. (make-Point 1 2) :x))
+```
+
+compiles to:
+
+```luau
+export type Point = {x: number, y: number}
+local function make_Point(__taro_g1_x: number, __taro_g2_y: number): Point
+	return {x = __taro_g1_x, y = __taro_g2_y}
+end
+return print((make_Point(1, 2)).x)
+```
+
+At the top level its forms can be anything that the file can hold there, including `macro`, `import-macros` and another `splice`, and a macro that one form defines expands in the forms after it. In the body of `fn`, `let`, `do`, `when`, `while`, `for` or `each`, names bound in the `splice` stay bound for the rest of the body, unlike those in a `do`. In both, the last form gives the value when the `splice` comes last, and `(splice)` stands for nothing. Where one form is expected, such as an argument, the value of a `local`, an `if` branch or a `case` clause, `splice` is a compile error; write `do` there. `splice` is a reserved form, so a function or local of that name needs another, such as `splice-items`.
 
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 

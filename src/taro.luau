@@ -388,6 +388,15 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local scanned: Tags.Scan = { optional = {}, narrowed = {} }
 	local doubted: {[string]: boolean}, compared: {[string]: boolean} = {}, {}
 	local checks = 0
+	-- A position in a report of the type functions in tags.luau, padded so that reports sort by it.
+	local function reportPosition(at: Node): string
+		return ("%6d:%6d"):format(at.line, at.column)
+	end
+	-- A statement that makes luau-analyze run the type function `name`.
+	local function reportLine(name: string, arguments: {string}): string
+		checks += 1
+		return ("type __taro_check%d = %s<%s>"):format(checks, name, table.concat(arguments, ", "))
+	end
 	-- The names of `requires` that the module uses without binding them.
 	local required: {[string]: boolean} = {}
 	-- Macros visible in this file: defined here or imported.
@@ -1271,6 +1280,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local prefix = if native then "@native " else ""
 		local outerNames, outerPrints, outerGives = inferenceNames, tailPrints, tailGives
 		inferenceNames = 0
+		for _, misplaced in if check and not scope[macroKey] and scope.types ~= typeFunctions.types
+			then Tags.misplacedTypes(params, table.move(items, start, #items, 1, {})) else {} do
+			local name, parameter = misplaced.name, misplaced.parameter.value
+			table.insert(prelude, reportLine(Tags.noteName, { quote(("%s %s is a parameter of its own here, not the type of %s; write %s: %s")
+				:format(reportPosition(name), name.value, parameter, parameter, name.value)) }))
+		end
 		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
 		inferenceNames, tailPrints, tailGives = outerNames, outerPrints, outerGives
 		doubted, compared = outerDoubted, outerCompared
@@ -2616,9 +2631,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- With the `check` option: types that luau-analyze reports when a tag in a pattern is no
 	-- value of the type, or when a case whose value is used has no clause for a tag.
 	local function caseChecks(node: Node, env: Env, tail: Tail, pin: boolean, values: {string}, binding: Binding?): string?
-		local function position(at: Node): string
-			return ("%6d:%6d"):format(at.line, at.column)
-		end
 		local items = node.items
 		local fromMacro = items[1].quoted == true
 		local mutable = binding ~= nil and binding.target == values[1] and binding.mutable
@@ -2639,7 +2651,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				-- The catch clauses of case-try are for the values of every step.
 				local skipped = (node.attempt and i > 3) or (not mutable and unsure(values[j]))
 				for _, tag in if skipped then {} else Tags.tagsIn(part) do
-					local at = position(tag.node)
+					local at = reportPosition(tag.node)
 					if not (tag.node.quoted or seen[at] or (fromMacro and tag.node.kind == "string")) then
 						seen[at] = true
 						uses[j] = uses[j] or {}
@@ -2655,9 +2667,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end) else nil
 		local lines: {string} = {}
 		local function add(value: string, tags: {string}, clausesText: string)
-			checks += 1
-			table.insert(lines, ('type __taro_check%d = %s<typeof(%s), {%s}, %s, "%s">'):format(checks, Tags.functionName,
-				value, table.concat(tags, ", "), clausesText, position(node)))
+			table.insert(lines, reportLine(Tags.functionName,
+				{ "typeof(" .. value .. ")", "{" .. table.concat(tags, ", ") .. "}", clausesText, quote(reportPosition(node)) }))
 		end
 		for j, value in values do
 			local tags = uses[j]
@@ -3275,7 +3286,23 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			table.insert(names, target .. entry.annotation)
 		end
-		return block("for " .. table.concat(names, ", ") .. " in " .. iterator .. " do",
+		-- With one binding, a loop over an array gives the indexes, where the items are most likely meant.
+		-- A name that starts with "_" is not used, and an iterator is no array.
+		local report = ""
+		local value, single = spec.items[count], entries[1].name
+		local called = (isForm(value, "ipairs") and not env.ipairs) or (isForm(value, "pairs") and not env.pairs)
+		if check and #entries == 1 and not (doubt or called or env[macroKey] or single.quoted or single.value:sub(1, 1) == "_")
+			and not iterator:find("function(", 1, true) then
+			local over = if value.kind == "symbol" then "(ipairs " .. value.value .. ")" else "(ipairs xs)"
+			local bound = if single.kind == "symbol" then single.value else nil
+			local message = if bound
+				then ("%s is each index of the array, not each item; bind _ %s %s for the items, or %s _ %s for the indexes")
+					:format(bound, bound, over, bound, over)
+				else ("the pattern gets each index of the array, not each item; bind _ before it, over %s"):format(over)
+			report = reportLine(Tags.loopName, { "typeof(" .. unmarked(iterator) .. ")",
+				quote(reportPosition(single) .. " " .. message) }) .. "\n"
+		end
+		return report .. block("for " .. table.concat(names, ", ") .. " in " .. iterator .. " do",
 			loopBody(node, scope, prelude, condition, inner))
 	end
 

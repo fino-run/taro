@@ -241,9 +241,44 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 end
 ]]
 
--- The declaration that code using the type function needs.
+-- `__taro_loop<typeof(value), Report>` fails with the report, a position and a message, when the
+-- value of a loop with one binding is an array, whose loop gives the index first.
+local loopName = "__taro_loop"
+local loopSource = [[
+type function __taro_loop(value: type, report: type): type
+	local arrays, others = 0, 0
+	local function visit(t: type)
+		if t:is("union") then
+			for _, member in t:components() do
+				visit(member)
+			end
+		elseif not t:is("nil") then
+			local index = if t:is("table") and not t:metatable() then t:indexer() else nil
+			if index and index.index:is("number") then arrays += 1 else others += 1 end
+		end
+	end
+	visit(value)
+	if arrays > 0 and others == 0 then
+		error("\n" .. report:value() :: any, 0)
+	end
+	return value
+end
+]]
+
+-- `__taro_note<Report>` fails with the report.
+local noteName = "__taro_note"
+local noteSource = [[
+type function __taro_note(report: type): type
+	error("\n" .. report:value() :: any, 0)
+	return report
+end
+]]
+
+-- The declarations that code using the type functions needs.
 local function declarations(code: string): string
-	return if code:find(functionName .. "<", 1, true) then source else ""
+	return (if code:find(functionName .. "<", 1, true) then source else "")
+		.. (if code:find(loopName .. "<", 1, true) then loopSource else "")
+		.. (if code:find(noteName .. "<", 1, true) then noteSource else "")
 end
 
 local function isForm(node: Node?, ...: string): boolean
@@ -504,12 +539,61 @@ local function compared(node: Node, found: {Node})
 	end
 end
 
--- Whether a line of generated code is one that `caseChecks` in taro.luau writes.
+-- The names of Luau's built-in types that a parameter is hardly ever named as.
+local typeNames: Set = { number = true, string = true, boolean = true, any = true, unknown = true, never = true }
+
+-- Whether `node` reads the name `name`, also for a field or a method of it. A call such as
+-- (string.upper x) that passes the parameter `before` is most likely meant for Luau's library, so
+-- that is no use of a parameter named `string`.
+local function mentions(node: Node, name: string, before: string): boolean
+	if node.kind == "symbol" then
+		return node.value:match("^[^.:]+") == name
+	end
+	local head = if node.kind == "list" then node.items[1] else nil
+	local field = if head and head.kind == "symbol" then head.value:match("^string%.([%w_]+)$") else nil
+	local library = field ~= nil and name == "string" and (string :: any)[field] ~= nil
+	if library then
+		library = false
+		for i = 2, #node.items do
+			library = library or mentions(node.items[i], before, name)
+		end
+	end
+	for i, item in node.items do
+		if not (library and i == 1) and mentions(item, name, before) then
+			return true
+		end
+	end
+	return false
+end
+
+-- The parameters in `vector` that are only the name of a type and follow the name of a parameter, as in
+-- [x number], in a function whose `forms` do not use them. Each comes with the parameter before it.
+local function misplacedTypes(vector: Node, forms: {Node}): {{name: Node, parameter: Node}}
+	local found: {{name: Node, parameter: Node}} = {}
+	for i = 2, #vector.items do
+		local item, before = vector.items[i], vector.items[i - 1]
+		if item.kind ~= "symbol" or not typeNames[item.value] or item.quoted or before.kind ~= "symbol"
+			or before.value:find(":", 1, true) or typeNames[before.value]
+			or (i > 2 and vector.items[i - 2].value:sub(-1) == ":") then
+			continue
+		end
+		local used = false
+		for _, form in forms do
+			used = used or mentions(form, item.value, before.value)
+		end
+		if not used then
+			table.insert(found, { name = item, parameter = before })
+		end
+	end
+	return found
+end
+
+-- Whether a line of generated code is a report that taro.luau writes with the `check` option.
 local function isCheck(line: string?): boolean
 	return line ~= nil and line:find("^%s*type __taro_check%d+ = ") ~= nil
 end
 
 return {
-	functionName = functionName, isCheck = isCheck, declarations = declarations, tagsIn = tagsIn, clausesType = clausesType,
+	functionName = functionName, loopName = loopName, noteName = noteName, misplacedTypes = misplacedTypes, isCheck = isCheck, declarations = declarations, tagsIn = tagsIn, clausesType = clausesType,
 	effect = effect, scan = scan, compared = compared,
 }

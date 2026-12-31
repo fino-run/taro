@@ -595,6 +595,75 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("shapes/init.taro:1:9:", result.stderr)
         self.assertFalse(broken.exists())
 
+    def test_script_arguments(self):
+        src = self.directory / "src"
+        src.mkdir()
+        main = src / "main.taro"
+        main.write_text(
+            '(local {: script-args} (require :@taro/script))\n'
+            '(local lib (require :./lib))\n'
+            '(print (serde.encode :json (script-args)))\n'
+            '(print (= (# (script-args)) (lib.count)))\n', newline="\n")
+        # A required module sees the script's arguments, and `...` of a function is not the script's.
+        (src / "lib.taro").write_text(
+            '(local {: script-args} (require :@taro/script))\n'
+            '(fn size [...: string] (select "#" ...))\n'
+            '{:count (fn [] (size (table.unpack (script-args))))}\n', newline="\n")
+        out = self.directory / "out"
+        result = run("lune", "run", "cli.luau", "build", src, "-o", out)
+        self.assertEqual(result.stderr, f"compiled 2 .taro files to {out.as_posix()}\n")
+        for args in [[], ["x", "y z"], ["", "--verbose", "-n=3", "-5"], ["--", "--help", "--version"],
+                     ["--native", "x", "--", "y"], ["build", "-o"], ["\u00e9", "*", "$HOME", "%PATH%", "a\\b"]]:
+            with self.subTest(args=args):
+                expected = [args or {}, True]  # serde writes an empty table as {}
+                for command in [("cli.luau", main), ("cli.luau", "run", main), ("cli.luau", out / "main.luau"),
+                                (out / "main.luau",)]:
+                    result = subprocess.run(["lune", "run", *command, *args], cwd=ROOT, capture_output=True)
+                    self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], expected,
+                                     (command, result.stderr))
+        run("lune", "run", "cli.luau", "check", src)
+        (self.directory / "tasks.taro").write_text(
+            '(local {: script-args} (require :@taro/script))\n'
+            '(task :first (print (# [...]) (table.concat (script-args) ",")))\n'
+            '(task :last {:depends [:first]} (print (# [...]) (table.concat (script-args) ",")))\n', newline="\n")
+        result = run("lune", "run", ROOT / "cli.luau", "task", "--quiet", "last", "x", "-y", cwd=self.directory)
+        self.assertEqual(result.stdout, "0 x,-y\n2 x,-y\n")
+        code = "((. (require :@taro/script) :script-args))"
+        self.assertIn('"-x"', run("lune", "run", "cli.luau", "-e", code, "-x").stdout)
+        # In the REPL there are none, also from a library loaded again.
+        count = f"(# {code})\n"
+        result = run("lune", "run", "cli.luau", "repl", input=count + ",reload @taro/script\n" + count)
+        self.assertEqual(result.stdout.count("taro> 0\n"), 2, result.stdout + result.stderr)
+
+    def test_build_warns_about_script_varargs(self):
+        warning = "warning: ... is empty when Lune runs the built file; use (script-args) from @taro/script"
+        for code, position in [
+            ("(print ...)", "1:8"),
+            ("(local x 1)\n(when x\n  (print [...]))", "3:11"),
+            ("(macro show [] `(print ...))\n(show)", "2:1"),
+            ("(fn f [...] (print ...))\n(f 1)", None),
+            ("(macro show [...] `(print ,...))\n(show 1)", None),
+            ("(comment (print ...))\n(print :...)", None),
+        ]:
+            with self.subTest(code=code):
+                source = self.directory / "main.taro"
+                source.write_text(code + "\n", newline="\n")
+                out = self.directory / "main.luau"
+                result = run("lune", "run", "cli.luau", "build", source, "-o", out)
+                self.assertEqual(result.stderr,
+                                 (f"{source.as_posix()}:{position}: {warning} and build the file's directory\n"
+                                  if position else "")
+                                 + f"compiled 1 .taro file to {out.as_posix()}\n")
+                self.assertTrue(out.exists())
+                self.assertEqual(run("lune", "run", "cli.luau", "-c", source).stderr, "")
+        source = self.directory / "src" / "main.taro"
+        source.parent.mkdir()
+        source.write_text("(print ...)\n", newline="\n")
+        out = self.directory / "out"
+        result = run("lune", "run", "cli.luau", "build", source.parent, "-o", out)
+        self.assertEqual(result.stderr,
+                         f"{source.as_posix()}:1:8: {warning}\ncompiled 1 .taro file to {out.as_posix()}\n")
+
     def test_macros(self):
         (self.directory / "control.taro").write_text(
             '(macro unless [test ...]\n'
@@ -1561,6 +1630,7 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(run(binary, "-e", "(local t (require :@taro/test)) (t.view [1])").stdout, '"[1]"\n')
         self.assertEqual(run(binary, "-e", "((. (require :@taro/core) :inc) 1)").stdout, "2\n")
         self.assertIn('"lune ', run(binary, "-e", "((. (require :@taro/script) :sh) :lune :--version)").stdout)
+        self.assertEqual(run(binary, "-e", "(. ((. (require :@taro/script) :script-args)) 1)", "x").stdout, '"x"\n')
         spec = self.directory / "spec_test.taro"
         spec.write_text("(import-macros :@taro/test)\n(deftest sums (assert-eq 2 (+ 1 1)))\n")
         self.assertEqual(run(binary, "test", spec).stdout, "1 test, 1 passed, 0 failed\n")

@@ -23,7 +23,7 @@ This page groups the planned work into phases and links each piece to its issue.
 | 2. Tests and a core library | Done: `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)) |
 | 3. REPL and editors | Done: REPL commands ([#93](https://github.com/fino-run/taro/issues/93)), the editor protocol and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)) |
 | 4. Everyday scripting | Done: run files by default ([#102](https://github.com/fino-run/taro/issues/102)), scripting mode ([#95](https://github.com/fino-run/taro/issues/95)), task runner ([#96](https://github.com/fino-run/taro/issues/96)) |
-| 5. Projects and libraries | In progress. Done: `taro fmt` indents `def*` and `with-*` bodies ([#109](https://github.com/fino-run/taro/issues/109)) |
+| 5. Projects and libraries | In progress. Done: `taro fmt` indents `def*` and `with-*` bodies ([#109](https://github.com/fino-run/taro/issues/109)), `(script-args)` reads a script's arguments, run or built ([#125](https://github.com/fino-run/taro/issues/125)) |
 | 6. Roblox | Parked until the runtime is decided |
 
 ### 5. Projects and libraries
@@ -34,7 +34,6 @@ What a project of several files needs, and a library that others use.
 | --- | --- |
 | [#103](https://github.com/fino-run/taro/issues/103) | `taro new`, to create an application or a library |
 | [#111](https://github.com/fino-run/taro/issues/111) | Libraries through `.luaurc` aliases to a local copy. Fetching packages comes after the runtime decision |
-| [#125](https://github.com/fino-run/taro/issues/125) | One way to read a script's arguments, run or built |
 
 ### 6. Roblox
 

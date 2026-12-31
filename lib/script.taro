@@ -1,4 +1,4 @@
-; Helpers for scripts. Require them with (local {: sh : sh! : parse-args : set-echo} (require :@taro/script)).
+; Helpers for scripts. Require them with (local {: sh : sh! : script-args : parse-args} (require :@taro/script)).
 
 (local process (require :@lune/process))
 (local stdio (require :@lune/stdio))
@@ -70,6 +70,19 @@ terminal. Raises an error that holds the exit code if it fails."
   (run "sh!" true ...)
   nil)
 
+; The script's arguments when `taro` runs it. Without them, as in a file that `taro build` made,
+; process.args holds the script's arguments alone; under `taro` it holds taro's own.
+(local given: {:args (| [string] nil)} {:args nil})
+
+(fn set-script-args [args: [string]]
+  "Sets what script-args gives. For `taro`."
+  (set given.args args))
+
+(fn script-args [] -> [string]
+  "The arguments given to the script, both under `taro file.taro` and in a file that
+`taro build` made. Each call gives a new array."
+  (table.clone (or given.args process.args)))
+
 ; How parse-args reads options: :alias maps a short name to a long one, :flags lists the
 ; options that never take a value, and :coerce maps an option to "number" to convert it.
 (export-type ArgSpec {:alias (| {[string] string} nil) :flags (| [string] nil) :coerce (| {[string] string} nil)})
@@ -130,4 +143,4 @@ c. -- ends the options."
     (set i (+ i 1)))
   {: opts :args positional})
 
-{: sh : sh! : parse-args : set-echo}
+{: sh : sh! : script-args : parse-args : set-echo : set-script-args}

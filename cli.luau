@@ -493,6 +493,16 @@ if json then
 	hostModules["@lune/process"] = programs
 end
 
+-- What a module gives when it runs. (script-args) gives the program's arguments, where Lune's
+-- process.args holds taro's own.
+local function loadModule(path: string, chunk: string?): any
+	local result = (loadFile(path, false, chunk)())
+	if path == "@taro/script" then
+		result["set-script-args"](programArgs)
+	end
+	return result
+end
+
 local function requireFrom(from: string): (string) -> any
 	return function(required: string): any
 		local path = modulePath(from, required)
@@ -510,7 +520,7 @@ local function requireFrom(from: string): (string) -> any
 			end
 			loading[path] = true
 			local ran, result = pcall(function(): any
-				return (loadFile(path)())
+				return loadModule(path)
 			end)
 			loading[path] = nil
 			if not ran then
@@ -696,7 +706,7 @@ if command == "repl" then
 			local chunk = file .. "#" .. reloads
 			chunkFiles[chunk] = file
 			local old = loaded[file]
-			local new: any = (loadFile(file, false, chunk)())
+			local new = loadModule(file, chunk)
 			if rawequal(old, new) or (makers[old] == file and replace(old, new)) then
 				return "reloaded " .. file
 			end
@@ -996,9 +1006,21 @@ end
 
 if command == "build" then
 	local out = trim(output :: string)
+	-- `...` holds a script's arguments under `taro file.taro`, but Lune passes a file none.
+	local warnings: {string} = {}
+	local function compileScript(path: string): string
+		local code, map = compile(path)
+		local at = map.arguments
+		if at then
+			-- A build of one file cannot include the library.
+			table.insert(warnings, ("%s:%d:%d: warning: ... is empty when Lune runs the built file; use (script-args) from @taro/script%s\n")
+				:format(path, at.line, at.column, if isDirectory then "" else " and build the file's directory"))
+		end
+		return code
+	end
 	local built = attempt(function()
 		if not isDirectory then
-			local code = compile(input)
+			local code = compileScript(input)
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
 				local _, alias = modulePath(input, required)
@@ -1028,7 +1050,7 @@ if command == "build" then
 			local source = join(input, relative)
 			if relative:match("%.taro$") then
 				placed[source] = luauName(relative)
-				add(source, luauName(relative), (compile(source)))
+				add(source, luauName(relative), compileScript(source))
 				count += 1
 			elseif relative:match("%.luau?$") then
 				placed[source] = relative
@@ -1060,7 +1082,7 @@ if command == "build" then
 					table.insert(edges, { from = from, required = required, to = path, alias = alias })
 					if not placed[path] and not reached[path] then
 						reached[path] = true
-						table.insert(copies, { path = path, code = if isTaro(path) then (compile(path)) else fs.readFile(path) })
+						table.insert(copies, { path = path, code = if isTaro(path) then compileScript(path) else fs.readFile(path) })
 					end
 				end
 			end
@@ -1123,6 +1145,9 @@ if command == "build" then
 		end
 		return count
 	end)
+	for _, warning in warnings do
+		stdio.ewrite(warning)
+	end
 	stdio.ewrite(("compiled %d .taro file%s to %s\n"):format(built, if built == 1 then "" else "s", out))
 	process.exit(0)
 end

@@ -396,7 +396,7 @@ local loadFile: (string, boolean?, string?) -> (...any) -> ...any
 local function modulePath(from: string, required: string): (string? | false, Aliases.Alias?)
 	if isLibrary(required) then
 		return if library(required) then required else nil
-	elseif required:match("^%.%.?/") or required:match("^@self/") then
+	elseif required:match("^%.%.?/") or required:match("^@self/") or required == "@self" then
 		return resolve(from, required)
 	end
 	local alias = findAlias(from, required)

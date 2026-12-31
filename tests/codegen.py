@@ -1,6 +1,7 @@
 """End-to-end checks against the Luau analyzer and native backend."""
 
 from pathlib import Path
+import base64
 import http.server
 import json
 import os
@@ -2913,7 +2914,7 @@ class CodegenTests(unittest.TestCase):
         (self.directory / "mine.taro").write_text("(local x 1)\n")
         for args, message in [
             (["mine.taro", *command], "mine.taro was not written by taro add mcp; name another file"),
-            (["new.taro"], "give the command that starts the server after the file"),
+            (["new.taro"], "give the command that starts the server, or its address, after the file"),
             (["new.luau", *command], "new.luau is not the name of a .taro file"),
         ]:
             result = taro("add", "mcp", *args, check=False)
@@ -3004,6 +3005,222 @@ class CodegenTests(unittest.TestCase):
             "false the MCP client is closed; use it inside the function given to with-client",
         ])
         self.assertLess(time.monotonic() - started, 25)
+
+    def mcp_http_server(self, tools, modern=True, **options):
+        # An MCP server over HTTP, of the protocol of 2026-07-28 or of an older one with sessions.
+        # Gives its address and a list of what it got: the HTTP method, the JSON-RPC method and the headers.
+        seen, sessions = [], set()
+        meta = "io.modelcontextprotocol/"
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def send(handler, status, *messages, headers=(), kind="application/json"):
+                if kind == "text/event-stream":
+                    text = ": hello\r\n\r\n" + "".join(message if isinstance(message, str) else "event: message\r\nid: 7\r\ndata: "
+                                                      + json.dumps(message, indent=1).replace("\n", "\r\ndata: ") + "\r\n\r\n" for message in messages)
+                else:
+                    text = "".join(json.dumps(message) for message in messages)
+                handler.send_response(status)
+                for name, value in [("Content-Type", kind), ("Content-Length", str(len(text.encode()))), *headers]:
+                    handler.send_header(name, value)
+                handler.end_headers()
+                handler.wfile.write(text.encode())
+
+            def do_DELETE(handler):
+                seen.append(("DELETE", None, dict(handler.headers)))
+                sessions.discard(handler.headers["mcp-session-id"])
+                handler.send(200)
+
+            def do_GET(handler):
+                seen.append(("GET", None, dict(handler.headers)))
+                handler.send(200, {"jsonrpc": "2.0", "id": options["later"], "result": {"content": [{"type": "text", "text": "later"}]}}, kind="text/event-stream")
+
+            def do_POST(handler):
+                message = json.loads(handler.rfile.read(int(handler.headers["content-length"])))
+                method, params, given = message["method"], message.get("params", {}), handler.headers
+                seen.append(("POST", method, dict(given)))
+                if options.get("key") and given["authorization"] != options["key"]:
+                    return handler.send(401, {"error": "no key"})
+
+                def answer(result=None, status=200, **more):
+                    body = {"jsonrpc": "2.0", "id": message.get("id"), **({"result": result} if result is not None else more)}
+                    # Events have a notification first, and JSON can be an array.
+                    if options.get("events"):
+                        return handler.send(status, {"jsonrpc": "2.0", "method": "notifications/progress"}, body, kind="text/event-stream", headers=extra)
+                    return handler.send(status, body, headers=extra)
+
+                extra = []
+                if modern:
+                    version = params.get("_meta", {}).get(meta + "protocolVersion")
+                    if version is None:
+                        return answer(status=400, error={"code": -32602, "message": "no version"})
+                    named = given["mcp-name"] or ""
+                    if named.startswith("=?base64?"):
+                        named = base64.b64decode(named[9:-2]).decode()
+                    if (given["mcp-protocol-version"], given["mcp-method"], named) != (version, method, params.get("name", "")):
+                        return answer(status=400, error={"code": -32020, "message": "Header mismatch"})
+                    if method == "server/discover":
+                        return answer({"resultType": "complete", "supportedVersions": [version], "capabilities": {}, "_meta": {meta + "serverInfo": {"name": "new", "version": "3"}}})
+                elif method == "initialize":
+                    sessions.add(f"s{len(seen)}")
+                    extra = [("Mcp-Session-Id", f"s{len(seen)}")]
+                    return answer({"protocolVersion": params["protocolVersion"], "capabilities": {}, "serverInfo": {"name": "old", "version": "1"}})
+                elif given["mcp-session-id"] not in sessions:
+                    return handler.send(404 if given["mcp-session-id"] else 400, {"error": "no session"})
+                elif "id" not in message:
+                    return handler.send(202)
+                if method == "tools/list":
+                    at = int(params.get("cursor", 0))
+                    return answer({"tools": tools[at:at + 2], **({"nextCursor": str(at + 2)} if at + 2 < len(tools) else {})})
+                arguments = params["arguments"]
+                if params["name"] == "sleep":
+                    return time.sleep(20)
+                if params["name"] == "forget":
+                    sessions.clear()
+                if params["name"] == "ask":
+                    return answer({"resultType": "input_required", "inputRequests": {}})
+                if params["name"] == "later":
+                    options["later"] = message["id"]
+                    return handler.send(200, "id: 6\nretry: 10\ndata:\n\n", kind="text/event-stream")
+                place = given["mcp-param-place"] or ""
+                if place.startswith("=?base64?"):
+                    place = base64.b64decode(place[9:-2]).decode()
+                if modern and params["name"] == "where" and (place, given["mcp-param-deep"]) != (arguments["place"], str(arguments["at"]["deep"])):
+                    return answer(status=400, error={"code": -32020, "message": "Header mismatch"})
+                return answer({"content": [{"type": "text", "text": json.dumps(arguments, sort_keys=True)}]})
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_port}/mcp?key=a", seen
+
+    def test_add_mcp_over_http(self):
+        def taro(*args, check=True):
+            return run("lune", "run", ROOT / "cli.luau", *args, check=check, cwd=self.directory)
+
+        where = self.tool("where", {"place": {"type": "string", "x-mcp-header": "Place"},
+                                    "at": {"type": "object", "properties": {"deep": {"type": "integer", "x-mcp-header": "Deep"}}}}, ["place", "at"])
+        tools = [self.tool("echo", {"list": {"type": "array", "items": {"type": "string"}}}), where, self.tool("\u03bb"), self.tool("ask"),
+                 self.tool("bad", {"a": {"type": "number", "x-mcp-header": "A"}}),
+                 self.tool("worse", {"a": {"type": "array", "items": {"type": "string", "x-mcp-header": "B"}}})]
+        url, seen = self.mcp_http_server(tools, key="Bearer k")
+        header = ["--header", "Authorization: Bearer k"]
+        result = taro("add", "mcp", "m.taro", url, check=False)
+        self.assertEqual((result.returncode, result.stderr),
+                         (1, f'taro add mcp: the MCP server {url.split("?")[0]} answered 401 Unauthorized: {{"error": "no key"}}\n'))
+        # The two tools whose fields cannot be headers are left out.
+        self.assertEqual(taro("add", "mcp", "m.taro", url, *header).stdout, "m.taro: 4 tools\n")
+        text = (self.directory / "m.taro").read_text(encoding="utf-8")
+        self.assertIn(f'(local server: mcp.HttpServer {{:url "{url}"}})', text)
+        self.assertNotIn("Bearer", text)
+        self.assertEqual(taro("fmt", "--check", "m.taro").stdout, "")
+        self.assertEqual(taro("add", "mcp", "m.taro", *header).stdout, "m.taro: 4 tools, no changes\n")
+        for args, message in [
+            (["m.taro", url, "--header", "x"], 'after the address, only --header "name: value" can follow'),
+            (["m.taro", url, "more"], 'after the address, only --header "name: value" can follow'),
+            (["new.taro", *header], "--header is for a server at an address; give the address before it"),
+        ]:
+            result = taro("add", "mcp", *args, check=False)
+            self.assertEqual((result.returncode, result.stderr), (1, f"taro add mcp: {message}\n"))
+
+        target = self.directory / "main.taro"
+        target.write_text(textwrap.dedent("""\
+            (local m (require :./m))
+            (local options {:headers {:Authorization "Bearer k"}})
+            (m.with-client
+              (fn [client]
+                (print client.name client.version)
+                (print (. (m.echo client {:list []}) :text))
+                (print (. (m.where client {:place " \u00e9" :at {:deep 5}}) :text))
+                (print (. (m.where client {:place "plain" :at {:deep 6}}) :text))
+                (print (. (m.tool client) :text))
+                (print (pcall m.ask client)))
+              options)
+        """), encoding="utf-8")
+        self.assertEqual(self.check(target), [])
+        seen.clear()
+        self.assertEqual(taro("main.taro").stdout.splitlines(), [
+            "new 3", '{"list": []}', '{"at": {"deep": 5}, "place": " \\u00e9"}', '{"at": {"deep": 6}, "place": "plain"}', "{}",
+            "false the MCP server asks for more input before it answers tools/call, which is not supported",
+        ])
+        # The list is read once, when the server first wants a field in a header.
+        self.assertEqual([method for _, method, _ in seen], ["server/discover", "tools/call", "tools/call", "tools/list", "tools/list", "tools/list",
+                                                             "tools/call", "tools/call", "tools/call", "tools/call"])
+        for line, message in [
+            ("(m.with-client (fn [c] nil) {:header {}})", "unknown field :header; did you mean :headers?"),
+            ('(mcp.with-client {:url "a" :env {}} (fn [c] nil))', "unknown field :env; the fields are :headers :timeout :url"),
+            ('(mcp.with-client {:command "a" :arg []} (fn [c] nil))', "unknown field :arg; did you mean :args?"),
+            ('(m.with-client (fn [c] (m.echo c {:lst []}) nil))', "unknown field :lst; did you mean :list?"),
+        ]:
+            with self.subTest(line=line):
+                target.write_text(f"(local m (require :./m))\n(local mcp (require :@taro/mcp))\n{line}\n(print m mcp)\n")
+                found = self.check(target)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(message, found[0])
+
+    def test_mcp_without_handshake(self):
+        # A program that speaks only the protocol of 2026-07-28 refuses the handshake of the older ones.
+        (self.directory / "server.py").write_text(textwrap.dedent("""\
+            import json, sys
+            for line in sys.stdin:
+                message = json.loads(line)
+                meta = message["params"].get("_meta", {})
+                version = meta.get("io.modelcontextprotocol/protocolVersion")
+                if version is None or meta["io.modelcontextprotocol/clientCapabilities"] != {}:
+                    answer = {"error": {"code": -32602, "message": "no version"}}
+                elif message["method"] == "server/discover":
+                    answer = {"result": {"supportedVersions": [version] if len(sys.argv) < 2 else ["2027-01-01"]}}
+                else:
+                    answer = {"result": {"resultType": "complete", "content": [{"type": "text", "text": message["params"]["name"]}]}}
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], **answer}), flush=True)
+        """))
+        program = json.dumps(sys.executable)
+        (self.directory / "main.taro").write_text(textwrap.dedent(f"""\
+            (local mcp (require :@taro/mcp))
+            (print (mcp.with-client {{:command {program} :args ["server.py"]}} (fn [client] (. (client.call-tool :one) :text))))
+            (print (pcall mcp.with-client {{:command {program} :args ["server.py" "newer"]}} (fn [_] nil)))
+        """))
+        output = run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout
+        self.assertEqual(output.splitlines(), ["one", "false the MCP server refused initialize: no version"])
+
+    def test_mcp_over_older_http(self):
+        for events in [False, True]:
+            with self.subTest(events=events):
+                url, seen = self.mcp_http_server([self.tool("echo")], modern=False, events=events)
+                gone, _ = self.mcp_http_server([], modern=False, key="k")
+                (self.directory / "main.taro").write_text(textwrap.dedent(f"""\
+                    (local mcp (require :@taro/mcp))
+                    (fn try [url: string use: any]
+                      (print (pcall mcp.with-client {{: url :timeout 3}} use)))
+                    (try "{url}"
+                      (fn [client]
+                        (print client.name (# (client.list-tools)))
+                        (print (. (client.call-tool :echo {{:a 1}}) :text))
+                        (print (. (client.call-tool :later) :text))
+                        (client.call-tool :forget)
+                        (print (. (client.call-tool :echo {{:a 2}}) :text))
+                        (client.call-tool :sleep)))
+                    (try "{gone}" (fn [_] nil))
+                    (try "http://127.0.0.1:1/" (fn [_] nil))
+                """))
+                started = time.monotonic()
+                lines = run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout.splitlines()
+                shown = url.split("?")[0]
+                self.assertEqual(lines[:6], ["old 1", '{"a": 1}', "later", '{"a": 2}', f"false the MCP server {shown} did not answer in 3 seconds",
+                                             f'false the MCP server {gone.split("?")[0]} answered 401 Unauthorized: {{"error": "no key"}}'])
+                self.assertIn("false cannot reach the MCP server http://127.0.0.1:1/: ", lines[6])
+                self.assertLess(time.monotonic() - started, 15)
+                self.assertEqual([method or http for http, method, _ in seen], [
+                    "server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call", "tools/call", "GET", "tools/call",
+                    "tools/call", "server/discover", "initialize", "notifications/initialized", "tools/call", "tools/call", "DELETE",
+                ])
+                self.assertEqual({headers.get("mcp-protocol-version") for _, _, headers in seen[2:9]}, {"2025-06-18"})
 
     def api_server(self, answers):
         # An HTTP server that notes each request and gives the answer for its path: a status, a type and a text.

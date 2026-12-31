@@ -645,9 +645,24 @@ main.taro:6:5: TypeError: missing field :path, string
 
 The words after the file are the command that starts the server, which talks over its standard input and output. They are passed as they are: a shell's `*` or `$HOME` has no effect. The module holds that command, so give a key that the server needs in an environment variable, not as an argument.
 
+For a server at an address, give the address in place of the command, and each header that it needs to list its tools after `--header`:
+
+```sh
+$ taro add mcp src/docs.taro https://docs.example.com/mcp --header "authorization: Bearer $DOCS_TOKEN"
+src/docs.taro: 6 tools
+```
+
+The module holds the address and not the headers, so a program gives them:
+
+```text
+(docs.with-client
+  (fn [client] (docs.search client {:query "arrays"}))
+  {:headers {:authorization (.. "Bearer " token)}})
+```
+
 | The module has | |
 | --- | --- |
-| `(with-client use options)` | Starts the server, gives what `(use client)` gives, one value or several, and stops the server, also when `use` raises an error |
+| `(with-client use options)` | Starts the server or connects to it, gives what `(use client)` gives, one value or several, and stops the server or ends the session, also when `use` raises an error |
 | `(tool client args)` | One function for each tool, with the tool's name and its description as the docstring. A tool without arguments takes only the client. `args` can be left out where all of them are optional |
 
 - **Schemas:** each tool has a [schema](#schemas) for its arguments, such as `ReadTextFileArgs`, and one for its result where the server declares it. Another module can name the types, as in `[file: files.ReadTextFileResult]`, unless the module has more than 180 schemas; each tool is then in a block of its own.
@@ -662,8 +677,10 @@ The words after the file are the command that starts the server, which talks ove
 
 | Option | Meaning |
 | --- | --- |
-| `:args` | The arguments of the command, in place of those in the module |
-| `:env`, `:cwd` | Environment variables to add, and the directory to start the server in |
+| `:args` | For a command: its arguments, in place of those in the module |
+| `:env`, `:cwd` | For a command: environment variables to add, and the directory to start the server in |
+| `:url` | For an address: the one to use in place of that in the module |
+| `:headers` | For an address: headers to send with each request, such as `authorization` |
 | `:timeout` | Seconds to wait for each answer, 60 unless given |
 
 Run `taro add mcp src/files.taro` again, without the command, when the server has changed. It asks the same server, writes the module again and shows what differs:
@@ -678,7 +695,7 @@ changed: read_text_file
   +    :tail int?})
 ```
 
-It replaces a file only if `taro add mcp` wrote it. Edits to the module are lost, except to the command in `server`.
+It replaces a file only if `taro add mcp` wrote it. Edits to the module are lost, except to the command or the address in `server`. Give the headers again: `taro add mcp src/docs.taro --header "authorization: Bearer $DOCS_TOKEN"`.
 
 `@taro/mcp` is the library under it, for a server that has no module:
 
@@ -694,12 +711,14 @@ It replaces a file only if `taro add mcp` wrote it. Edits to the module are lost
 
 | Function | Gives |
 | --- | --- |
-| `(mcp.with-client server use)` | What `(use client)` gives. `server` has `:command`, `:args` and the options above |
+| `(mcp.with-client server use)` | What `(use client)` gives. `server` has `:command` or `:url`, and the options above |
 | `(client.list-tools)` | The tools, as `{:name :description :inputSchema :outputSchema}` |
 | `client.name`, `client.version` | What the server calls itself |
 | `(client.call-tool name args)` | An `mcp.Reply`, also when the tool failed: `:failed` is then `true`. `:structured` has the result of a tool that declares one |
 
-A server is started through `/bin/sh`, except on Windows, since Lune cannot end the input of a program it started. A server that does not stop within two seconds of the end of its input is killed. On Windows it is killed at once. Servers over HTTP are not supported.
+A server is started through `/bin/sh`, except on Windows, since Lune cannot end the input of a program it started. A server that does not stop within two seconds of the end of its input is killed. On Windows it is killed at once.
+
+A server at an address is asked in the protocol of 2026-07-28 first, which has no sessions, and then in the older one with a handshake. It has to answer each request in full, as the protocol's Streamable HTTP does; the older HTTP with SSE, with two addresses, is not supported. Signing in with OAuth is up to the program, which gives the token in a header. At an `https` address, Lune follows a redirect and sends it the same headers, also to another host. At an `http` one a redirect is an error, and a proxy is not used. A tool that asks for more input while it runs raises an error.
 
 ### HTTP APIs
 

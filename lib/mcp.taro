@@ -292,7 +292,7 @@ wait \"$last\"
       (local (found last wait) (messages-of got.body (or got.headers.content-type "")))
       (each [_ one (ipairs found)]
         ; An error can come without an id, where the server did not read the message.
-        (when (and (= nil one.method) (or (= one.id message.id) (and (= nil one.id) one.error)))
+        (when (and (= nil one.method) (or (= one.id message.id) (and (= nil one.id) (= (type one.error) "table"))))
           (set answer one)))
       ; An older server can end a stream early and give the rest to a client that asks again.
       (set more (and (= nil answer) got.ok last (not era.modern)))

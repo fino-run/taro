@@ -51,10 +51,11 @@ Usage:
                                                 naming each task and sh! command on stderr
   taro new [--lib] <directory>                  Create a project, an application or with --lib a
                                                 library, named after the directory
-  taro add mcp <file.taro> [<command> ...]
+  taro add mcp <file.taro> [<command> ... | <url>] [--header "name: value"]
                                                 Write a module with a typed function for each tool of
-                                                the MCP server that the command starts; without a
-                                                command, update the file and show what changed
+                                                the MCP server that the command starts or that is at
+                                                the address; without one, update the file and show
+                                                what changed
   taro add api <directory> [<file or url>]      Write modules with a typed function for each endpoint of
                                                 an OpenAPI description; without one, read the same
                                                 description again and show what changed

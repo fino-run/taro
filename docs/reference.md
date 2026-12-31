@@ -370,11 +370,11 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(reduce f init xs)` | `(f (f init x1) x2)` and so on; `init` is required |
 | `(some f xs)` | The first truthy value of `(f x)`, or `nil` |
 | `(every? pred xs)` | Whether `(pred x)` is truthy for every item; `true` for an empty array |
-| `(group-by f xs)` | A table from each value of `(f x)` to the items that gave it, in order |
+| `(group-by f xs)` | A table from each value of `(f x)` to the items that gave it, in order; items for which it is `nil` are left out |
 | `(frequencies xs)` | A table from each distinct item to the number of times it occurs |
 | `(partition n xs)` | Arrays of `n` items each; items left over at the end are dropped |
 | `(sort-by key xs)` | The items ordered by `(key x)` with `<`; items with equal keys keep their order |
-| `(distinct xs)` | The items without repeats, each where it first occurs |
+| `(distinct xs)` | The items without repeats, each where it first occurs. Every NaN is kept, since NaN does not equal itself |
 | `(keys t)`, `(vals t)` | The keys or values of a table, in the order `pairs` gives them |
 | `(merge t ...)` | A table with the entries of each table; a later table's value for a key wins |
 | `(get-in t path default)` | The value found by looking up each key of `path` in turn, or `default` (optional) where there is none |
@@ -393,6 +393,8 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(comp f g)` | A function that gives `(f (g x))`; nest calls to compose more |
 | `(partial f arg ...)` | A function that calls `f` with these arguments, followed by its own |
 | `(inc x)`, `(dec x)` | `x` plus or minus 1 |
+
+A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc-in` and `update-in` raise an error such as `frequencies: NaN cannot be a key` for one.
 
 `set` is a special form, so destructuring the module as `(local {: set} ...)` does not work; call it as `c.set`.
 

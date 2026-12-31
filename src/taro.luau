@@ -61,7 +61,9 @@ end
 type Tail = boolean | string
 -- Source positions for one generated line, ordered by generated column.
 type Mark = { column: number, line: number, sourceColumn: number }
-export type SourceMap = { lines: {{Mark}} }
+-- `arguments` is the first place the module's top level uses `...`, which holds a script's
+-- arguments only when the host passes them to the module.
+export type SourceMap = { lines: {{Mark}}, arguments: { line: number, column: number }? }
 
 local infix: {[string]: string} = {
 	["+"] = "+", ["-"] = "-", ["*"] = "*", ["/"] = "/", ["//"] = "//",
@@ -86,7 +88,7 @@ for name in ("do let when while for each icollect collect fcollect accumulate fa
 	blockForms[name] = true
 end
 local isIdentifier = Types.identifier
--- The binding for `...` in a vararg function or at the top of a module.
+-- The binding for `...` in a vararg function.
 local varargs: Binding = { target = "...", mutable = false }
 -- An Env entry that no symbol can name, present while compiling a loop body in the same function.
 local loopKey = "(loop)"
@@ -224,9 +226,12 @@ end
 
 -- Generated code carries "\1line:column\2" markers until `strip` turns them into a SourceMap.
 -- `quote` escapes every control character, so string literals cannot contain a marker.
-local function strip(raw: string): (string, SourceMap)
+local function strip(raw: string, arguments: Node?): (string, SourceMap)
 	local out: {string} = {}
-	local map: SourceMap = { lines = {} }
+	local map: SourceMap = {
+		lines = {},
+		arguments = if arguments then { line = arguments.line, column = arguments.column } else nil,
+	}
 	for index, text in raw:split("\n") do
 		local marks: {Mark} = {}
 		local parts: {string} = {}
@@ -272,7 +277,7 @@ local function locate(map: SourceMap, line: number, column: number): (number?, n
 end
 
 local function compileRaw(source: string, filename: string?, options: Options?,
-	session: Macros.Session?, exports: {[string]: Macro}?): string
+	session: Macros.Session?, exports: {[string]: Macro}?): (string, Node?)
 	local path = filename or "<input>"
 	local forms = Reader.read(source, path)
 	local state = session or Macros.newSession()
@@ -289,8 +294,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local required: {[string]: boolean} = {}
 	-- Macros visible in this file: defined here or imported.
 	local macros: {[string]: Macro} = if repl then repl.macros else {}
-	-- The file's top-level scope.
-	local top: Env = { ["..."] = varargs }
+	-- The file's top-level scope. Its `...` has a binding of its own, to tell it from the `...`
+	-- of a function, and `arguments` is the first symbol that uses it.
+	local moduleVarargs: Binding = { target = "...", mutable = false }
+	local top: Env = { ["..."] = moduleVarargs }
+	local arguments: Node? = nil
 	if repl then
 		for name, binding in repl.bindings do
 			top[name] = binding
@@ -433,6 +441,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		if env[name] then
 			env[name].used = true
+			if env[name] == moduleVarargs then
+				arguments = arguments or node
+			end
 			return env[name].target
 		end
 		if name == "..." then
@@ -3323,7 +3334,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		header ..= "local " .. requiredName(name) .. " = " .. expression .. "\n"
 	end
 	-- After a require line, a statement that starts with ( keeps its ; so that it is not read as a call.
-	return header .. (if #names > 0 then code else opening(code)) .. "\n"
+	return header .. (if #names > 0 then code else opening(code)) .. "\n", arguments
 end
 
 -- Compile Taro source to a Luau module and a map from generated positions to source positions.

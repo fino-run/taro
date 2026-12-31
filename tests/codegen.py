@@ -545,13 +545,17 @@ class CodegenTests(unittest.TestCase):
               (print (string.upper e.key) (+ e.value 1)))
             (local none (c.dissoc {:a 1 :b 2 :c 3 :d 4 :e 5} :a :b :c :d :e))
             (print (or none.e "gone"))
+            (type-alias Tree {:value number :kids [Tree]})
+            (local tree: Tree {:value 1 :kids []})
+            (local grown: Tree (c.assoc tree :kids [tree {:value 2 :kids [tree]}]))
+            (print (# grown.kids))
         """
         target = self.directory / "good.taro"
         target.write_text(textwrap.dedent(good))
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
                          ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "5", "6", "2", "30", "ANN", "4", "LAST",
-                          "1", "1", "2", "ink", "PEN", "2", "ANN", "5", "gone"])
+                          "1", "1", "2", "ink", "PEN", "2", "ANN", "5", "gone", "2"])
         for call, message in [
             ("(c.dissoc order :nte)", "dissoc: no field :nte; the table has :id :items :note :status"),
             ("(. (c.dissoc order :note :id) :id)", "Key 'id' not found in table '{ items: {{ qty: number, sku: string }}, status: \"open\" | \"paid\" }'"),
@@ -559,6 +563,9 @@ class CodegenTests(unittest.TestCase):
             ("(c.update order :id tostring)", "update: field :id is number, got string"),
             ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
             ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
+            # The same number of fields, with the same types (#256).
+            ("(c.assoc order :items [{:skew \"ink\" :qty 1}])", "assoc: field :items is a table, got a table"),
+            ("(c.merge order {:items [{:sku \"ink\" :qyt 1}]})", "merge: field :items is a table, got a table"),
             ("(string.upper (. (c.merge order {:total 1}) :id))", "Expected this to be 'string', but got 'number'"),
             ("(string.upper (. (c.merge order {:a 1} {:b 1} {:c 1}) :c))", "Expected this to be 'string', but got 'number'"),
             ("(update-in order [:items 1 :qty] tostring)", "update-in: field :qty is number, got string"),

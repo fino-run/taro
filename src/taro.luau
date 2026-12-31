@@ -1156,12 +1156,13 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			doubted = table.clone(doubted)
 			compare(node)
 		end
-		if method then
-			scope.self = { target = "self", mutable = false }
+		local receiver = if method then outsidePaths("self") else nil
+		if receiver then
+			scope.self = { target = receiver, mutable = false }
 		end
 		local names: {string}, seen: {[string]: boolean}, prelude: {string} = {}, {}, {}
-		if explicitSelf then
-			table.insert(names, "self")
+		if explicitSelf and receiver then
+			table.insert(names, receiver)
 		end
 		local i = 1
 		while i <= #params.items do
@@ -1181,7 +1182,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				destructureFields(param, target, scope, false, prelude, seen)
 			else
 				target = bind(param, scope, false)
-				if (seen[target] and target ~= "_") or (method and target == "self") then
+				if (seen[target] and target ~= "_") or target == receiver then
 					fail(param, "duplicate parameter " .. param.value)
 				end
 				seen[target] = true
@@ -3488,7 +3489,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			valid = valid and isIdentifier(segment)
 		end
 		if valid then
-			return fn(node, env, "function " .. base .. separator .. key, generics, true, method), base .. "." .. key
+			-- A method that cannot name its receiver self, in the guard of a case, writes it out too.
+			local explicit = method and outsidePaths("self") ~= "self"
+			return fn(node, env, "function " .. base .. (if explicit then "." else separator) .. key, generics, true, method, explicit),
+				base .. "." .. key
 		end
 		-- Luau's function statement takes only identifiers, so `t["my-name"] = function` keeps the
 		-- name as written, as (set t.my-name (fn ...)) does. A method gets `self` written out.

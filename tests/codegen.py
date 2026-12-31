@@ -477,6 +477,8 @@ class CodegenTests(unittest.TestCase):
             (type-alias Light (| :red :green))
             (fn seconds [light: Light] -> number (case light :red 20 :green 30))
             (print (. (c.map seconds [:red :green]) 2))
+            (each [_ name (ipairs (c.sort-by c.identity (c.keys ages)))] (print (string.upper name)))
+            (each [_ age (ipairs (c.distinct (c.vals ages)))] (print (+ age 1)))
             (local five (c.merge {:x 1} {:b 1} {:c 1} {:d 1} {:x "last"}))
             (print (string.upper five.x))
         """
@@ -484,7 +486,7 @@ class CodegenTests(unittest.TestCase):
         target.write_text(textwrap.dedent(good))
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
-                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30", "LAST"])
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30", "ANN", "4", "LAST"])
         for call, message in [
             ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
             ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
@@ -607,12 +609,16 @@ class CodegenTests(unittest.TestCase):
             (print (case (s.check Shape {:kind "line" :to 3}) {:kind :line : to} to _ 0))
             (local made: Order {:status :paid :items [{:sku "ink" :qty 1}]})
             (print (s.valid? Order made))
+            (defschema Span (where {:from number :to number} {:test #(< $.from $.to)}))
+            (defschema Even (where string? {:test #(= (% (# $) 2) 0)}))
+            (print (s.valid? Span {:from 1 :to 2}) (s.valid? Span {:from 2 :to 1}) (s.valid? Even nil))
         """)
         target = self.directory / "main.taro"
         target.write_text(source)
         self.assertEqual(self.check(target), [])
-        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(), ["2", "2", "3", "true"])
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(), ["2", "2", "3", "true", "true", "false", "true"])
         for line, message in [
+            ("(defschema Late (where {:from number} {:test #(> $.form 1)})) (print Late)", "Key 'form' not found in table '{ from: number }'"),
             ("(print (. (s.check Order raw) :itms))", "Key 'itms' not found in table 'Order'"),
             ("(print (string.upper (. (s.check Order raw) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
             ("(print (string.upper (. (s.generate Order 1) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),

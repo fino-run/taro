@@ -823,6 +823,39 @@ check("(local self [1]) (local m [9]) (case self (where [x] (do (fn m:get-it [] 
 rejects("(local self [1]) (case self (where [x] (do (fn self:get [self] x) true)) 1)", "duplicate parameter self")
 check("(case [1 2 3] [a & rest] (+ a (# rest)))", 3)
 check("(case [1 2] [a &as all] (# all))", 2)
+-- The rest of the array is built once in a clause, and not to test a plain name (#203).
+for source, copies in {
+	["(fn f [xs] (case xs [x & more] (+ x (# more)) _ 0)) (f [1 2 3])"] = 1,
+	["(fn f [xs] (case xs [x & [y z]] (+ x y z) _ 0)) (f [1 2 3])"] = 1,
+	["(fn f [xs] (case xs [x & [y & more]] (+ x y (# more)) _ 0)) (f [1 2 3])"] = 2,
+	["(fn f [xs] (case xs [x & [y &as more]] (+ x y (# more)) _ 0)) (f [1 2 3])"] = 1,
+	["(fn f [xs] (case xs [x & more] x _ 0)) (f [1 2 3])"] = 0,
+} do
+	local _, found = taro.compile(source):gsub("table%.unpack", "")
+	assert(found == copies, ("%s: expected %d copies, got %d"):format(source, copies, found))
+end
+check("(case [1 2 3 4] [a & [b & c &as d] &as e] (.. a b (# c) (# d) (# e)))", "12234")
+check("(case [1 2] [a & [b c]] :three [a & [b]] :two)", "two")
+check("(case [1] [a & []] :one)", "one")
+check("(case [2 2] [a & [a]] :same _ :different)", "same")
+check("(case [1 2] [a & {1 b}] b)", 2)
+check("(case [] [& rest] (# rest))", 0)
+-- Clauses that each build a rest, as a value and in tail position.
+for source, expected in { ["[1 2 3]"] = 6, ["[1 2]"] = 13, ["[1]"] = 1, ["[]"] = 0 } do
+	local clauses = " [x & [y z]] (+ x y z) [x & {1 y}] (+ x y 10) [x] x _ 0)"
+	check("(case " .. source .. clauses, expected)
+	check("(+ 0 (case " .. source .. clauses .. ")", expected)
+end
+check("(case [1 3 4] [1 & (or [2] [3 4])] :yes _ :no)", "yes")
+check("(case [5 6] (or [5 & [6]] [7]) :yes _ :no)", "yes")
+check("(case [1 2] (or (or [3] [4]) [1 & [2]]) :yes _ :no)", "yes")
+check("(case [1 [3 4]] [1 (or (or [5] [6]) [3 & [4]])] :yes _ :no)", "yes")
+check("(case [2 1] (where [a & [b]] (> b a)) :up (where [a & [b]] (< b a)) :down _ :none)", "down")
+check("(case [1 2 3] [& [& [a & [& [b c]]]]] (.. a b c))", "123")
+-- A pattern after & sees the items that table.unpack gives, and no others.
+check("(local xs (setmetatable [1] {:__index {2 9}})) (case xs [a & [b &as rest]] b _ :miss)", "miss")
+check("(local xs [1]) (tset xs 3 9) (case xs [a & [_ c &as rest]] c _ :miss)", "miss")
+rejects("(case [1] [a & [& b c]] 1)", "case.taro:1:17: & expects one rest pattern at the end")
 check("(case {:kind :circle :r 2} {:kind :rect} :rect {:kind :circle : r} r)", 2)
 check("(case {:p {:x 1}} {:p {:x x}} x)", 1)
 check("(case 5 (where n (> n 3)) :big n :small)", "big")

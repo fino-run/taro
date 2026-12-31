@@ -278,7 +278,7 @@ This fails with `pair: expected [1 2], got [1 3]`.
 
 A program that a signal ends, such as one the system kills when memory runs out, raises an error with 128 plus the signal's number, such as `exited with code 137`. This holds for `sh` and `sh!` on Linux and macOS, for a file that starts with a `#!` line or is a binary in the system's own format. They start such a file through `/bin/sh`, which reports the signal and adds one or two milliseconds to each call. The shell sets variables of its own for the program, such as `PWD` and `IFS`, and some shells leave out variables whose names are not letters, digits and `_`.
 
-Any other file starts without the shell, as `process.exec` starts it, so on Linux an executable text file with no `#!` line is an error, not a shell script. A file that `taro` cannot read and a name that starts with `-` also start without the shell. When a signal ends one of these and it wrote no error output, `sh` and `sh!` return as if it had passed.
+Any other file starts without the shell, as `process.exec` starts it, so on Linux an executable text file with no `#!` line is an error, not a shell script. It does run as a shell script if its name is found through a `PATH` in `:env`. A file that `taro` cannot read and a name that starts with `-` also start without the shell. When a signal ends one of these and it wrote no error output, `sh` and `sh!` return as if it had passed.
 
 `(parse-args args spec)` splits command-line arguments, such as `(script-args)`, into options and the other arguments, as [babashka.cli](https://github.com/babashka/cli) does:
 

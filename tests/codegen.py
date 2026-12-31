@@ -2760,7 +2760,8 @@ class CodegenTests(unittest.TestCase):
         def shown(output):
             return [json.loads(line)["params"]["arguments"] if line.startswith("{") else line for line in output.splitlines()]
         self.assertEqual(shown(taro("main.taro").stdout), expected)
-        self.assertTrue((self.directory / "ended").exists())
+        # On Windows the server is killed, since its input cannot be ended.
+        self.assertEqual((self.directory / "ended").exists(), os.name != "nt")
         # What `build` writes runs without taro, and ends when the script does.
         taro("build", ".", "-o", "out")
         started = time.monotonic()

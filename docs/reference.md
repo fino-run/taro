@@ -699,7 +699,7 @@ It replaces a file only if `taro add mcp` wrote it. Edits to the module are lost
 | `client.name`, `client.version` | What the server calls itself |
 | `(client.call-tool name args)` | An `mcp.Reply`, also when the tool failed: `:failed` is then `true`. `:structured` has the result of a tool that declares one |
 
-A server is started through `/bin/sh`, except on Windows, since Lune cannot end the input of a program it started. A server that does not stop within two seconds of the end of its input is killed. Servers over HTTP are not supported.
+A server is started through `/bin/sh`, except on Windows, since Lune cannot end the input of a program it started. A server that does not stop within two seconds of the end of its input is killed. On Windows it is killed at once. Servers over HTTP are not supported.
 
 ## Language
 

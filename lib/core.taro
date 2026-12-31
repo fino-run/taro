@@ -93,9 +93,9 @@
 
 (export-type-fn Assoc [t key value] (store "assoc" t key value))
 
-; The type of (merge a b).
+; The type of (merge a b). Luau gives an argument that is left out the type unknown.
 (export-type-fn Merge [a b]
-  (if (b:is :nil) a
+  (if (or (b:is :nil) (b:is :unknown)) a
       (a:is :nil) b
       (or (vague a) (vague b)) types.any
       (b:is :union) (oneOf (icollect [_ part (ipairs (b:components))] (Merge a part)))
@@ -118,6 +118,11 @@
                            (show all.readresult)) 0))
               (result:setproperty key value)))
         result)))
+
+; The type of a call with more arguments than have a type of their own: any, since the rest have one
+; type for all of them.
+(export-type-fn Rest [t rest]
+  (if (or (rest:is :unknown) (rest:is :never)) t types.any))
 
 ; The type at key in t. nil is looked up as nil, as get-in does. Gives an error message in place
 ; of a type where there is no such field.
@@ -213,15 +218,17 @@
 
 ;; The types of dissoc, select-keys and update.
 
+; A key that is left out has the type unknown.
 (export-type-fn Dissoc [t key]
-  (if (or (vague t) (key:is :nil)) t
+  (if (or (vague t) (key:is :nil) (key:is :unknown) (t:is :nil)) t
       (t:is :union) (oneOf (icollect [_ part (ipairs (t:components))] (Dissoc part key)))
-      (t:is :nil) t
       (not (t:is :table)) (error (.. "dissoc expects a table, got " (show t)) 0)
       (let [(found message) (lookup "dissoc" t key) result (types.copy t)]
         (when (not found) (error message 0))
-        (when (key:is :singleton) (result:setproperty key nil))
-        result)))
+        (if (key:is :singleton) (do (result:setproperty key nil) result)
+            ; Any of the fields can be the one that is gone.
+            (next (t:properties)) types.any
+            t))))
 
 (type-fn picked [t path i: number result]
   (local key (step path i))
@@ -511,7 +518,7 @@ which it is nil."
   "An array of the values of t, in the order that pairs gives them."
   (icollect [_ value (pairs (:: t any))] value))
 
-(fn merge<A,B,C,D> [a: A? b: B? c: C? d: D? ...: any] -> (of Merge (of Merge (of Merge A B) C) D)
+(fn merge<A,B,C,D,E> [a: A? b: B? c: C? d: D? ...: E] -> (of Rest (of Merge (of Merge (of Merge A B) C) D) E)
   "A table with the entries of each table given. A later table's value for a key wins."
   (local result: any {})
   (each [_ t (ipairs [a b c d ...])]
@@ -560,8 +567,8 @@ which it is nil."
   (local whole: any t)
   (:: (put-in "update" whole [key] (f (if (= nil whole) nil (. whole key)))) any))
 
-(fn dissoc<T,A,B,C,D> [t: T a: (| A "") b: (| B "" nil) c: (| C "" nil) d: (| D "" nil) ...: any]
-  -> (of Dissoc (of Dissoc (of Dissoc (of Dissoc T A) B) C) D)
+(fn dissoc<T,A,B,C,D,E> [t: T a: (| A "") b: (| B "" nil) c: (| C "" nil) d: (| D "" nil) ...: E]
+  -> (of Rest (of Dissoc (of Dissoc (of Dissoc (of Dissoc T A) B) C) D) E)
   "A copy of t without the keys given."
   (local whole: any t)
   (local result: any (if (= nil whole) nil (table.clone whole)))

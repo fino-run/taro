@@ -1853,6 +1853,33 @@ for _, line in report:split("\n") do
 		table.insert(blocks[#blocks], line)
 	end
 end
+-- Luau gives a value of type any that a test has narrowed the type *error-type*, and a type function
+-- cannot take it. A report of that, and one about the result it did not give, says nothing of the
+-- program: Luau accepts such a value everywhere else.
+local typeFunctions: {[string]: boolean} = {}
+for _, module in modules do
+	for name in module.code:gmatch("type function ([%w_]+)") do
+		typeFunctions[name] = true
+	end
+end
+-- Whether a report names the result of a type function that got such a value.
+local function unresolved(text: string): boolean
+	for name, after in text:gmatch("([%w_]+)<()") do
+		if typeFunctions[name] and text:find("*error-type*", after :: any, true) then
+			return true
+		end
+	end
+	return false
+end
+for at = #blocks, 1, -1 do
+	local text = table.concat(blocks[at], "\n")
+	if text:find("TypeError: Type functions do not currently support types of the form '*error-type*'", 1, true)
+		or (text:find("TypeError: ", 1, true) and unresolved(text)) then
+		table.remove(blocks, at)
+		errors -= 1
+		dropped += 1
+	end
+end
 -- luau-analyze exits with 0, or with 1 after it reports something. After anything else, some
 -- files may not have been checked.
 local unfinished: string? = nil

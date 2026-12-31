@@ -103,7 +103,7 @@
       }
     },
     "head-type": {
-      "match": "\\G\\s*(type-alias|export-type)(?:\\s+([^\\s()\\[\\]{};\"'`,]+))?(?=[\\s()\\[\\]{};\"'`,]|$)",
+      "match": "\\G\\s*(type-alias|export-type-fn|export-type|type-fn)(?:\\s+([^\\s()\\[\\]{};\"'`,]+))?(?=[\\s()\\[\\]{};\"'`,]|$)",
       "captures": {
         "1": { "name": "storage.type.type.taro" },
         "2": { "name": "entity.name.type.taro" }

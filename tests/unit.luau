@@ -115,6 +115,11 @@ emits("(local require (fn [x] x)) (print (require 1) 2)", "print((require(1)), 2
 rejects("(local m 1) (local p: my-mod.Point 1)", "expected a Luau type name")
 rejects("(local p: a.b.C 1)", "expected a Luau type name")
 rejects("(export-type Point)", "export-type expects a name and a type")
+rejects("(type-fn F [t])", "type-fn expects a name, a parameter vector and a body")
+rejects("(type-fn fits? [t] t)", "invalid type function name")
+rejects("(fn f [] (type-fn F [t] t) 1)", "type-fn must be at the top level of a file")
+rejects("(local x 1) (type-fn F [t] (print x) t)", "unknown name x")
+rejects("(print types.any)", "unknown name types")
 rejects("(print (export-type T number))", "export-type requires a body position")
 -- Macros
 check("(macro unless [test ...] `(when (not ,test) ,@...)) (var n 0) (unless false (set n 5)) n", 5)
@@ -571,6 +576,11 @@ rejects("(local f: number)", "local expects exactly one value")
 rejects("(var [a b]: [number])", "var expects exactly one value")
 -- Indexer types
 assert(taro.compile("(local m: {[string] number :n number} {:n 1}) m"):find("local m: {[string]: number, n: number} = ", 1, true))
+-- A string names a field that a keyword cannot (#229).
+emits([[(type-alias R {"$ref" string "first name" string? "id" number})]],
+	[[type R = {["$ref"]: string, ["first name"]: string?, id: number}]])
+check([[(type-alias R {"$ref" string}) (local r: R {"$ref" "#"}) (. r "$ref")]], "#")
+rejects([[(type-alias R {:a string "a" string})]], "duplicate record field a")
 rejects("(local m: {[string] number [number] string} {}) m", "one indexer")
 rejects("(local m: {[string number] number} {}) m", "one indexer")
 -- Types written as in Luau point at Taro's spelling (#128).

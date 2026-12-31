@@ -18,7 +18,7 @@ Taro reports syntax and form errors as `file:line:column: message`, with byte co
 | Option | Effect |
 | --- | --- |
 | `native` | Start the module with `--!native` |
-| `readModule` | `function(path, from)` giving the source and file name of an `import-macros` module |
+| `readModule` | `function(path, from)` giving the source and file name of an `import-macros` module, or of a required one whose functions' types the compiler reads |
 | `repl` | State shared by REPL entries; see [Command line](#command-line) |
 | `requires` | Names a module may use without binding them, such as `{ fs = "@lune/fs" }`: a module that uses `fs` starts with `local fs = require("@lune/fs")`. A table such as `{ module = "@taro/script", field = "sh!" }` binds one field of a module |
 | `macros` | Macro modules imported before the file's first form, such as `{ "@taro/task" }`; not passed on to the modules the file imports macros from |
@@ -402,7 +402,7 @@ A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc-in
 
 `set` is a special form, so destructuring the module as `(local {: set} ...)` does not work; call it as `c.set`.
 
-A function passed to `map`, `filter`, `reduce`, `sort-by` and the others needs typed parameters to pass `taro check` when it applies arithmetic or `..` to them: write `(c.map (fn [x: Item] (* 2 x.n)) xs)`, not `(c.map #(* 2 $.n) xs)`. Luau does not infer a function literal's parameters from the array passed with it. Typed parameters always work, and a function that is already typed, such as `c.inc`, needs nothing.
+A function literal passed to `map`, `filter`, `reduce`, `sort-by` and the others takes its parameters' types from the other arguments, as [Language](#language) describes: `(c.map #(* 2 $.n) xs)` passes `taro check` when the type of `xs` is known.
 
 ## Language
 
@@ -456,7 +456,22 @@ print(apply((function(__taro_arg1)
 end), 5))
 ```
 
-A parameter of a generic function, such as `map`'s in `@taro/core`, is not such a place: Luau does not infer the arguments of a function passed there. See [Writing code that passes `check`](#writing-code-that-passes-check).
+In a call of a generic function, Taro writes the types of a function literal's parameters, since Luau does not infer them there. They come from the declared type of the function called, which can be in this file or in a `.taro` module it requires, and from the other arguments:
+
+```clojure
+(fn best<T> [score: (-> [T] number) xs: [T]] -> T?
+  (accumulate [top nil _ x (ipairs xs)]
+    (if (or (= top nil) (> (score x) (score top))) x top)))
+(local words: [string] ["a" "abc"])
+(print (best #(# $) words))
+```
+```luau
+print(best((function(__taro_arg1: typeof(words[1]))
+	return (# __taro_arg1)
+end), words))
+```
+
+This needs arguments whose types Luau knows at the call: a local or parameter with a type, a literal, a call of a function with a declared result, or an operator on those. A `var`, an empty table, a table that a loop fills and an unannotated parameter do not say enough. Neither does the initial value of an accumulator that changes its type, as in `(c.reduce #(tostring $1) 0 xs)`. Where nothing says the type of a parameter, `check` takes it as `any`, so it accepts what the literal does with it and does not see a misspelled field there. Type the argument, `(local big: [Item] (icollect ...))`, to have it checked. See [Writing code that passes `check`](#writing-code-that-passes-check).
 
 A named function keeps its docstring as `---` comment lines above the generated function, where Luau tooling shows them as documentation. Lines after the first lose the indentation they share. An anonymous function's docstring is dropped, and a body that is only a string returns it.
 
@@ -806,6 +821,7 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 | `[number]` | `{number}` |
 | `(\| [number] nil)` | `({number} \| nil)` |
 | `{:label string :values [number]}` | `{label: string, values: {number}}` |
+| `{"$ref" string}` | `{["$ref"]: string}` |
 | `{[string] number}` | `{[string]: number}` |
 | `"circle"`, `:circle` | `"circle"` (singleton type) |
 | `(\| number string)` | `(number \| string)` |
@@ -815,6 +831,46 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 | `(:: x number)` | `(x :: number)` |
 
 `?` makes a type name optional, as in `number?`. An optional array, record or type form is a union with `nil`, such as `(| [number] nil)`; `[number]?` is an error, `unexpected ? after ]`.
+
+### Functions on types
+
+`(type-fn Name [param ...] body ...)` defines a function that computes a type from types. `check` runs it wherever a type names it, `(of Name A B)`, and the program does not contain it when it runs. `export-type-fn` lets modules that require this one use it, as `export-type` does for a type:
+
+```clojure
+(type-fn Field [t key]
+  "The type of the field key of the record t."
+  (let [found (and (t:is :table) (t:readproperty key))]
+    (or found (error (.. "no field " (tostring (key:value))) 0))))
+
+(fn pick<T,K> [t: T key: (| K "")] -> (of Field T K)
+  (. (:: t any) key))
+
+(local point {:x 1 :label "a"})
+(print (+ (pick point :x) 1))
+```
+```luau
+--- The type of the field key of the record t.
+type function Field(t: type, key: type)
+	local found = ((t:is("table")) and (t:readproperty(key)))
+	return (found or (error(("no field " .. tostring(key:value())), 0)))
+end
+```
+
+`(pick point :z)` in this file is a type error:
+
+```text
+point.taro:11:8: TypeError: no field z
+```
+
+It compiles to a Luau [type function](https://luau.org/types/type-functions/), which has the methods of the values and of the `types` library.
+
+- A parameter without a type is a `type`. A type function that only others call can take and give other values: `(type-fn fits? ...)` is not a Luau name, but `(type-fn fits [a b depth: number] -> boolean ...)` is one.
+- The body sees its parameters, `types`, the file's other type functions, also later ones, and Luau's globals. Luau runs it apart from the program, so any other name of the file is `unknown name`.
+- `(error message 0)` is a type error with that message, where the type is used. Without the `0`, Luau puts the type function's name and line before the message.
+- `key: (| K "")` keeps the string itself as the type of a keyword argument, `"x"`. For `key: K`, Luau infers `string`.
+- `type-fn` stands at the top level of a file.
+
+### Native code
 
 `(fn @native ...)` marks one named or anonymous function. Put `(native)` first in a file to emit `--!native` for the whole module. The CLI flag `--native` and the compiler option `{native = true}` request the same module directive. These markers request native compilation when the host enables it. `taro` runs all Taro code as native code without them; with the module directive, Luau also optimizes more, such as by inlining small functions. To inspect assembly, run `luau-compile --codegenasm -t1 out.luau`. [Luau function attributes](https://luau.org/attributes/)
 
@@ -828,7 +884,6 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 | `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` gives the same error, and so does a body like this for a type whose result is `(values)` | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/fino-run/taro/issues/106)) |
 | `Expected this to be 'nil', but got '()'` | A result declared as `nil` for a function that ends in a call that returns nothing, such as `(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))` or `(fn f [x: number] -> nil (print x))` | Declare the empty pack: `(-> [number] (values))`, `(fn f [x: number] -> (values) (print x))`. Or keep `nil` and end the function with `nil` |
 | `Expected the indexer result to be exactly { kind: string, value: number }` | `(table.insert toks {:kind :num :value 1})`, where `toks` is `[Token]` and `Token` is a union of tables with a singleton `kind`. Luau infers `kind: string` for the literal | Give the literal a typed place first: `(local t: Token {:kind :num :value 1})`, or pass it to `(fn push [t: Token] (table.insert toks t))` |
-| `Operator '+' could not be applied` to an `unknown` operand, `Consider annotating the return`, `Consider placing the following annotations on the arguments` | A hash function that applies arithmetic or `..` to its arguments, passed to a generic function, such as `(c.map #(* 2 $.n) xs)`, `(c.reduce #(+ $1 $2.n) 0 xs)` or `(c.sort-by #(- $.n) xs)`. Luau does not infer a function literal's parameters from the generic function's other arguments | Type the parameters: `(c.map (fn [x: Item] (* 2 x.n)) xs)` |
 | `Operator '#' could not be applied to operand of type unknown` | `(local empty? #(= 0 (# $)))`: a hash function without a typed place | Type the local, `(local empty?: (-> [[any]] boolean) #(= 0 (# $)))`, or write `(fn empty? [xs: [any]] ...)` |
 | `Expected this to be 'number', but got 'unknown'` | A hash function without a typed place that indexes an array with its argument, such as `(local name #(. names $))` or the table field `{:name #(. names $)}` | Cast the argument, `{:name #(. names (:: $ number))}`, or write `(fn [i: number] (. names i))` |
 | `Operator '+' could not be applied to operands of types unknown and number` | The values of a table that starts empty and is filled later, such as `(local m {})` followed by `(set m.a 1)`, or `(doto {} (tset :a 1))` | Type the table: `(local m: {[string] number} {})` |

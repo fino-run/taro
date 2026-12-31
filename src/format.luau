@@ -20,6 +20,7 @@ type Token = { kind: TokenKind, text: string, newlines: number }
 local bodyForms: {[string]: boolean} = {}
 for name in ([[fn macro local var set tset let when while for each icollect collect fcollect
 	accumulate faccumulate case match case-try match-try catch doto comment type-alias export-type
+	type-fn export-type-fn
 	deftest testing task]]):gmatch("%S+") do
 	bodyForms[name] = true
 end

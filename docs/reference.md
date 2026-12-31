@@ -1048,6 +1048,20 @@ A `require` call compiles without the surrounding parentheses that other calls g
 
 A generic function or type alias lists its type parameters in the name, separated by commas without spaces: `(fn pair<A,B> [a: A b: B] -> (values A B) (values a b))`.
 
+A type parameter written `T...` stands for any number of values, none included. It goes after the others, and is used as a result, last in the arguments of a function type or in `(values ...)`, and as the type of `...`:
+
+```clojure
+(fn timed<T...> [use: (-> [number] T...)] -> (values number T...)
+  (local start (os.clock))
+  (values (- (os.clock) start) (use 2)))
+(local (seconds a b) (timed #(values $ "two")))
+(timed #(print $))
+(print (< seconds 1) (+ a 1) (string.upper b))
+```
+```luau
+local function timed<T...>(use: ((number) -> T...)): (number, T...)
+```
+
 Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type` after the parameter vector to declare a return type. Omitted annotations use Luau’s inference.
 
 <!-- doctest: (local x 1) -->

@@ -799,6 +799,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if not items[index + 1] then
 			fail(name, "expected a type after ':'")
 		end
+		if name.value == "...:" and Types.packName(items[index + 1]) then
+			return rename(name, "..."), ": " .. items[index + 1].value, index + 2
+		end
 		return rename(name, name.value:sub(1, -2)), ": " .. typed(items, index + 1, nil, pattern), index + 2
 	end
 
@@ -1022,11 +1025,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local names = parameters:split(",")
 		local seen: {[string]: boolean} = {}
+		local packs = false
 		for _, name in names do
-			if not Types.typeName(name) or seen[name] then
+			local several = name:match("^(.+)%.%.%.$")
+			if not Types.typeName(several or name) or seen[several or name] then
 				fail(node, "invalid or duplicate generic parameter '" .. name .. "'")
+			elseif packs and not several then
+				fail(node, "generic parameter '" .. name .. "' goes before those with ...")
 			end
-			seen[name] = true
+			packs = several ~= nil
+			seen[several or name] = true
 		end
 		return rename(node, base), "<" .. table.concat(names, ", ") .. ">"
 	end

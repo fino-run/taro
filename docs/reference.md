@@ -655,7 +655,7 @@ The words after the file are the command that starts the server, which talks ove
 - **Arguments** are also checked when the program runs, for what a type cannot say, such as a smallest number, and for values of type `any`.
 - **Results:** where the tool declares the schema of its result, the function gives a table of that type, checked. Most tools do not, and theirs is an `mcp.Reply`: `:text`, the text of the answer, and `:content`, all its parts as the server sent them, typed `any`.
 - **Errors:** a tool that reports a failure raises an error with its text, such as `read_text_file: no such file`. So does a server that stops or does not answer in time, with the last of what it wrote to its error output.
-- **An empty table** is sent as `[]` where the schema asks for an array, and as `{}` elsewhere, also where it allows both. Where a value fits several members of a union, the one that names most of its fields decides. A field that is `nil` is left out, so `null` cannot be sent.
+- **An empty table** is sent as `[]` where the schema asks for an array, and as `{}` elsewhere, also where it allows both. Where a value fits several members of a union, the one that names most of its fields decides, and the first of equals. A field that is `nil` is left out, so `null` cannot be sent.
 - **What a schema says and a type cannot**, such as a regular expression, is left to the server. A part of a schema that Taro cannot express is `any`.
 
 `options` in `with-client` is a table. Its fields are optional:
@@ -700,6 +700,52 @@ It replaces a file only if `taro add mcp` wrote it. Edits to the module are lost
 | `(client.call-tool name args)` | An `mcp.Reply`, also when the tool failed: `:failed` is then `true`. `:structured` has the result of a tool that declares one |
 
 A server is started through `/bin/sh`, except on Windows, since Lune cannot end the input of a program it started. A server that does not stop within two seconds of the end of its input is killed. On Windows it is killed at once. Servers over HTTP are not supported.
+
+### HTTP APIs
+
+`taro add api` reads an [OpenAPI](https://www.openapis.org) 3 description, a JSON or YAML file or its address, and writes a directory of modules with a typed function for each endpoint:
+
+```sh
+$ taro add api src/github api.github.com.json
+src/github: 44 modules, 1234 functions
+```
+
+```text
+(local api (require :@taro/api))
+(local issues (require :./github/issues))
+
+(local github (api.client {:url "https://api.github.com" :headers {:authorization (.. "Bearer " token)}}))
+(each [_ issue (ipairs (issues.list-for-repo github {:owner "fino-run" :repo "taro" :state :open}))]
+  (print issue.number issue.title))
+```
+
+`taro check` checks each call against the description, so a wrong one fails before anything is sent:
+
+```text
+main.taro:5:29: TypeError: field :state is (| :open :closed :all nil), got :opened
+main.taro:7:1: TypeError: unknown field :lables; did you mean :labels?
+```
+
+- **Modules** are the description's tags, such as `code-scanning.taro`. An endpoint without a tag is in the module of the first part of its path that is not a version. Luau can check a module of some hundred functions, and not an API of a thousand in one.
+- **Functions** have the names of the description, `operationId`, without the module's name in front: `issues/create` is `issues.create`. An endpoint without one is named after its method and path, as in `get-users-by-id`.
+- **Arguments** are one table, for the path, the query, the headers and the fields of a JSON body. The body is a field of its own, `:body`, where it is not a table with named fields, or where one of its names is also in the path or the query.
+- **Results** have the type that the description gives. They are not checked when the program runs, since descriptions are often wrong in small ways: a field that is typed `string` can be `nil`. An answer without a body is `nil`, and one that is not JSON is its text.
+- **Types** can be named by other modules, such as `issues.Issue`, and `issues.CreateArgs` for the arguments of `issues.create`.
+- **Errors:** an answer with a status of 400 or more, or no answer, raises an error, such as `issues.create: 404 Not Found: No such repository`.
+- **An empty table** is sent as `[]` where the description asks for an array, and as `{}` elsewhere. A field that is `nil` is left out, so `null` cannot be sent.
+
+The modules hold no address and no keys. `(api.client options)` takes them:
+
+| Option | Meaning |
+| --- | --- |
+| `:url` | The address that the paths of the description follow, such as `https://api.github.com`. The first lines of each module name the servers in the description |
+| `:headers` | Headers to send with each request, such as `authorization` |
+
+Lune follows a redirect and sends it the same headers, also to another host.
+
+Run `taro add api src/github` again, without the file, to read the same description again. It writes the modules again and shows what differs, as [`taro add mcp`](#mcp-servers) does. It replaces a file only if `taro add api` wrote it, and does not delete the module of a tag that is gone.
+
+Endpoints that take a form with files are left out, and cookies are not sent. Pages, retries and OAuth are up to the program.
 
 ## Language
 

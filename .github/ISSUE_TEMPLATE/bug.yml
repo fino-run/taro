@@ -1,7 +1,12 @@
 name: Bug report
 description: The compiler crashes, rejects valid code, or emits wrong or ill-typed Luau.
+title: "fix(scope): "
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a conventional-commit title with a scope, such as `fix(fmt): a comment after the last form is dropped`. [Types and scopes](https://github.com/fino-run/taro/blob/main/CONTRIBUTING.md#commit-messages)
   - type: textarea
     id: source
     attributes:

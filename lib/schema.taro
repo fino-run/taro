@@ -588,9 +588,9 @@
                     items)
           "map" (let [result: any {}]
                   (for [_ 1 (if deep 0 (between 0 3))]
-                    (let [key (make (:: node.key any) (+ depth 1) false true)]
-                      (when (~= nil key)
-                        (tset result key (make (:: node.item any) (+ depth 1) false false)))))
+                    (local key (make (:: node.key any) (+ depth 1) false true))
+                    (when (and (= key key) (~= nil key))
+                      (tset result key (make (:: node.item any) (+ depth 1) false false))))
                   result)
           "record" (let [result: any {}]
                      (each [_ field (ipairs (or node.fields []))]

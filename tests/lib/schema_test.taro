@@ -221,7 +221,7 @@ at.y: not a field of this table"
   (defschema Holder (| Nothing {:next Holder} [int]))
   (defschema Present (where [(| Nothing int)] {:min 2 :max 2}))
   (defschema Nested (where [(| Nothing (| Nothing Holder))] {:min 1}))
-  (defschema Lookup {[(| Nothing string)] (| Nothing int)})
+  (defschema Lookup {[(| Nothing string (where number {:examples [.nan]}))] (| Nothing int)})
   (for [seed 1 60]
     (let [present (s.generate Present seed)]
       (assert-eq 2 (# present))

@@ -556,15 +556,42 @@ local function locatingXpcall(f: (...any) -> ...any, handler: (any) -> ...any, .
 		return handler(located(message))
 	end, ...)
 end
--- The globals of loaded code, starting from `environment`.
-local function runtimeGlobals(environment: {[string]: any}, from: string): {[string]: any}
-	environment.require = requireFrom(from)
+-- The names that loaded code has beside Luau's globals, or in place of them, added to `names`.
+local function runtimeNames(names: {[string]: any}, from: string): {[string]: any}
+	names.require = requireFrom(from)
 	if json then
-		environment.print, environment.warn = printers.print, printers.warn
+		names.print, names.warn = printers.print, printers.warn
 	end
-	environment.pcall = locatingPcall
-	environment.xpcall = locatingXpcall
-	return environment
+	names.pcall = locatingPcall
+	names.xpcall = locatingXpcall
+	return names
+end
+
+-- Loads the Luau that Taro compiled, with `names` in scope. Code with an environment of its own
+-- loses Luau's fast calls of built-in functions, and Lune does not compile it to native code, so
+-- the names are locals around the code instead. They are outside a function that holds the code,
+-- since a function has at most 200 locals. Taro code cannot assign a global, so files stay
+-- separate. `interpreted` skips the native code, which takes a few milliseconds to compile.
+local function loadCompiled(code: string, debugName: string, names: {[string]: any}, interpreted: boolean?): (...any) -> ...any
+	if code:find("%f[%w_][gs]etfenv%f[^%w_]") then
+		-- The code can read or replace its environment, so it gets one.
+		return luau.load(code, { debugName = debugName, environment = names })
+	end
+	local keys: {string} = {}
+	local values: {any} = {}
+	for key, value in names do
+		table.insert(keys, key)
+		table.insert(values, value)
+	end
+	-- After --!strict and --!native, which Luau reads only at the start, and on the line of the
+	-- first statement, so that the source map's lines hold.
+	local start = 1
+	while code:sub(start, start + 2) == "--!" do
+		start = (code:find("\n", start, true) or #code) + 1
+	end
+	local wrapped = code:sub(1, start - 1) .. "local " .. table.concat(keys, ", ") .. " = ...; return function(...) "
+		.. code:sub(start) .. "\nend"
+	return luau.load(wrapped, { debugName = debugName, codegenEnabled = not interpreted })(table.unpack(values))
 end
 
 -- The globals that -i gives the program: `lines`, the lines of standard input.
@@ -593,10 +620,16 @@ loadFile = function(path: string, script: boolean?, chunk: string?): (...any) ->
 		code = fs.readFile(path)
 		loadedSources[name] = code
 	end
-	local environment = runtimeGlobals(if script then inputGlobals() else {}, path)
+	local names = runtimeNames(if script then inputGlobals() else {}, path)
 	-- "=" shows the rest as it is. Without it, Luau shows a name that starts with "@", such as
 	-- @taro/core, without the [string "..."] that locateError looks for.
-	return luau.load(code, { debugName = ('=[string "%s"]'):format(name), environment = environment })
+	local debugName = ('=[string "%s"]'):format(name)
+	if maps[name] then
+		-- @taro/core is called in loops; the other libraries run programs, tasks and tests.
+		return loadCompiled(code, debugName, names, isLibrary(path) and path ~= "@taro/core")
+	end
+	-- Luau code can assign globals, which an environment keeps to the file.
+	return luau.load(code, { debugName = debugName, environment = names })
 end
 
 -- Values from `first` on, as the REPL shows them: strings quoted.
@@ -672,10 +705,10 @@ end
 
 if command == "repl" then
 	local state: taro.Repl = { bindings = {}, macros = {} }
-	-- The values of top-level names, in each environment: one for each file that entries come
+	-- The values of top-level names, in each scope: one for each file that entries come
 	-- from, since a relative require starts there.
 	local values: {[string]: any} = {}
-	local environments: {[string]: any} = {}
+	local scopes: {[string]: any} = {}
 	local inputs = 0
 	-- Compiles an entry and gives a function that runs it. Each has its own chunk name, since a
 	-- later entry can call a function from an earlier one. locateError shows the name of its file,
@@ -687,8 +720,8 @@ if command == "repl" then
 		inputs += 1
 		local name = "repl#" .. inputs
 		maps[name], loadedSources[name], chunkFiles[name] = map, source, path
-		environments[path] = environments[path] or runtimeGlobals({ __taro_repl = values }, path)
-		return luau.load(code, { debugName = name, environment = environments[path] })
+		scopes[path] = scopes[path] or runtimeNames({ __taro_repl = values }, path)
+		return loadCompiled(code, name, scopes[path])
 	end
 	-- Gives a table the contents and metatable of another, so that names bound to it see them.
 	-- false, with no change, if either is not a table that allows this.
@@ -891,7 +924,7 @@ if command == "eval" or command == "stdin" then
 		})
 	end)
 	maps[name] = map
-	local chunk = luau.load(code, { debugName = name, environment = runtimeGlobals(inputGlobals(), name) })
+	local chunk = loadCompiled(code, name, runtimeNames(inputGlobals(), name))
 	local results = table.pack(pcall(chunk, table.unpack(programArgs)))
 	if not results[1] then
 		exitWith(locateError(tostring(results[2]), maps), 1)

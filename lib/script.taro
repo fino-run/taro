@@ -25,24 +25,57 @@ it. `taro task` turns this on unless given --quiet."
 (fn starts-with [s: string prefix: string] -> boolean
   (= (string.sub s 1 (# prefix)) prefix))
 
-; Whether a program can be found as process.exec would find it: at a path, or by name in PATH.
-(fn found? [program: string options: Options] -> boolean
+; The file that process.exec would start for a program: at a path, or by name in PATH.
+(fn find-program [program: string options: Options] -> (| string nil)
   (local base (.. (or options.cwd process.cwd) "/"))
-  (fn file? [path: string] -> boolean
+  (local directories
+    (if (string.find program "/" 1 true)
+        [""]
+        (string.split (or (and options.env (. options.env "PATH")) process.env.PATH "") ":")))
+  (var found: (| string nil) nil)
+  (each [_ directory (ipairs directories) &until found]
+    (local path (if (= directory "") program (.. directory "/" program)))
+    (local full (if (starts-with path "/") path (.. base path)))
     ; Below a file, isFile raises an error.
-    (local (readable found) (pcall fs.isFile (if (starts-with path "/") path (.. base path))))
-    (and readable found))
-  (if (string.find program "/" 1 true)
-      (file? program)
-      (let [path (or (and options.env (. options.env "PATH")) process.env.PATH "")]
-        (accumulate [found false _ directory (ipairs (string.split path ":")) &until found]
-          (file? (.. (if (= directory "") "." directory) "/" program))))))
+    (local (readable is-file) (pcall fs.isFile full))
+    (when (and readable is-file)
+      (set found full)))
+  found)
 
-; For a program that a signal ended, Lune 0.10's process.exec gives the code 0 if it wrote no
-; error output. A shell gives 128 and the signal's number, so it starts the program where there is
-; one. The program replaces a subshell: it is never one of the shell's own commands, and gets its
-; name and arguments as they are.
-(local through-shell "(exec \"$@\"); exit $?")
+; Whether a file starts as a program does: with a #! line, or as the system's own format. A shell
+; runs any other file as a shell script, where process.exec gives an error. A file that cannot be
+; read, or that another format's handler would start, gives false.
+(fn program-file? [path: string] -> boolean
+  (local options: process.ExecOptions {:stdio "default"})
+  (local (started result) (pcall process.exec "head" ["-c" "80" path] options))
+  (local start (if (and started result.ok) result.stdout ""))
+  (or (~= nil (string.match start "^#![ \t]*[^ \t\r\n]"))
+      (if (= process.os "macos")
+          ; Mach-O, for one processor or several
+          (or (starts-with start "\xcf\xfa\xed\xfe") (starts-with start "\xca\xfe\xba\xbe"))
+          (starts-with start "\x7fELF"))))
+
+; What program-file? gave, by path and time of change, since it starts a program itself.
+(local known: {[string] boolean} {})
+
+; Whether to start a program through /bin/sh, to learn whether a signal ended it: Lune 0.10's
+; process.exec then gives the code 0 if the program wrote no error output, and a shell gives 128
+; and the signal's number.
+(fn through-shell? [program: string options: Options] -> boolean
+  (if (or (= process.os "windows") (starts-with program "-") (not (fs.isFile "/bin/sh")))
+      false
+      (let [path (find-program program options)]
+        (if (= nil path)
+            false
+            (let [modified (. (fs.metadata path) :modifiedAt)
+                  key (.. path "\n" (if modified modified.unixTimestampMillis 0))]
+              (when (= nil (. known key))
+                (tset known key (program-file? path)))
+              (. known key))))))
+
+; The program replaces a subshell: it is never one of the shell's own commands, and gets its name
+; and arguments as they are.
+(local shell-code "(exec \"$@\"); exit $?")
 
 (fn run [name: string forward: boolean ...: any] -> string
   (local given (table.pack ...))
@@ -66,11 +99,10 @@ it. `taro task` turns this on unless given --quiet."
   (local stream (if forward "forward" "default"))
   (local exec-options: process.ExecOptions
     {:cwd options.cwd :env options.env :stdio {:stdin options.stdin :stdout stream :stderr stream}})
-  (local shell? (and (~= process.os "windows") (fs.isFile "/bin/sh") (not (starts-with program "-"))
-                     (found? program options)))
+  (local shell? (through-shell? program options))
   (local (started result)
     (pcall process.exec (if shell? "/bin/sh" program)
-           (if shell? ["-c" through-shell "sh" program (table.unpack args)] args)
+           (if shell? ["-c" shell-code "sh" program (table.unpack args)] args)
            exec-options))
   (when (not started)
     (local reason (or (string.match (tostring result) "([^\n]-) %(os error %d+%)") (tostring result)))

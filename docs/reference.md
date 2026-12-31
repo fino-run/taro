@@ -49,9 +49,10 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro test paths...` | Run the tests in each `*_test.taro` and `*-test.taro` file under `paths`, by default `.`. See [Tests](#tests) |
 | `taro tasks` | List the tasks in `tasks.taro`, found in the current directory or the closest parent that has one. See [Tasks](#tasks) |
 | `taro task name args...` | Run a task after its dependencies, passing `args` to it. `--quiet` before `name` stops it naming each task and command on standard error |
+| `taro new name`, `taro new --lib name` | Create a project in the directory `name`: an application, or a library. See [Projects](#projects) |
 | `taro --version` | Print the version |
 
-A command name wins over a file of the same name: `taro test` runs the tests, while `taro ./test` runs a file named `test`. The file to run is compiled as Taro whatever its extension, unless it ends in `.luau` or `.lua`. Each command except `fmt` and `--version` takes `--native`, before the file. `test` also takes `--match text`, which runs only the tests whose names contain `text`. Errors and diagnostics go to stderr.
+A command name wins over a file of the same name: `taro test` runs the tests, while `taro ./test` runs a file named `test`. The file to run is compiled as Taro whatever its extension, unless it ends in `.luau` or `.lua`. Each command except `fmt`, `new` and `--version` takes `--native`, before the file. `test` also takes `--match text`, which runs only the tests whose names contain `text`. Errors and diagnostics go to stderr.
 
 A file can start with a `#!` line, which the compiler and the formatter skip, so a script can run directly:
 
@@ -142,6 +143,29 @@ A request has an `op` and, for most operations, `code`. Each operation from `doc
 - The program cannot read standard input, which holds the requests, or end the session: `stdio.readLine`, `readToEnd` and `prompt`, and `process.exit`, raise an error.
 - Ignore fields you do not know. A change that would break a client gives `protocol` a new number.
 - A request runs to its end before the next is read, so the way to stop an endless loop is to end the process.
+
+### Projects
+
+`taro new name` creates an application in the directory `name`, and `taro new --lib name` a library. The directory must not exist, or be empty apart from `.git`. The project's name is the directory's, made of letters, digits, `-`, `_` and `.`, and does not start with `.`. A library cannot be named `taro`, `lune`, `self` or `init`, which cannot be its alias.
+
+| File | Content |
+| --- | --- |
+| `src/main.taro`, `src/greeting.taro` | An application: a program and a module it uses |
+| `src/init.taro` | A library: its main module, which an [alias](#libraries-from-elsewhere) for `src` gives |
+| `tests/` | Tests, run by `taro test` |
+| `tasks.taro` | [Tasks](#tasks): `taro task check` checks types and formatting and runs the tests, and `taro task build` compiles `src` to `out` |
+| `rokit.toml` | The versions of Taro, Lune and Luau, for [Rokit](https://github.com/rojo-rbx/rokit). Taro's is the version that created the project |
+| `.github/workflows/test.yml` | A GitHub Actions workflow that installs those versions and runs `taro task check` |
+| `README.md`, `AGENTS.md` | The commands above, for people and for coding agents, with links to this reference |
+| `.gitignore`, `.gitattributes` | Ignore `out`; keep `\n` line endings, which `taro fmt` expects |
+
+```sh
+$ taro new hello
+$ cd hello
+$ taro src/main.taro
+Hello, world!
+$ taro task check
+```
 
 ## Libraries
 

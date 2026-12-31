@@ -70,6 +70,8 @@ taro -c examples/words.taro -o words.luau     # compile to a file
 luau --codegen words.luau
 ```
 
+`taro new hello` creates a project with a program, a test, tasks and a CI workflow, and `taro new --lib hello` a library. See [Projects](docs/reference.md#projects).
+
 Running a file compiles `.taro` modules on first `require`, and passes the arguments after the file to the program as `...`; `(script-args)` from `@taro/script` gives them after `taro build` too. `check` needs `luau-analyze` on the path.
 
 `check` runs `luau-analyze` on the compiled module and reports each diagnostic at its `.taro` line and column:
@@ -126,7 +128,7 @@ See [Taro and Fennel](docs/fennel.md) for a form-by-form comparison with Fennel,
 
 ## Roadmap
 
-[docs/roadmap.md](docs/roadmap.md) lists what is done and what comes next: REPL and editor support, then projects and libraries. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
+[docs/roadmap.md](docs/roadmap.md) lists what is done and what comes next. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
 
 ## Contributing
 

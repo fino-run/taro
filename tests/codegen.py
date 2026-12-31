@@ -239,6 +239,42 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", target).stdout.splitlines(), ["(set x (+ y (- 2)))\tx,y", "bare"])
 
+    def test_case_with_a_catch_all_as_a_value(self):
+        # The clause after a tagged one that binds a field is an if of its own, and the result
+        # still has no nil that Luau adds for the case where none runs (#202).
+        shape = '(type-alias Shape (| {:kind :circle :r number} {:kind :rect :w number :h number}))'
+        target = self.compile(shape + """
+            (fn area [s: Shape] -> number
+              (local a (case s {:kind :circle : r} (* 3 r) {:kind :rect : w : h} (do (local n (* w h)) n) _ 0))
+              (+ a 1))
+            (fn sum [shapes: [Shape]] -> number
+              (local (a b) (accumulate [(a b) (values 0 0) _ s (ipairs shapes)]
+                (case s {:kind :circle : r} (values (+ a r) b) _ (values a (+ b 1)))))
+              (+ a b))
+            (fn totals [shapes: [Shape]] -> [number]
+              (icollect [_ s (ipairs shapes)] (+ 1 (case s {:kind :circle : r} r _ 0))))
+            (local circle: Shape {:kind :circle :r 2})
+            (local rect: Shape {:kind :rect :w 2 :h 4})
+            (print (area circle) (area rect) (sum [circle rect]) (table.concat (totals [circle rect]) ":"))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["7", "9", "3", "3:1"])
+        # A clause that can end without a value still gives nil, in the type too.
+        for body in ["(if (> r 1) r)", "(when (> r 1) r)", "(when (> r 1) (print r) r)", "(case r 2 (do (print r) 5))",
+                     "nil", "(do (print r) nil)", "(do)"]:
+            with self.subTest(body=body):
+                program = shape + f"""
+                    (fn area [s: Shape] -> number
+                      (local a (case s {{:kind :circle : r}} {body} _ 0))
+                      (%s))
+                    (print (area {{:kind :circle :r 1}}))"""
+                target = self.compile(program % "or a -1")
+                run("luau-analyze", target)
+                self.assertEqual(run("luau", target).stdout.split()[-1], "-1")
+                target = self.compile(program % "+ a 1")
+                errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+                self.assertIn("TypeError", errors)
+
     def test_case_in_typed_function(self):
         # Where the declared result type rules out nil, a case that matches nothing raises
         # instead of returning nil, so clauses that cover a union check strictly (#44).

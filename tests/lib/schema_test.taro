@@ -1,0 +1,105 @@
+(import-macros {: defschema} :@taro/schema)
+(import-macros {: deftest : testing : assert-eq : assert-is : assert-not} :@taro/test)
+(local s (require :@taro/schema))
+(local shapes (require :./shapes))
+
+(defschema Item {:sku string :qty (where int {:min 1})})
+(defschema Order
+  {:id (where int {:min 1 :doc "Order number"})
+   :status (| :open :paid :shipped)
+   :items (where [Item] {:min 1})
+   :tags {[string] boolean}
+   :note string?})
+(defschema Tree {:value number :kids [Tree]})
+(defschema Husband {:wife Wife?} Wife {:husband Husband? :name string})
+(defschema Event (| {:kind :key :code int} {:kind :click :x number :y number}))
+
+(fn wrong [schema: (of s.Schema any) value: any] -> string
+  (s.report (s.problems schema value)))
+
+(local order: any {:id 1 :status "open" :items [{:sku "pen" :qty 2}] :tags {:gift true}})
+
+(deftest valid-values
+  (assert-is (s.valid? Order order))
+  (assert-eq [] (s.problems Order order))
+  (assert-is (= order (s.check Order order)))
+  (assert-is (s.valid? Order {:id 1 :status "paid" :items order.items :tags {} :note "x" :extra 1}))
+  (assert-is (s.valid? Tree {:value 1 :kids [{:value 2 :kids []}]}))
+  (assert-is (s.valid? Husband {:wife {:name "Ann" :husband {}}}))
+  (assert-is (s.valid? shapes.Circle {:center {:x 0 :y 0} :r 1})))
+
+(deftest problems-name-the-place
+  (assert-eq "id: expected an integer of at least 1, got 0
+status: expected :open, :paid or :shipped, got \"shiped\"
+items.2.sku: missing; expected a string
+items.2.qty: expected an integer of at least 1, got 1.5
+tags.x: expected true or false, got 1"
+             (wrong Order {:id 0 :status "shiped" :items [{:sku "pen" :qty 1} {:qty 1.5}] :tags {:x 1}}))
+  (assert-eq [{:path [:items 1 :qty] :message "expected an integer of at least 1, got \"2\""}]
+             (s.problems Order {:id 1 :status "open" :items [{:sku "pen" :qty "2"}] :tags {}}))
+  (assert-eq "missing; expected a table" (wrong Order nil))
+  (assert-eq "items: expected an array of at least 1 item, got 0"
+             (wrong Order {:id 1 :status "open" :items [] :tags {}}))
+  (assert-eq "kids.1.kids.1: expected a table, got 3" (wrong Tree {:value 1 :kids [{:value 2 :kids [3]}]}))
+  (assert-eq "center.x: missing; expected a number" (wrong shapes.Circle {:center {:y 0} :r 1})))
+
+(deftest a-union-of-records-goes-by-its-tag
+  (assert-eq "kind: expected :key or :click, got \"kye\"" (wrong Event {:kind "kye"}))
+  (assert-eq "kind: missing; expected :key or :click" (wrong Event {}))
+  (assert-eq "y: missing; expected a number" (wrong Event {:kind "click" :x 1}))
+  (assert-eq "expected a table, got 1" (wrong Event 1)))
+
+(deftest check-raises-the-report
+  (local (ok message) (pcall s.check Order {:id 1 :status "open" :items order.items}))
+  (assert-not ok)
+  (assert-is (string.find (tostring message) "not a valid Order\ntags: missing; expected a table" 1 true)))
+
+(deftest numbers
+  (defschema N {:n number? :i int?})
+  (assert-is (s.valid? N {:n 1.5 :i 2}))
+  (assert-is (s.valid? N {:n math.huge}))
+  (assert-eq "n: expected a number, got NaN" (wrong N {:n .nan}))
+  (assert-eq "i: expected an integer, got inf" (wrong N {:i math.huge})))
+
+(deftest arrays
+  (defschema N [int])
+  (local reversed: any {})
+  (for [i 5 1 -1] (tset reversed i i))
+  (local mixed: any [1 2])
+  (set mixed.x 1)
+  (local hole: any [1 2 3])
+  (tset hole 2 nil)
+  (assert-is (s.valid? N []))
+  (assert-is (s.valid? N reversed))
+  (assert-eq "expected an array, got a table" (wrong N mixed))
+  (assert-eq "expected an array, got a table" (wrong N hole))
+  (assert-eq "2: expected an integer, got \"a\"" (wrong N [1 "a"])))
+
+(deftest options
+  (fn even? [n: number] -> boolean (= (% n 2) 0))
+  (defschema O
+    {:code (where string {:pattern "^%u+$" :max 3})
+     :size (where int {:min 1 :max 9 :test even? :doc "an even digit"})
+     :pair (where (| [int] nil) {:min 2 :max 2})
+     :at (where {:x int} {:closed true})})
+  (assert-is (s.valid? O {:code "ABC" :size 4 :at {:x 1}}))
+  (assert-eq "code: expected a string of at most 3 characters matching \"^%u+$\", got \"abcd\"
+size: expected an even digit, got 3
+pair: expected an array of 2 items, got 1
+at.y: not a field of this table"
+             (wrong O {:code "abcd" :size 3 :pair [1] :at {:x 1 :y 2}}))
+  (testing "a string's length is in characters"
+    (defschema Name (where string {:max 3}))
+    (assert-is (s.valid? Name "ÀÉÎ"))
+    (assert-not (s.valid? Name "ÀÉÎA"))))
+
+(deftest keys
+  (defschema K {[(| :a :b)] int})
+  (assert-is (s.valid? K {:a 1}))
+  (assert-eq "c: key: expected :a or :b, got \"c\"" (wrong K {:c 1})))
+
+(deftest closed-records-report-any-other-key
+  (defschema Closed (where {:x int} {:closed true}))
+  (assert-eq [{:path [2] :message "not a field of this table"}] (s.problems Closed {:x 1 2 3}))
+  (assert-eq [{:path [:y] :message "not a field of this table"}] (s.problems Closed {:x 1 :y 3}))
+  (assert-eq [] (s.problems Closed {:x 1})))

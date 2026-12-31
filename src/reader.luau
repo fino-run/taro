@@ -2,10 +2,10 @@
 
 type Kind = "list" | "vector" | "map" | "string" | "symbol" | "number"
 -- `quoted` marks a symbol written in a macro template; `gensym` marks a unique name from gensym;
--- `hash` marks an argument of a hash function, $1 to $9.
+-- `hash` marks an argument of a hash function, $1 to $9; `attempt` marks a case made by case-try.
 export type Node = {
 	kind: Kind, value: string, items: {Node}, line: number, column: number,
-	quoted: boolean?, gensym: boolean?, hash: boolean?,
+	quoted: boolean?, gensym: boolean?, hash: boolean?, attempt: boolean?,
 	-- The macros visible where a macro template wrote this symbol.
 	scope: {[string]: any}?,
 }

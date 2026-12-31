@@ -1,0 +1,5 @@
+; Schemas for schema_test, to use from another file.
+(import-macros {: defschema} :@taro/schema)
+(defschema Point {:x number :y number})
+(defschema Circle {:center Point :r number})
+{: Point : Circle}

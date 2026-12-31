@@ -587,6 +587,11 @@ rejects("(local x: {:v number | string} 1)", "a union is written (| number strin
 rejects("(local x: Left & Right 1)", "an intersection is written (& Left Right)")
 rejects("(type-alias T Left & Right)", "an intersection is written (& Left Right)")
 rejects("(fn f [x: Left & Right] x)", "an intersection is written (& Left Right)")
+-- In a pattern, & after a type starts the rest, which can have a type too.
+check("(let [[h: number & r: [number]] [1 2 3]] (+ (* 10 h) (length r)))", 12)
+check("(let [[h: number & r: [number] &as all] [1 2 3]] (+ (* 10 h) (length r) (length all)))", 15)
+check("(let [[h: number & [a b]: [number]] [1 2 3]] (+ (* 100 h) (* 10 a) b))", 123)
+rejects("(accumulate [(a b) (values) _ v (ipairs [1])] (values v v))", "accumulate expects an initial value")
 rejects("(local f: (number) -> string print)", "a function type is written (-> [number] string)")
 rejects("(local f: ((number) -> string) print)", "a function type is written (-> [number] string)")
 rejects("(local f: (-> (number) string) print)", "a function type is written (-> [number] string)")

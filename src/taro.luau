@@ -523,8 +523,15 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local function typed(items: {Node}, index: number, results: boolean?, pattern: boolean?): string
 		local at = items[index]
 		local op = items[index + 1]
-		local after = items[index + 3]
 		-- `& name` at the end of a pattern, or before &as, is a rest pattern, not an intersection.
+		-- The name can have a type, as in `& name: [number]`, and be a pattern, as in `& [a]: [number]`.
+		local tail = items[index + 2]
+		local after = items[index + 3]
+		if tail and tail.kind == "symbol" and tail.value:sub(-1) == ":" then
+			after = items[index + 4]
+		elseif tail and tail.kind ~= "symbol" and after and after.kind == "symbol" and after.value == ":" then
+			after = items[index + 5]
+		end
 		local rest = pattern and op and op.kind == "symbol" and op.value == "&"
 			and (after == nil or (after.kind == "symbol" and after.value == "&as"))
 		if at.kind == "symbol" and at.value:find("<", 1, true) and not at.value:find(">", 1, true) then
@@ -2212,6 +2219,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(spec, op .. " expects an initial value")
 			end
 			local initCode = if several then multiValue(init, env) else emit(init, env)
+			if initCode == "" then -- (values)
+				fail(init, op .. " expects an initial value")
+			end
 			-- The accumulators live in temporaries, so their names cannot shadow outer locals in Luau.
 			scope = table.clone(env)
 			local targets: {string}, declared: {string}, seen: {[string]: boolean} = {}, {}, {}

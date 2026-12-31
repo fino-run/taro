@@ -756,6 +756,9 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", "cli.luau", "run", main, check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("cannot find module ./missing", result.stderr)
+        # @self alone names no module.
+        result = run("lune", "run", "cli.luau", "-e", "(require :@self)", check=False)
+        self.assertEqual((result.returncode, result.stderr), (1, "-e:1:1: -e: cannot find module @self\n"))
 
     def test_library_errors(self):
         # Luau shows a chunk name that starts with @ or = without the [string "..."] around it.

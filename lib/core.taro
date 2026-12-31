@@ -171,7 +171,9 @@
 
 (fn trim [s: string] -> string
   "s without whitespace at either end."
-  (or (s:match "^%s*(.-)%s*$") s))
+  ; The pattern "^%s*(.-)%s*$" takes quadratic time on a run of spaces inside s.
+  (local start (string.find s "%S"))
+  (or (and start (string.match s "^.*%S" start)) ""))
 
 (fn starts-with? [s: string prefix: string] -> boolean
   "Whether s begins with prefix."

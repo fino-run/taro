@@ -1,10 +1,13 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
+local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
 local taro = require("./src/taro")
 local Format = require("./src/format")
 local Repl = require("./src/repl")
+local Paths = require("./src/paths")
+local Aliases = require("./src/aliases")
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.2.0" -- x-release-please-version
@@ -146,35 +149,9 @@ end
 -- The names that -i gives the program, which it uses without binding them.
 local inputNames: {string}? = if readLines then { "lines" } else nil
 
--- Resolves "." and ".." segments, keeping leading ".." of a relative path.
-local function normalize(path: string): string
-	local absolute = path:sub(1, 1) == "/"
-	local parts: {string} = {}
-	for _, part in path:split("/") do
-		if part == ".." and #parts > 0 and parts[#parts] ~= ".." then
-			table.remove(parts)
-		elseif part == ".." and not absolute then
-			table.insert(parts, part)
-		elseif part ~= "." and part ~= "" and part ~= ".." then
-			table.insert(parts, part)
-		end
-	end
-	local joined = table.concat(parts, "/")
-	return if absolute then "/" .. joined else (if joined == "" then "." else joined)
-end
-
--- Paths use forward slashes, without "." segments or a trailing slash.
-local function trim(path: string): string
-	return normalize((path:gsub("\\", "/")))
-end
-
-local function join(directory: string, name: string): string
-	return if directory == "" or directory == "." then name else directory .. "/" .. name
-end
-
-local function parent(path: string): string
-	return path:match("^(.*)/[^/]*$") or "."
-end
+local normalize, trim, join, parent = Paths.normalize, Paths.trim, Paths.join, Paths.parent
+-- The working directory, from the root.
+local workingDirectory = trim(process.cwd)
 
 local function luauName(path: string): string
 	return (path:gsub("%.taro$", ".luau"))
@@ -256,6 +233,40 @@ local function isTaro(path: string): boolean
 	return path:match("%.taro$") ~= nil or isLibrary(path)
 end
 
+-- The module file at a path without its extension, or nil: a file, or a directory's init module.
+local function moduleAt(base: string): string?
+	for _, suffix in { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" } do
+		if fs.isFile(base .. suffix) then
+			return base .. suffix
+		end
+	end
+	return nil
+end
+
+-- The text of a .luaurc that gives aliases.
+local function aliasConfig(aliases: {[string]: string}): string
+	local names: {string} = {}
+	for name in aliases do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	local entries: {string} = {}
+	for _, name in names do
+		table.insert(entries, ("%s: %s"):format(serde.encode("json", name), serde.encode("json", aliases[name])))
+	end
+	return `\{"aliases": \{{table.concat(entries, ", ")}}}\n`
+end
+
+-- The library that an alias in .luaurc names in a require, or nil.
+local findAlias = Aliases.finder({
+	directory = workingDirectory,
+	isFile = fs.isFile,
+	readFile = fs.readFile,
+	decodeJson = function(text: string): any
+		return serde.decode("json", text)
+	end,
+})
+
 -- The module file a relative require names, as Luau resolves it, or nil. In an init
 -- module, "./" names siblings of its directory and "@self/" names its own directory.
 local function resolve(from: string, required: string): string?
@@ -269,13 +280,7 @@ local function resolve(from: string, required: string): string?
 	elseif init then
 		directory = parent(directory)
 	end
-	local base = normalize(join(directory, required))
-	for _, suffix in { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" } do
-		if fs.isFile(base .. suffix) then
-			return base .. suffix
-		end
-	end
-	return nil
+	return moduleAt(normalize(join(directory, required)))
 end
 
 -- The source and path of the .taro file an import-macros path names, relative to `from`.
@@ -287,10 +292,12 @@ local function readModule(required: string, from: string): (string, string)
 		end
 		return source :: string, required
 	end
-	if not required:match("^%.%.?/") then
-		error("import-macros expects a relative path such as ./macros or a library such as @taro/test, got " .. required, 0)
+	local alias = findAlias(from, required)
+	if not alias and not required:match("^%.%.?/") then
+		error("import-macros expects a relative path such as ./macros, a library such as @taro/test, or an alias from .luaurc, got "
+			.. required, 0)
 	end
-	local base = normalize(join(parent(from), required))
+	local base = if alias then (if alias.rest == "" then alias.base else join(alias.base, alias.rest)) else normalize(join(parent(from), required))
 	for _, candidate in { base .. ".taro", base .. "/init.taro" } do
 		if fs.isFile(candidate) then
 			return fs.readFile(candidate), candidate
@@ -374,20 +381,27 @@ local maps: {[string]: any} = {}
 local loadedSources: {[string]: string} = {}
 local loadFile: (string, boolean?, string?) -> (...any) -> ...any
 
--- The path of the .taro or .luau module that a require names, or nil if there is none.
-local function modulePath(from: string, required: string): string?
+-- The path of the .taro or .luau module that a require names, or nil if there is none, and the
+-- alias that names it. A require of anything else, such as @lune/fs, gives false.
+local function modulePath(from: string, required: string): (string? | false, Aliases.Alias?)
 	if isLibrary(required) then
 		return if library(required) then required else nil
+	elseif required:match("^%.%.?/") or required:match("^@self/") then
+		return resolve(from, required)
 	end
-	return resolve(from, required)
+	local alias = findAlias(from, required)
+	if alias then
+		return moduleAt(if alias.rest == "" then alias.base else join(alias.base, alias.rest)), alias
+	end
+	return false
 end
 
 local function requireFrom(from: string): (string) -> any
 	return function(required: string): any
-		if not (isLibrary(required) or required:match("^%.%.?/") or required:match("^@self/")) then
+		local path = modulePath(from, required)
+		if path == false then
 			return require(required)
 		end
-		local path = modulePath(from, required)
 		if not path then
 			error(("%s: cannot find module %s"):format(from, required), 2)
 		end
@@ -562,7 +576,7 @@ if command == "repl" then
 			return places
 		end,
 		reload = function(path: string?, value: any): string?
-			local file = if path then modulePath("repl", path) elseif value ~= nil then makers[value] else nil
+			local file = if path then modulePath("repl", path) or nil elseif value ~= nil then makers[value] else nil
 			if not file or loaded[file] == nil then
 				return nil
 			end
@@ -839,9 +853,11 @@ if command == "build" then
 	local built = attempt(function()
 		if not isDirectory then
 			local code = compile(input)
-			local required = code:match('require%("(@taro/[^"]*)"%)')
-			if required then
-				error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
+			for required in code:gmatch('require%("(@[^"]*)"%)') do
+				local _, alias = modulePath(input, required)
+				if alias or isLibrary(required) then
+					error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
+				end
 			end
 			fs.writeDir(parent(out))
 			fs.writeFile(out, code)
@@ -849,43 +865,78 @@ if command == "build" then
 		end
 		-- Compile everything before writing, so a compile error leaves no partial build.
 		-- Luau files are copied, so that the output tree runs on its own.
-		local files: {{target: string, code: string}} = {}
+		local files: {{path: string, target: string, code: string}} = {}
 		local origins: {[string]: string} = {}
 		local count = 0
+		-- Where each module goes, relative to out, by its path.
+		local placed: {[string]: string} = {}
 		local function add(source: string, target: string, code: string)
 			if origins[target] then
-				error(("%s: %s would also be written by %s"):format(source, target, origins[target]), 0)
+				error(("%s: %s would also be written by %s"):format(source, join(out, target), origins[target]), 0)
 			end
 			origins[target] = source
-			table.insert(files, { target = target, code = code })
+			table.insert(files, { path = source, target = target, code = code })
 		end
 		for _, relative in walk(input, out) do
 			local source = join(input, relative)
 			if relative:match("%.taro$") then
-				add(source, join(out, luauName(relative)), (compile(source)))
+				placed[source] = luauName(relative)
+				add(source, luauName(relative), (compile(source)))
 				count += 1
 			elseif relative:match("%.luau?$") then
-				add(source, join(out, relative), fs.readFile(source))
+				placed[source] = relative
+				add(source, relative, fs.readFile(source))
 			end
 		end
+		-- The modules outside the directory that an alias reaches, and the requires that reach them.
+		local copies: {{path: string, code: string}} = {}
+		local edges: {Aliases.Edge} = {}
+		local reached: {[string]: boolean} = {}
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
-		local at = 1
-		while at <= #files do
-			for required in files[at].code:gmatch('require%("(@taro/[^"]*)"%)') do
-				if not libraries[required] and isLibrary(required) and library(required) then
-					libraries[required] = true
-					add(required, join(out, ".taro/" .. required:sub(7) .. ".luau"), (compile(required)))
+		local function follow(from: string, code: string, copied: boolean)
+			for required in code:gmatch('require%("([^"]*)"%)') do
+				local path, alias = modulePath(from, required)
+				if isLibrary(required) then
+					if path and not libraries[required] then
+						libraries[required] = true
+						add(required, ".taro/" .. required:sub(7) .. ".luau", (compile(required)))
+					end
+				elseif alias or (copied and path ~= false) then
+					if not path then
+						error(("%s: cannot find module %s"):format(from, required), 0)
+					end
+					table.insert(edges, { from = from, required = required, to = path, alias = alias })
+					if not placed[path] and not reached[path] then
+						reached[path] = true
+						table.insert(copies, { path = path, code = if isTaro(path) then (compile(path)) else fs.readFile(path) })
+					end
 				end
 			end
-			at += 1
+		end
+		local at, copiesAt = 1, 1
+		while at <= #files or copiesAt <= #copies do
+			if at <= #files then
+				follow(files[at].path, files[at].code, false)
+				at += 1
+			else
+				follow(copies[copiesAt].path, copies[copiesAt].code, true)
+				copiesAt += 1
+			end
+		end
+		local aliases = Aliases.place(workingDirectory, edges, placed)
+		for _, copy in copies do
+			add(copy.path, placed[copy.path], copy.code)
 		end
 		if next(libraries) then
-			add("@taro", join(out, ".luaurc"), '{"aliases": {"taro": "./.taro"}}\n')
+			aliases.taro = "./.taro"
+		end
+		if next(aliases) then
+			add(".luaurc", ".luaurc", aliasConfig(aliases))
 		end
 		for _, file in files do
-			fs.writeDir(parent(file.target))
-			fs.writeFile(file.target, file.code)
+			fs.writeDir(parent(join(out, file.target)))
+			fs.writeFile(join(out, file.target), file.code)
 		end
 		return count
 	end)
@@ -904,9 +955,10 @@ if #seeds == 0 then
 	exitWith(table.concat(paths, " ") .. ": no .taro files to check", 1)
 end
 
--- Compile each seed and follow relative requires from the generated and copied code.
+-- Compile each seed and follow requires from the generated and copied code.
 local modules: {{path: string, code: string, map: any}} = {}
 local seen: {[string]: boolean} = {}
+local edges: {Aliases.Edge} = {}
 attempt(function()
 	local queue = table.clone(seeds)
 	while #queue > 0 do
@@ -923,12 +975,12 @@ attempt(function()
 		end
 		table.insert(modules, { path = path, code = code, map = map })
 		for required in code:gmatch('require%("([^"]*)"%)') do
-			local found = if required:match("^%.%.?/") or required:match("^@self/")
-				then resolve(path, required)
-				elseif isLibrary(required) and library(required) then required
-				else nil
+			local found, alias = modulePath(path, required)
 			if found then
 				table.insert(queue, found)
+				if not isLibrary(required) then
+					table.insert(edges, { from = path, required = required, to = found, alias = alias })
+				end
 			end
 		end
 	end
@@ -937,8 +989,7 @@ end)
 -- The deepest directory holding every module and the checked directory, found from
 -- absolute paths so that relative paths climbing above the working directory work.
 local function absolute(path: string): string
-	local rooted = path:sub(1, 1) == "/" or path:match("^%a:/") ~= nil -- a Windows drive, as in C:/
-	return if rooted then normalize(path) else normalize(join(trim(process.cwd), path))
+	return Paths.absolute(path, workingDirectory)
 end
 local common: {string}? = nil
 local function include(directory: string)
@@ -953,14 +1004,38 @@ local function include(directory: string)
 	end
 	common = table.move(common, 1, length, 1, {})
 end
-for _, module in modules do
-	if not isLibrary(module.path) then
-		include(parent(module.path))
-	end
-end
 for _, path in paths do
 	if fs.isDir(path) then
 		include(trim(path))
+	end
+end
+-- Modules that only an alias reaches are the program's own if they are in that directory, as
+-- are the modules they reach through relative requires; the others are copied beside it.
+local own: {[string]: boolean} = {}
+local function includeOwn(path: string)
+	if own[path] or isLibrary(path) then
+		return
+	end
+	own[path] = true
+	include(parent(path))
+	for _, edge in edges do
+		if edge.from == path and not edge.alias then
+			includeOwn(edge.to)
+		end
+	end
+end
+for _, seed in seeds do
+	includeOwn(seed)
+end
+local settled = false
+while not settled do
+	settled = true
+	for _, edge in edges do
+		local root = table.concat(common :: {string}, "/")
+		if not own[edge.to] and Paths.below(absolute(edge.to), if root == "" then "/" else root) then
+			includeOwn(edge.to)
+			settled = false
+		end
 	end
 end
 local root = table.concat(common :: {string}, "/")
@@ -975,6 +1050,15 @@ local function cleanup()
 end
 cleanup()
 
+-- Where each module goes, relative to the mirror, by its path, and what each alias stands for.
+local placed: {[string]: string} = {}
+for path in own do
+	placed[path] = luauName(Paths.below(absolute(path), root) :: string)
+end
+local mirrorAliases = attempt(function()
+	return Aliases.place(workingDirectory, edges, placed)
+end)
+
 local sources: {[string]: {path: string, map: any}} = {}
 local targets: {string} = {}
 local checked: {[string]: boolean} = {}
@@ -987,7 +1071,7 @@ attempt(function()
 		-- resolve requires from a module given by an absolute path.
 		local target = if isLibrary(module.path)
 			then ".taro/" .. module.path:sub(7) .. ".luau"
-			else luauName(absolute(module.path):sub(if root == "/" then 2 else #root + 2))
+			else placed[module.path]
 		fs.writeDir(parent(join(mirror, target)))
 		fs.writeFile(join(mirror, target), module.code)
 		sources[target] = { path = module.path, map = module.map }
@@ -1000,12 +1084,11 @@ end, cleanup)
 -- Aliases in the mirror, relative to it, since luau-analyze on Windows does not resolve absolute
 -- ones: `@taro/` requires resolve to the compiled libraries in .taro-check/.taro, and `@lune/`
 -- requires to a copy of the type definitions `lune setup` writes for the running Lune version.
-local aliases: {string} = {}
 local usesLune = false
 for _, module in modules do
 	usesLune = usesLune or module.code:find('require%("@lune/') ~= nil
-	if isLibrary(module.path) and #aliases == 0 then
-		table.insert(aliases, `"taro": "./.taro"`)
+	if isLibrary(module.path) then
+		mirrorAliases.taro = "./.taro"
 	end
 end
 attempt(function()
@@ -1024,10 +1107,10 @@ attempt(function()
 		for _, name in fs.readDir(types) do
 			fs.writeFile(join(mirror, ".lune/" .. name), fs.readFile(join(types, name)))
 		end
-		table.insert(aliases, `"lune": "./.lune"`)
+		mirrorAliases.lune = "./.lune"
 	end
-	if #aliases > 0 then
-		fs.writeFile(join(mirror, ".luaurc"), `\{"aliases": \{{table.concat(aliases, ", ")}}}\n`)
+	if next(mirrorAliases) then
+		fs.writeFile(join(mirror, ".luaurc"), aliasConfig(mirrorAliases))
 	end
 end, cleanup)
 

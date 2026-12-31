@@ -29,6 +29,8 @@ git config core.hooksPath .githooks
 | `src/format.luau` | Formatter for `taro fmt` |
 | `src/taro.luau` | Compiler: nodes to a Luau module |
 | `src/repl.luau` | REPL commands, such as `,doc` |
+| `src/paths.luau` | Path functions |
+| `src/aliases.luau` | Libraries named by an alias in `.luaurc`: finding them, and where `build` and `check` copy them |
 | `src/forms.luau` | What `,doc` shows for each special form and operator |
 | `cli.luau` | [Lune](https://github.com/lune-org/lune) command-line driver |
 | `lib/` | Libraries that ship with Taro, required as `@taro/<name>` |

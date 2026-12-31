@@ -975,6 +975,126 @@ class CodegenTests(unittest.TestCase):
             "repl:1:7: unexpected )",
         ])
 
+    def files(self, files):
+        """Writes files under self.directory, from a dict of path to text."""
+        for name, text in files.items():
+            path = self.directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode())
+
+    def taro(self, *args, check=True, cwd=None, **options):
+        return subprocess.run(["lune", "run", str(ROOT / "cli.luau"), *args], cwd=cwd or self.directory, text=True,
+                              capture_output=True, check=check, **options)
+
+    def output(self, out="out"):
+        root = self.directory / out
+        return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+    # A library in vendor/geo: an init module, a module it reaches with @self/, macros that use
+    # the library through its alias, and a module nothing requires.
+    library = {
+        "vendor/geo/src/init.taro": "(local impl (require :@self/impl))\n{:double impl.double}\n",
+        "vendor/geo/src/impl.taro": "(fn double [x: number] -> number (* 2 x))\n{: double}\n",
+        "vendor/geo/src/macros.taro": "(macro twice [x] `((. (require :@geo) :double) ,x))\n",
+        "vendor/geo/src/unused.taro": "1\n",
+        "src/main.taro": "(import-macros :@geo/macros)\n(local geo (require :@geo))\n(local impl (require :@Geo/impl))\n"
+                         "(print (geo.double 1) (impl.double 2) (twice 3))\n",
+        # As Luau reads it: a comment, and commas before closing brackets.
+        ".luaurc": '{\n  // "aliases": {},\n  "aliases": {"geo": "./vendor/geo/src",},\n}\n',
+    }
+
+    def test_alias_library(self):
+        self.files(self.library)
+        self.assertEqual(self.taro("src/main.taro").stdout, "2 4 6\n")
+        # The alias is found from the module's directory, wherever taro runs.
+        self.assertEqual(self.taro("main.taro", cwd=self.directory / "src").stdout, "2 4 6\n")
+        self.assertEqual(self.taro(str(self.directory / "src/main.taro"), cwd=ROOT).stdout, "2 4 6\n")
+        self.assertEqual(self.taro("-e", "((. (require :@geo) :double) 5)").stdout, "10\n")
+        self.assertIn("taro> 10\n", self.taro("repl", input="(import-macros :@geo/macros)\n(twice 5)\n").stdout)
+
+        self.taro("build", "src", "-o", "out")
+        copy = ".taro/aliases/geo/src"
+        self.assertEqual(self.output(), [".luaurc", f"{copy}/impl.luau", f"{copy}/init.luau", "main.luau"])
+        self.assertEqual((self.directory / "out/.luaurc").read_text(), f'{{"aliases": {{"geo": "./{copy}"}}}}\n')
+        # The output runs on its own.
+        (self.directory / "out").rename(self.directory / "moved")
+        shutil.rmtree(self.directory / "vendor")
+        self.assertEqual(run("lune", "run", self.directory / "moved/main").stdout, "2 4 6\n")
+        self.assertEqual(run("luau", self.directory / "moved/main.luau").stdout, "2\t4\t6\n")
+        run("luau-analyze", self.directory / "moved/main.luau")
+
+    def test_alias_check(self):
+        self.files(self.library)
+        for args in (["src"], ["."], ["vendor", "src"], ["src/main.taro"]):
+            with self.subTest(args):
+                self.assertEqual(self.taro("check", *args).stderr, "")
+        self.files({"src/main.taro": '(local geo (require :@geo))\n(print (geo.double "a"))\n'})
+        for args in (["src"], ["."]):
+            with self.subTest(args):
+                result = self.taro("check", *args, check=False)
+                self.assertEqual((result.returncode, result.stderr),
+                                 (1, "src/main.taro:2:20: TypeError: Expected this to be 'number', but got 'string'\n"))
+        self.files({"vendor/geo/src/impl.taro": '(fn double [x: number] -> number (.. x "a"))\n{: double}\n'})
+        result = self.taro("check", "src", check=False)
+        self.assertIn("vendor/geo/src/impl.taro:1:", result.stderr)
+        self.assertFalse(list(self.directory.rglob(".taro-check")))
+
+    def test_alias_layouts(self):
+        # A library in a checkout beside the project, whose init module names modules in its own
+        # directory from the directory that holds it, as Luau does; one file; and a directory of
+        # the program itself.
+        self.files({
+            "app/.luaurc": '{"aliases": {"kit": "../kit/src/kit", "one": "./vendor/one", "app": "./src"}}',
+            "app/vendor/one.luau": 'return { name = require("./two").name }\n',
+            "app/vendor/two.taro": '{:name "two"}\n',
+            "app/vendor/three.taro": "3\n",
+            "kit/src/kit/init.taro": "(local part (require :./kit/part))\n{:n part.n}\n",
+            "kit/src/kit/part.taro": "(local helper (require :../helper))\n{:n helper.n}\n",
+            "kit/src/helper.taro": "{:n 7}\n",
+            "app/src/main.taro": "(local kit (require :@kit))\n(local one (require :@one))\n(local own (require :@app/lib/own))\n"
+                                 "(print kit.n one.name own.v)\n",
+            "app/src/lib/own.taro": "{:v :own}\n",
+        })
+        app = self.directory / "app"
+        self.assertEqual(self.taro("src/main.taro", cwd=app).stdout, "7 two own\n")
+        self.assertEqual(self.taro("check", "src", cwd=app).stderr, "")
+        self.taro("build", "src", "-o", "out", cwd=app)
+        self.assertEqual(self.output("app/out"), [
+            ".luaurc", ".taro/aliases/src/helper.luau", ".taro/aliases/src/kit/init.luau", ".taro/aliases/src/kit/part.luau",
+            ".taro/aliases/vendor/one.luau", ".taro/aliases/vendor/two.luau", "lib/own.luau", "main.luau"])
+        self.assertEqual(run("lune", "run", app / "out/main").stdout, "7 two own\n")
+        run("luau-analyze", app / "out/main.luau")
+
+    def test_alias_errors(self):
+        self.files({
+            ".luaurc": '{"aliases": {"geo": "./vendor/geo/src", "root": "."}}',
+            "vendor/geo/src/far.taro": "(require :../../shared)\n",
+            "vendor/shared.taro": "1\n",
+            "src/far.taro": "(require :@geo/far)\n",
+            "none/none.taro": "(require :@geo/none)\n",
+            "root/main.taro": "(require :@root/root/other)\n",
+            "root/other.taro": "1\n",
+            "bad/.luaurc": '{"aliases": ',
+            "bad/main.taro": "(require :@geo/far)\n",
+        })
+        for args, message in {
+            ("src/far.taro",): "",
+            ("build", "src", "-o", "out"): "vendor/geo/src/far.taro: requires ../../shared, which is outside the library's "
+                                           "directory; point the alias at a directory that holds both\n",
+            ("build", "none", "-o", "out"): "none/none.taro: cannot find module @geo/none\n",
+            ("none/none.taro",): "none/none.taro:1:1: none/none.taro: cannot find module @geo/none\n",
+            ("build", "root", "-o", "out"): "root/main.taro: requires @root/root/other, but the output cannot give @root one "
+                                            "directory that holds all it stands for\n",
+            ("build", "src/far.taro", "-o", "far.luau"): "src/far.taro: requires @geo/far; build its directory to include the library\n",
+        }.items():
+            with self.subTest(args):
+                result = self.taro(*args, check=False)
+                self.assertEqual((result.returncode, result.stderr), (1 if message else 0, message))
+        self.assertFalse((self.directory / "out").exists())
+        result = self.taro("bad/main.taro", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("bad/.luaurc: ", result.stderr)
+
     def test_check_lune_requires(self):
         script = self.directory / "script.taro"
         script.write_text(

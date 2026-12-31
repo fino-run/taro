@@ -74,6 +74,12 @@
           (headed? t "where") (do (where-options t) (M.type (. t.items 2)))
           (bad t)))
 
+    ; The function of a :test, passed through one that says what it takes, so that check knows the
+    ; type of $ in #(< $.start $.finish).
+    (fn typed-test [t f]
+      (local (some-value) (present t))
+      `((fn [,(sym "test:") (-> [,(M.type some-value)] any)] -> any ,(sym "test")) ,f))
+
     ; What describes a schema when the program runs, as alternating keys and values. `described`
     ; collects the options.
     (fn M.entries [t]
@@ -106,7 +112,7 @@
                                     (each [_ kind (ipairs kinds)] (set fits (or fits (= kind (. found 2)))))
                                     (assert-compile fits (.. "the option :" name " does not apply to " (view (. t.items 2))) t))
                                   (table.insert found (sym (.. ":" name)))
-                                  (table.insert found (. given name)))
+                                  (table.insert found (if (= name "test") (typed-test (. t.items 2) (. given name)) (. given name))))
                                 found)
           (bad t)))
 
@@ -170,7 +176,7 @@
                 (table.insert known name)
                 (table.insert known (sym "true")))
               (table.insert tests `(,context.only ,v ,(once "known" `{,@known}))))
-            (when given.test (table.insert tests `(~= nil (or (,(once "test" given.test) ,v) nil))))
+            (when given.test (table.insert tests `(~= nil (or (,(once "test" (typed-test (. t.items 2) given.test)) ,v) nil))))
             (if (= (# tests) 0) (M.test (. t.items 2) v context)
                 nilable `(or (= nil ,v) (and ,(M.test base v context) ,@tests))
                 `(and ,(M.test base v context) ,@tests)))

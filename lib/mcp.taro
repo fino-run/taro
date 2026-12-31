@@ -1,15 +1,21 @@
-; A client for servers of the Model Context Protocol, over their standard input and output.
+; A client for servers of the Model Context Protocol: programs, over their standard input and output,
+; and servers at an address, over HTTP.
 ; `taro add mcp` writes modules that use it. Require it with (local mcp (require :@taro/mcp)).
 
 (local process (require :@lune/process))
 (local serde (require :@lune/serde))
 (local task (require :@lune/task))
+(local http (require :@taro/http))
 (local s (require :@taro/schema))
 
 ; How to start a server: a program and its arguments, which no shell reads, environment variables to
 ; add, the directory to start it in, and the seconds to wait for each of its answers.
 (export-type Server {:command string :args (| [string] nil) :env (| {[string] string} nil) :cwd string? :timeout number?})
 (export-type Options {:args (| [string] nil) :env (| {[string] string} nil) :cwd string? :timeout number?})
+; A server at an address, headers to send with each request, such as authorization, and the seconds to
+; wait for each answer.
+(export-type HttpServer {:url string :headers (| {[string] string} nil) :timeout number?})
+(export-type HttpOptions {:url string? :headers (| {[string] string} nil) :timeout number?})
 (export-type Tool {:name string :description string? :inputSchema any :outputSchema any})
 ; What a tool answered: the text of its answer, all the parts of it, and the result of a tool that
 ; declares one. `failed` is true where the tool reports that it failed.
@@ -22,7 +28,48 @@
 (local empty-array-text (serde.encode :json empty-array))
 
 (fn message-text [message: any] -> string
-  (.. (table.concat (string.split (serde.encode :json message) empty-array-text) "[]") "\n"))
+  (table.concat (string.split (serde.encode :json message) empty-array-text) "[]"))
+
+; What carries messages to a server. `ask` gives the answer to a request, which `era` is about, and
+; `tell` sends a message without one.
+(type-alias Transport
+  {:shown string :ask (-> [any Era [[string]]] any) :tell (-> [any Era] (values)) :close (-> [Era] (values))
+   :modern-first boolean})
+; The version of the protocol in use, whether it is one without a handshake, 2026-07-28 or later, and
+; the session that an HTTP server of an older one gave.
+(type-alias Era {:version string? :modern boolean :session string?})
+
+(local modern-version "2026-07-28")
+(local legacy-version "2025-06-18")
+
+; Runs `work` and gives what it gives, or nil and true where `deadline` passes first. Its thread then
+; stays behind, since Lune cannot stop a read or a request. Lune does not exit before the time of a
+; delayed thread is up, even a cancelled one, so the limit is a loop of short waits.
+(fn within [deadline: number work: (-> [] any)] -> (values any boolean)
+  (local here (coroutine.running))
+  (var result: any nil)
+  (var done false)
+  (var late false)
+  (var waiting false)
+  (fn finish []
+    (when (not done)
+      (set done true)
+      (when waiting (task.spawn here)))
+    nil)
+  (local worker (task.spawn (fn []
+                              (local given (work))
+                              (when (not done) (set result given))
+                              (finish))))
+  (when (not done)
+    (task.spawn (fn []
+                  (while (not done)
+                    (if (> (os.clock) deadline) (do (set late true) (task.cancel worker) (finish))
+                        (task.wait 0.05)))
+                  nil))
+    (when (not done)
+      (set waiting true)
+      (coroutine.yield)))
+  (values result late))
 
 ; The JSON value in a line, or nil where it is something else, such as a log message.
 (fn message-of [line: string] -> any
@@ -65,7 +112,7 @@ wait \"$last\"
 ")
 (local shell-name "taro-mcp")
 
-(fn connect [server: Server] -> (values Client (-> [] (values)))
+(fn start [server: Server] -> Transport
   (local seconds (or server.timeout 60))
   (local shown (table.concat [server.command (table.unpack (or server.args []))] " "))
   (local settings: any {:env server.env :cwd server.cwd})
@@ -81,7 +128,6 @@ wait \"$last\"
   (var log "")
   (var late false)
   (var open true)
-  (var last-id 0)
 
   (fn tell-shell [word: string]
     (when (not direct)
@@ -97,7 +143,7 @@ wait \"$last\"
                     (set chunk (child.stderr:read 4096)))
                   nil)))
 
-  (fn close [] -> (values)
+  (fn close [_: Era] -> (values)
     (when open
       (set open false)
       (tell-shell "end")
@@ -116,52 +162,25 @@ wait \"$last\"
       (tell-shell "done"))
     (values))
 
-  (fn stopped [] -> never
+  (fn stopped [era: Era] -> never
     (local why (if late (.. "did not answer in " (tostring seconds) " seconds") "stopped"))
-    (close)
+    (close era)
     (local said (string.match log "^%s*(.-)%s*$"))
     (error (.. "the MCP server " shown " " why (if (= said "") "" (.. ":\n" (tostring said)))) 0))
 
-  (fn send [message: any]
-    (when (not (pcall (fn [] (child.stdin:write (message-text message)))))
-      (stopped))
-    nil)
-
-  ; What the server writes next, or nil where it stopped or `deadline` passes. A read cannot be given
-  ; a time limit, so it runs in a thread of its own. Lune does not exit before the time of a delayed
-  ; thread is up, even a cancelled one, so the limit is a loop of short waits.
-  (fn next-chunk [deadline: number] -> string?
-    (local here (coroutine.running))
-    (var chunk: string? nil)
-    (var done false)
-    (var waiting false)
-    (fn finish []
-      (when (not done)
-        (set done true)
-        (when waiting (task.spawn here)))
-      nil)
-    (local reader (task.spawn (fn []
-                                (local text (child.stdout:read 65536))
-                                (when (not done) (set chunk text))
-                                (finish))))
-    (when (not done)
-      (task.spawn (fn []
-                    (while (not done)
-                      (if (> (os.clock) deadline) (do (set late true) (task.cancel reader) (finish))
-                          (task.wait 0.05)))
-                    nil))
-      (when (not done)
-        (set waiting true)
-        (coroutine.yield)))
-    chunk)
+  (fn tell [message: any era: Era] -> (values)
+    (when (not (pcall (fn [] (child.stdin:write (.. (message-text message) "\n")))))
+      (stopped era))
+    (values))
 
   ; The next line of the server's output.
-  (fn next-line [deadline: number] -> string
+  (fn next-line [deadline: number era: Era] -> string
     (var from 1)
     (var at (string.find buffer "\n" 1 true))
     (while (= nil at)
-      (local chunk (next-chunk deadline))
-      (if (= nil chunk) (stopped)
+      (local (chunk timed-out) (within deadline (fn [] (child.stdout:read 65536))))
+      (when timed-out (set late true))
+      (if (= nil chunk) (stopped era)
           (do (set from (+ (# buffer) 1))
               (set buffer (.. buffer chunk))
               (set at (string.find buffer "\n" from true)))))
@@ -169,54 +188,271 @@ wait \"$last\"
     (set buffer (string.sub buffer (+ (:: at number) 1)))
     line)
 
-  ; The answer to a request. Answers the server's own requests on the way, and passes over the rest.
-  (fn request [method: string params: any] -> any
-    (when (not open)
-      (error "the MCP client is closed; use it inside the function given to with-client" 0))
-    (set last-id (+ last-id 1))
-    (local id last-id)
+  ; Answers the server's own requests on the way, and passes over the rest.
+  (fn ask [message: any era: Era _: [[string]]] -> any
     (local deadline (+ (os.clock) seconds))
-    (send {:jsonrpc "2.0" : id : method : params})
+    (tell message era)
     (var answer: any nil)
     (while (= nil answer)
-      (local message (message-of (next-line deadline)))
-      (if (= nil message) nil
-          (= nil message.method) (when (= message.id id) (set answer message))
-          (= nil message.id) nil
-          (= message.method "ping") (send {:jsonrpc "2.0" :id message.id :result {}})
-          (send {:jsonrpc "2.0" :id message.id :error {:code -32601 :message "not supported"}})))
-    (when answer.error
-      (error (.. "the MCP server refused " method ": " (tostring answer.error.message)) 0))
-    (or answer.result {}))
+      (local found (message-of (next-line deadline era)))
+      (if (= nil found) nil
+          (= nil found.method) (when (= found.id message.id) (set answer found))
+          (= nil found.id) nil
+          (= found.method "ping") (tell {:jsonrpc "2.0" :id found.id :result {}} era)
+          (tell {:jsonrpc "2.0" :id found.id :error {:code -32601 :message "not supported"}} era)))
+    answer)
+
+  {: shown : ask : tell : close :modern-first false})
+
+(local base64-digits "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+(fn base64 [text: string] -> string
+  (local parts: [string] [])
+  (for [i 1 (# text) 3]
+    (local (a b c) (string.byte text i (+ i 2)))
+    (local bits (+ (* (:: a number) 65536) (* (or b 0) 256) (or c 0)))
+    (for [place 0 3]
+      (local digit (bit32.band (bit32.rshift bits (- 18 (* 6 place))) 63))
+      (table.insert parts (if (or (and (= place 2) (= nil b)) (and (= place 3) (= nil c))) "="
+                              (string.sub base64-digits (+ digit 1) (+ digit 1))))))
+  (table.concat parts))
+
+; A value as the protocol has it in a header: other than plain ASCII is in base64.
+(fn header-text [value: any] -> string
+  (local text (if (and (= (type value) "number") (= value (math.floor value))) (string.format "%d" value) (tostring value)))
+  (if (or (string.find text "[^\x20-\x7e]") (string.find text "^ ") (string.find text " $") (string.find text "^=%?base64%?.*%?=$"))
+      (.. "=?base64?" (base64 text) "?=")
+      text))
+
+; The messages in the body of an answer, the id of its last event and the milliseconds to wait before
+; asking for more.
+(fn messages-of [body: string kind: string] -> (values [any] string? number)
+  (local found: [any] [])
+  (fn add [text: string]
+    (local message (message-of text))
+    ; Older servers can put several in an array.
+    (if (= nil message) nil
+        (~= nil (. message 1)) (each [_ one (ipairs message)] (table.insert found one))
+        (table.insert found message))
+    nil)
+  (var last: string? nil)
+  (var wait 1000)
+  (if (string.find kind "event-stream" 1 true)
+      (each [event (string.gmatch (.. (string.gsub (string.gsub body "\r\n" "\n") "\r" "\n") "\n\n") "(.-)\n\n+")]
+        (local data: [string] [])
+        (each [_ line (ipairs (string.split event "\n"))]
+          (local (name value) (string.match line "^([^:]*):? ?(.*)$"))
+          (if (= name "data") (table.insert data (tostring value))
+              (= name "id") (set last value)
+              (= name "retry") (set wait (or (tonumber value) wait))))
+        (add (table.concat data "\n")))
+      (add body))
+  (values found last wait))
+
+(fn reach [server: HttpServer] -> Transport
+  (local seconds (or server.timeout 60))
+  ; An address can have a key after the question mark.
+  (local shown (tostring (string.match server.url "^[^?#]*")))
+  (local fixed: {[string] string} {:accept "application/json, text/event-stream"})
+  (each [name value (pairs (:: (or server.headers {}) {[string] string}))]
+    (tset fixed (string.lower name) value))
+
+  (fn send [method: string era: Era deadline: number headers: {[string] any} body: string?] -> any
+    (each [name value (pairs fixed)] (tset headers name value))
+    (when era.version (set headers.mcp-protocol-version era.version))
+    (when era.session (set headers.mcp-session-id era.session))
+    (when body (set headers.content-type "application/json"))
+    (local (answer late)
+      (within deadline (fn []
+                         (local (ok given) (pcall http.request {:url server.url : method :headers (:: headers any) : body}))
+                         (if ok given (:: {:problem (. (string.split (tostring given) "\n") 1)} any)))))
+    (when late
+      (error (.. "the MCP server " shown " did not answer in " (tostring seconds) " seconds") 0))
+    (when answer.problem
+      (error (.. "cannot reach the MCP server " shown ": " answer.problem) 0))
+    answer)
+
+  (fn tell [message: any era: Era] -> (values)
+    (send "POST" era (+ (os.clock) seconds) {} (message-text message))
+    (values))
+
+  ; The answer to a request, with an error of its own where the server gives none: `status` is that of
+  ; the HTTP answer.
+  (fn ask [message: any era: Era extra: [[string]]] -> any
+    (local deadline (+ (os.clock) seconds))
+    (local headers: {[string] any} {})
+    (when era.modern
+      (set headers.mcp-method message.method)
+      (when message.params.name (set headers.mcp-name (header-text message.params.name)))
+      (each [_ pair (ipairs extra)] (tset headers (. pair 1) (. pair 2))))
+    (var got (send "POST" era deadline headers (message-text message)))
+    (var answer: any nil)
+    (var more true)
+    (while more
+      (local (found last wait) (messages-of got.body (or got.headers.content-type "")))
+      (each [_ one (ipairs found)]
+        ; An error can come without an id, where the server did not read the message.
+        (when (and (= nil one.method) (or (= one.id message.id) (and (= nil one.id) one.error)))
+          (set answer one)))
+      ; An older server can end a stream early and give the rest to a client that asks again.
+      (set more (and (= nil answer) got.ok last (not era.modern)))
+      (when more
+        (task.wait (/ wait 1000))
+        (set got (send "GET" era deadline {:last-event-id last} nil))))
+    (local session got.headers.mcp-session-id)
+    (local text (tostring (string.match got.body "^%s*(.-)%s*$")))
+    (if (= nil answer)
+        {:error {:message (if got.ok "no answer" text)} :status got.status
+         :line (.. "answered " (tostring got.status) " " got.message
+                   (if (or got.ok (= text "")) "" (.. ": " (string.sub text 1 300))))}
+        {:result answer.result :error answer.error : session :status got.status}))
+
+  (fn close [era: Era] -> (values)
+    (when era.session
+      (pcall send "DELETE" era (+ (os.clock) (math.min seconds 5)) {} nil))
+    (values))
+
+  {: shown : ask : tell : close :modern-first true})
+
+; Where a tool's arguments have fields that the server wants in headers too, the name of the header
+; and the path of each, or nil where the schema does not follow the rules for them.
+(fn header-fields [schema: any] -> (| [{:name string :path [string]}] nil)
+  (local found: [{:name string :path [string]}] [])
+  (local seen: {[string] boolean} {})
+  (var valid true)
+  ; `path` is nil below anything other than the fields of a table.
+  (fn walk [node: any path: (| [string] nil)] -> (values)
+    (when (= (type node) "table")
+      (local name: any node.x-mcp-header)
+      (when (~= nil name)
+        (if (and path (= (type name) "string") (string.find name "^[%w!#$%%&'*+.^_`|~-]+$") (not (. seen (string.lower name)))
+                 (table.find ["string" "integer" "boolean"] node.type))
+            (do (tset seen (string.lower (:: name any)) true)
+                (table.insert found {:name (:: name any) :path (:: path [string])}))
+            (set valid false)))
+      (each [key: any value: any (pairs node)]
+        (if (and (= key "properties") (= (type value) "table"))
+            (each [field: any one: any (pairs value)]
+              (local below (if path (table.clone path) nil))
+              (when below (table.insert below field))
+              (walk one below))
+            (not (table.find [:x-mcp-header :default :enum :const :examples] key)) (walk value nil))))
+    (values))
+  (walk schema [])
+  (if valid found nil))
+
+(fn connect [server: any] -> (values Client (-> [] (values)))
+  (local transport (if server.url (reach server) (start server)))
+  (local about: any {:name "taro" :version "1"})
+  (var era: Era {:modern false})
+  (var open true)
+  (var last-id 0)
+  ; The header fields of each tool, once the tools are listed.
+  (local fields: {[string] [{:name string :path [string]}]} {})
+
+  (fn close [] -> (values)
+    (when open
+      (set open false)
+      (transport.close era))
+    (values))
+
+  (fn ask [method: string params: any extra: [[string]]] -> any
+    (set last-id (+ last-id 1))
+    (local given: any (table.clone params))
+    (when era.modern
+      (set given._meta {"io.modelcontextprotocol/protocolVersion" era.version "io.modelcontextprotocol/clientInfo" about
+                        "io.modelcontextprotocol/clientCapabilities" {}}))
+    (transport.ask {:jsonrpc "2.0" :id last-id : method :params given} era extra))
+
+  (fn refused [method: string answer: any] -> never
+    (error (if answer.line (.. "the MCP server " transport.shown " " answer.line)
+               (.. "the MCP server refused " method ": " (tostring answer.error.message))) 0))
+
+  ; Servers since 2026-07-28 take each request by itself. Gives what the server says of itself, or
+  ; nil where it is not one of those.
+  (fn discover [] -> any
+    (set era {:modern true :version modern-version})
+    (local answer (ask "server/discover" {} []))
+    (local result: any answer.result)
+    (if (and result (table.find (or result.supportedVersions []) modern-version))
+        (or (. (or result._meta {}) "io.modelcontextprotocol/serverInfo") {})
+        nil))
+
+  ; Gives what the server says of itself, or nil and its answer where it refuses.
+  (fn initialize [] -> (values any any)
+    (set era (:: {:modern false} any))
+    (local answer (ask "initialize" {:protocolVersion legacy-version :capabilities {} :clientInfo about} []))
+    (if (= nil answer.result) (values nil answer)
+        (do (set era {:modern false :version (or answer.result.protocolVersion legacy-version) :session answer.session})
+            (transport.tell {:jsonrpc "2.0" :method "notifications/initialized"} era)
+            (values (or answer.result.serverInfo {}) answer))))
+
+  ; An older server that gets an unknown request first may give no answer over a pipe, so it gets the
+  ; handshake first there. Over HTTP it answers with an error.
+  (fn begin [] -> any
+    (local early (if transport.modern-first (discover) nil))
+    (if early early
+        (let [(info answer) (initialize)]
+          (if info info
+              (or (if transport.modern-first nil (discover)) (refused "initialize" answer))))))
+
+  (fn request [method: string params: any extra: [[string]]] -> any
+    (when (not open)
+      (error "the MCP client is closed; use it inside the function given to with-client" 0))
+    (var answer (ask method params extra))
+    ; An HTTP server that has ended the session answers 404, and wants a new one.
+    (when (and (= answer.status 404) era.session)
+      (begin)
+      (set answer (ask method params extra)))
+    answer)
+
+  (fn result-of [method: string answer: any] -> any
+    (when (= nil answer.result) (refused method answer))
+    (when (= answer.result.resultType "input_required")
+      (error (.. "the MCP server asks for more input before it answers " method ", which is not supported") 0))
+    answer.result)
 
   (fn list-tools [] -> [Tool]
     (local tools: [Tool] [])
     (var cursor: any nil)
     (var more true)
     (while more
-      (local page (request "tools/list" {: cursor}))
-      (each [_ tool (ipairs (:: (or page.tools []) [Tool]))] (table.insert tools tool))
+      (local page (result-of "tools/list" (request "tools/list" {: cursor} [])))
+      (each [_ tool (ipairs (:: (or page.tools []) [Tool]))]
+        (local found (if (and era.modern server.url) (header-fields tool.inputSchema) []))
+        ; The protocol has a client leave out a tool whose header fields it cannot follow.
+        (when found
+          (tset fields tool.name found)
+          (table.insert tools tool)))
       (set cursor page.nextCursor)
       (set more (~= nil cursor)))
     tools)
 
+  (fn headers-for [name: string args: any] -> [[string]]
+    (icollect [_ field (ipairs (or (. fields name) []))]
+      (let [value (accumulate [at (:: args any) _ step (ipairs field.path)] (if (= (type at) "table") (. at step) nil))]
+        (if (or (= nil value) (= (type value) "table")) nil [(.. "mcp-param-" (string.lower field.name)) (header-text value)]))))
+
   (fn call-tool [name: string args: (| {[string] any} nil)] -> Reply
-    (local result (request "tools/call" {: name :arguments (or args {})}))
+    (local given: any (or args {}))
+    (var answer (request "tools/call" {: name :arguments given} (headers-for name given)))
+    ; The server wants fields of the arguments in headers, and the list of its tools says which.
+    (when (and answer.error (= answer.error.code -32020))
+      (list-tools)
+      (set answer (request "tools/call" {: name :arguments given} (headers-for name given))))
+    (local result (result-of "tools/call" answer))
     (local content: [any] (or result.content []))
     {:text (text-of content) : content :structured result.structuredContent :failed (= result.isError true)})
 
-  (local (ready info) (pcall request "initialize" {:protocolVersion "2025-06-18" :capabilities {}
-                                                   :clientInfo {:name "taro" :version "1"}}))
+  (local (ready info) (pcall begin))
   (when (not ready)
     (close)
     (error info 0))
-  (send {:jsonrpc "2.0" :method "notifications/initialized"})
-  (local about (or info.serverInfo {}))
-  (values {: list-tools : call-tool :name (tostring (or about.name shown)) :version (tostring (or about.version ""))} close))
+  (values {: list-tools : call-tool :name (tostring (or info.name transport.shown)) :version (tostring (or info.version ""))} close))
 
 ; What with-client and the function of the same name in a generated module do. `options` replace fields
 ; of `server`.
-(fn run [server: Server options: (| Options nil) use: any] -> (values ...any)
+(fn run [server: (| Server HttpServer) options: (| Options HttpOptions nil) use: any] -> (values ...any)
   (local settings: any (table.clone server))
   (each [key value (pairs (:: (or options {}) {[string] any}))]
     (tset settings key value))
@@ -227,10 +463,17 @@ wait \"$last\"
     (error (. results 2) 0))
   (table.unpack results 2 results.n))
 
+; Which of the two the type of a server is compared with, so that a wrong field is reported by name.
+(type-fn Reached [given program address]
+  (if (not (given:is :table)) (types.unionof program address)
+      (given:readproperty (types.singleton "url")) address
+      program))
+
 ; `use` gets one value. Its second parameter is a place for the type that compares a literal `server`
 ; with Server: with T... in a function's type, Luau rejects a literal without the optional fields.
-(fn with-client<S,T...> [server: (| Server S) use: (-> [Client (of s.Exact Server S nil)] T...)] -> T...
-  "Starts an MCP server, gives what (use client) gives, and stops the server."
+(fn with-client<S,T...> [server: (| S Server HttpServer) use: (-> [Client (of s.Exact (of Reached S Server HttpServer) S nil)] T...)] -> T...
+  "Starts an MCP server or connects to one, gives what (use client) gives, and stops the server or ends
+the session."
   ((:: run any) server nil use))
 
 (fn resolved [node: s.Node] -> s.Node

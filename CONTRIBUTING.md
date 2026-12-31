@@ -29,6 +29,7 @@ git config core.hooksPath .githooks
 | `src/format.luau` | Formatter for `taro fmt` |
 | `src/taro.luau` | Compiler: nodes to a Luau module |
 | `src/repl.luau` | REPL commands, such as `,doc` |
+| `src/protocol.luau` | `taro repl --json`: requests and replies for editors |
 | `src/paths.luau` | Path functions |
 | `src/aliases.luau` | Libraries named by an alias in `.luaurc`: finding them, and where `build` and `check` copy them |
 | `src/scaffold.luau` | The files `taro new` writes |

@@ -38,6 +38,7 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro -c file.taro`, `taro --compile file.taro` | Print the compiled module |
 | `taro -c file.taro -o file.luau` | Write the compiled module to a file, creating its directory |
 | `taro`, `taro repl` | Start an interactive session |
+| `taro repl --json` | Start a session for an editor, with a JSON request and reply on each line; see [Editor protocol](#editor-protocol) |
 | `taro run file.taro args...` | The same as `taro file.taro args...` |
 | `taro build src -o out` | Compile each `.taro` file under `src` to the same path under `out`, with a `.luau` extension. Copies `.luau` and `.lua` files, so `out` runs on its own. Skips hidden entries and `out`. Writes nothing if any file fails to compile |
 | `taro build file.taro -o file.luau` | Compile one file |
@@ -131,6 +132,40 @@ $ taro src/main.taro
 Hello, world!
 $ taro task check
 ```
+
+### Editor protocol
+
+`taro repl --json` serves a REPL session to an editor or another program. Each line on standard input is a JSON object, the request, and gets one line on standard output, the reply, in order. Blank lines are skipped. The session ends when standard input closes.
+
+```text
+{"id":1,"op":"eval","code":"(fn half [x] (/ x 2)) (print :hi) (half 5)"}
+{"id":1,"values":["2.5"],"out":"hi\n"}
+{"id":2,"op":"eval","code":"(half :a)","file":"src/main.taro","line":12,"column":3}
+{"id":2,"error":{"message":"attempt to perform arithmetic (div) on string and number","file":"repl","line":1,"column":14}}
+{"id":3,"op":"complete","code":"hal"}
+{"id":3,"names":["half"]}
+```
+
+A request has an `op` and, for most operations, `code`. Each operation from `doc` to `reset` does what the [REPL command](#repl-commands) of that name does.
+
+| `op` | `code` | Reply |
+| --- | --- | --- |
+| `eval` | Any number of forms | `values`, an array of the values of the last form as the REPL shows them |
+| `doc` | A name | `doc`, the text |
+| `find` | A name | `file`, `line` and `column` of its definition |
+| `complete` | The start of a name | `names`, an array |
+| `compile` | Forms | `luau`, the generated code |
+| `reload` | A module's path or the name it is bound to | `result`, what was reloaded |
+| `reset` | | |
+| `describe` | | `protocol`, which is `1`; `version`, Taro's; and `ops`, an array of these operations |
+
+- `id`, a string or a number up to 2^53, is copied to the reply.
+- `eval` and `compile` take `file`, `line` and `column`, which say where the code is from, so that errors and `find` give positions in that file. `file` is relative to the directory `taro` runs in, and the code's relative requires start from it. Without them the code is at `repl:1:1`. Lines and columns count from 1, and columns count bytes of UTF-8. Replies write paths with `/` and without `./`.
+- A request that fails has `error` in its reply in place of a result: a `message` and, where they are known, the `file`, `line` and `column`; an error in a `.luau` module has no `column`. `incomplete` is `true` when the code only stops early, inside a form or a string.
+- `out` and `err` hold what the program wrote to standard output and standard error since the last reply, when there is any. Commands it runs with `stdio` set to `"forward"` or `"inherit"` count too.
+- The program cannot read standard input, which holds the requests, or end the session: `stdio.readLine`, `readToEnd` and `prompt`, and `process.exit`, raise an error.
+- Ignore fields you do not know. A change that would break a client gives `protocol` a new number.
+- A request runs to its end before the next is read, so the way to stop an endless loop is to end the process.
 
 ## Libraries
 
@@ -623,12 +658,14 @@ A call that is the last argument keeps every result, so `(g (select 2 ...))` pas
 | `[a (f x)]` | `{a, f(x)}`, with every result of `f` |
 | `(g a (values b (f x)))` | `g(a, b, f(x))` |
 | `(g (pick-values 1 (f x)))` | `g((f(x)))` |
+| `(g (pick-values 2 (f x)))` | `local ... = f(x)`, then `g` is called with those two names |
+| `(g 1 (pick-values 0 (f x)))` | `f(x)` in a `do` block, then `g(1)` |
 
 The value of a multiple binding or `set` can be a call, `...`, or `(values ...)`. As in Luau, only the last expression in `(values ...)` contributes more than one value. Missing values are `nil`; extra values are dropped.
 
-`(pick-values n expr)` gives exactly the first `n` values of `expr`, padded with `nil`, where several values count: in tail position, as the value of a multiple binding or `set`, last in `(values ...)`, and as the last argument of a call or the last item of an array. `n` must be a non-negative integer literal. Where one value is wanted, such as an argument, it gives the first value, or `nil` for `0`; as a statement it runs `expr`. The temporaries take inferred types, so `luau-analyze` still checks the values.
+`(pick-values n expr)` gives exactly the first `n` values of `expr`, padded with `nil`, where several values count: in tail position, as the value of a multiple binding or `set`, last in `(values ...)`, and as the last argument of a call or the last item of an array. `n` must be a non-negative integer literal. Where one value is wanted, such as an operand or an earlier argument, it gives the first value, or `nil` for `0`; as a statement it runs `expr`. The temporaries take inferred types, so `luau-analyze` still checks the values.
 
-In tail position, only a call directly there keeps every result. A tail `if` or `when` whose branches are all plain expressions compiles to one Luau `if` expression, which yields one value; write `(values ...)` in a branch, or bind the results first, to return several.
+In tail position, only a call directly there keeps every result. A tail `if` or `when` whose branches are all plain expressions compiles to one Luau `if` expression, which yields one value; write `(values ...)` or `(pick-values n ...)` in a branch, or bind the results first, to return several.
 
 As in Luau, the last argument of a call and the last item of an array keep every value of a call or of `(values ...)`. So `(math.max (table.unpack xs))` passes each item of `xs`, `[(f)]` collects the results of `f`, and `(string.format fmt (table.unpack args))` formats them. This holds for method calls too, and for a threading form in that place, which is the call it expands to. To pass one value, write `(pick-values 1 (f))`. A statement form there, such as `(do ... (f))`, gives one value, and so does the value of a table key, `{:a (f)}`.
 
@@ -836,14 +873,14 @@ end
 | `` `form `` | Quasiquote: build `form` as data. Only in a macro body |
 | `,x` | Unquote: insert the value of `x`, a form, number, string, boolean or `nil` |
 | `,@xs` | Insert each item of the array `xs`. `,@...` inserts the macro's extra arguments. A `nil` in `xs` is skipped, so `,@[1 nil 3]` inserts `1` and `3` |
-| `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote |
+| `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote. Where it is bound it can take a type, as in `` `(fn [n#: number] (+ n# 1)) `` |
 | `'form` | Quote: build `form` as data, without unquoting |
 | `(import-macros :./file)` | Make the macros defined in `file.taro` available, relative to this file. An alias works too, as in `(import-macros :@geo/macros)`; see [Libraries from elsewhere](#libraries-from-elsewhere). Importing a file again, directly or through another macro module, is allowed; a different macro with a name already defined is an error |
 | `(import-macros {: unless :swap! swap} :./file)` | Import only the named macros, `swap!` under the name `swap`. A name the file does not define is an error |
 | `(import-macros c :./file)` | Bind the file's macros to `c`: `(c.unless ...)` expands `unless`, and `unless` alone stays free |
 | `(import-macros {: a} :./x c :./y)` | Several binding and path pairs |
 
-A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is `"list"`, `"vector"`, `"map"`, `"symbol"`, `"string"` or `"number"`. Lists, vectors and tables keep their elements in `items`, so destructure with `(macro m [{:items [a b]}] ...)`. A macro can also build a form as a table, such as `{:kind :map :items ["a" 1]}`: `items` defaults to `[]` and `value` to `""`. A number form's `value` is a number, such as `(/ 1 0)`, or text the reader reads as one, such as `"1e3"`. A form of another kind, or whose `value` or `items` does not fit, is an error at the macro call. The compiler copies such a table rather than changing it, so a macro may return the same one from several calls. Macro bodies are ordinary Taro and can use Luau's standard library, plus:
+A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is `"list"`, `"vector"`, `"map"`, `"symbol"`, `"string"` or `"number"`. Lists, vectors and tables keep their elements in `items`, so destructure with `(macro m [{:items [a b]}] ...)`. A macro can also build a form as a table, such as `{:kind :map :items ["a" 1]}`: `items` defaults to `[]` and `value` to `""`. A number form's `value` is a number, such as `(/ 1 0)`, or text the reader reads as one, such as `"1e3"`. `items` is an array with no `nil` before its last item; write `(sym :nil)` for a `nil` in the form. A form of another kind, or whose `value` or `items` does not fit, is an error at the macro call. `macroexpand` checks and completes a form in the same way. The compiler copies such a table rather than changing it, so a macro may return the same one from several calls. Macro bodies are ordinary Taro and can use Luau's standard library, plus:
 
 | Function | Result |
 | --- | --- |

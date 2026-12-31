@@ -38,6 +38,7 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro -c file.taro`, `taro --compile file.taro` | Print the compiled module |
 | `taro -c file.taro -o file.luau` | Write the compiled module to a file, creating its directory |
 | `taro`, `taro repl` | Start an interactive session |
+| `taro repl --json` | Start a session for an editor, with a JSON request and reply on each line; see [Editor protocol](#editor-protocol) |
 | `taro run file.taro args...` | The same as `taro file.taro args...` |
 | `taro build src -o out` | Compile each `.taro` file under `src` to the same path under `out`, with a `.luau` extension. Copies `.luau` and `.lua` files, so `out` runs on its own. Skips hidden entries and `out`. Writes nothing if any file fails to compile |
 | `taro build file.taro -o file.luau` | Compile one file |
@@ -107,6 +108,40 @@ local __taro_tmp1 = {}
 ```
 
 `,reload` changes the module's table in place, so every name bound to the table sees the new functions; a name bound to one of its functions keeps the old one. Where the table cannot be changed, because it is frozen or another module made it, `,reload` says to require the module again. If the file does not load, the module stays as it was. A function in the module that sets a field of the module's own table sets it in the new table, not in the one the names are bound to. The modules it requires are not loaded again. For a module of macros, run the `import-macros` again.
+
+### Editor protocol
+
+`taro repl --json` serves a REPL session to an editor or another program. Each line on standard input is a JSON object, the request, and gets one line on standard output, the reply, in order. Blank lines are skipped. The session ends when standard input closes.
+
+```text
+{"id":1,"op":"eval","code":"(fn half [x] (/ x 2)) (print :hi) (half 5)"}
+{"id":1,"values":["2.5"],"out":"hi\n"}
+{"id":2,"op":"eval","code":"(half :a)","file":"src/main.taro","line":12,"column":3}
+{"id":2,"error":{"message":"attempt to perform arithmetic (div) on string and number","file":"repl","line":1,"column":14}}
+{"id":3,"op":"complete","code":"hal"}
+{"id":3,"names":["half"]}
+```
+
+A request has an `op` and, for most operations, `code`. Each operation from `doc` to `reset` does what the [REPL command](#repl-commands) of that name does.
+
+| `op` | `code` | Reply |
+| --- | --- | --- |
+| `eval` | Any number of forms | `values`, an array of the values of the last form as the REPL shows them |
+| `doc` | A name | `doc`, the text |
+| `find` | A name | `file`, `line` and `column` of its definition |
+| `complete` | The start of a name | `names`, an array |
+| `compile` | Forms | `luau`, the generated code |
+| `reload` | A module's path or the name it is bound to | `result`, what was reloaded |
+| `reset` | | |
+| `describe` | | `protocol`, which is `1`; `version`, Taro's; and `ops`, an array of these operations |
+
+- `id`, a string or a number up to 2^53, is copied to the reply.
+- `eval` and `compile` take `file`, `line` and `column`, which say where the code is from, so that errors and `find` give positions in that file. `file` is relative to the directory `taro` runs in, and the code's relative requires start from it. Without them the code is at `repl:1:1`. Lines and columns count from 1, and columns count bytes of UTF-8. Replies write paths with `/` and without `./`.
+- A request that fails has `error` in its reply in place of a result: a `message` and, where they are known, the `file`, `line` and `column`; an error in a `.luau` module has no `column`. `incomplete` is `true` when the code only stops early, inside a form or a string.
+- `out` and `err` hold what the program wrote to standard output and standard error since the last reply, when there is any. Commands it runs with `stdio` set to `"forward"` or `"inherit"` count too.
+- The program cannot read standard input, which holds the requests, or end the session: `stdio.readLine`, `readToEnd` and `prompt`, and `process.exit`, raise an error.
+- Ignore fields you do not know. A change that would break a client gives `protocol` a new number.
+- A request runs to its end before the next is read, so the way to stop an endless loop is to end the process.
 
 ## Libraries
 

@@ -25,6 +25,73 @@ it. `taro task` turns this on unless given --quiet."
 (fn starts-with [s: string prefix: string] -> boolean
   (= (string.sub s 1 (# prefix)) prefix))
 
+; What process.exec uses, whatever this program sets in process.env: the PATH that the program
+; started with, or the system's usual one if there was none, and the home directory.
+(local start-path: string (or process.env.PATH "/bin:/usr/bin"))
+(local start-home: string (or process.env.HOME "~"))
+
+; The files that process.exec tries for a program, in order: a path, or a name in each directory
+; of PATH.
+(fn candidates [program: string options: Options] -> [string]
+  (local given (.. (or options.cwd process.cwd) "/"))
+  ; process.exec expands a leading ~/ in :cwd.
+  (local base (if (starts-with given "~/") (.. start-home (string.sub given 2)) given))
+  (local directories
+    (if (string.find program "/" 1 true)
+        [""]
+        (string.split (or (and options.env (. options.env "PATH")) start-path) ":")))
+  (local files: [string] [])
+  (each [_ directory (ipairs directories)]
+    (local path (if (= directory "") program (.. directory "/" program)))
+    (local full (if (starts-with path "/") path (.. base path)))
+    ; Below a file, isFile raises an error.
+    (local (readable is-file) (pcall fs.isFile full))
+    (when (and readable is-file)
+      (table.insert files full)))
+  files)
+
+; Prints the first line of the first file that may be executed, with the shell's own commands, so
+; that it does not depend on PATH.
+(local probe-code
+  "for file do [ -x \"$file\" ] || continue; IFS= read -r line <\"$file\"; printf %s \"$line\"; exit; done")
+
+; Whether the file that process.exec would start is a program: it has a #! line, or the system's own
+; format. A shell runs any other file as a shell script, where process.exec gives an error. False if
+; no file may be executed, or if the one that may cannot be read.
+(fn program-file? [files: [string]] -> boolean
+  (local options: process.ExecOptions {:env {:LC_ALL "C"}})
+  (local (started result) (pcall process.exec "/bin/sh" ["-c" probe-code "sh" (table.unpack files)] options))
+  (local start (if started result.stdout ""))
+  (or (~= nil (string.match start "^#![ \t]*[^ \t\r\n]"))
+      (if (= process.os "macos")
+          ; Mach-O, for one processor or several
+          (or (starts-with start "\xcf\xfa\xed\xfe") (starts-with start "\xca\xfe\xba\xbe"))
+          (starts-with start "\x7fELF"))))
+
+; The files, with their times of change, for which program-file? was true, since it starts a program
+; itself. chmod does not change the time, so false is not kept.
+(local known: {[string] boolean} {})
+
+; Whether to start a program through /bin/sh, to learn whether a signal ended it: Lune 0.10's
+; process.exec then gives the code 0 if the program wrote no error output, and a shell gives 128
+; and the signal's number.
+(fn through-shell? [program: string options: Options] -> boolean
+  (if (or (= process.os "windows") (starts-with program "-") (not (fs.isFile "/bin/sh")))
+      false
+      (let [files (candidates program options)
+            key (table.concat
+                  (icollect [_ file (ipairs files)]
+                    (let [modified (. (fs.metadata file) :modifiedAt)]
+                      (.. file "\n" (if modified modified.unixTimestampMillis 0))))
+                  "\n")]
+        (when (and (> (# files) 0) (not (. known key)))
+          (tset known key (or (program-file? files) nil)))
+        (= true (. known key)))))
+
+; The program replaces a subshell: it is never one of the shell's own commands, and gets its name
+; and arguments as they are.
+(local shell-code "(exec \"$@\"); exit $?")
+
 (fn run [name: string forward: boolean ...: any] -> string
   (local given (table.pack ...))
   (local args: [string] [])
@@ -47,7 +114,11 @@ it. `taro task` turns this on unless given --quiet."
   (local stream (if forward "forward" "default"))
   (local exec-options: process.ExecOptions
     {:cwd options.cwd :env options.env :stdio {:stdin options.stdin :stdout stream :stderr stream}})
-  (local (started result) (pcall process.exec program args exec-options))
+  (local shell? (through-shell? program options))
+  (local (started result)
+    (pcall process.exec (if shell? "/bin/sh" program)
+           (if shell? ["-c" shell-code "sh" program (table.unpack args)] args)
+           exec-options))
   (when (not started)
     (local reason (or (string.match (tostring result) "([^\n]-) %(os error %d+%)") (tostring result)))
     (error (.. name ": cannot run " program ": " reason) 3))

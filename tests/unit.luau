@@ -392,6 +392,30 @@ do
 	assert(not taro.compile("(local a 1)"):find("__taro_repl", 1, true))
 	assert(taro.compile("(local my-x 1)", "repl", { repl = state }):find("__taro_repl.__taro_6d792d78 = 1", 1, true))
 	assert(taro.compile("(fn f [] (local my-y 1) my-y)", "repl", { repl = state }):find("local my_y = 1", 1, true))
+	entry("(macro twice [e] `(+ ,e ,e ,e)) (twice 1)", 3)
+	-- A preview compiles against the session as a module does, and leaves it as it was.
+	local function preview(source, expected)
+		local code = taro.compile(source, "repl", { repl = { bindings = state.bindings, macros = state.macros, preview = true } })
+		assert(code == "--!strict\n" .. expected .. "\n", ("%s: got %s"):format(source, code))
+	end
+	preview("(set n (+ n 1))", "n = (n + 1)\nreturn nil")
+	preview("(local new-x my-name) (.. new-x my_name)", "local new_x = __taro_6d792d6e616d65\nreturn (new_x .. my_name)")
+	preview("(macro once [e] e) (once (inc))", "return inc()")
+	assert(not state.bindings["new-x"] and not state.macros.once)
+end
+-- The REPL describes every form and operator, and nothing else
+do
+	local described = {}
+	for name, form in require("../src/forms") do
+		described[name] = true
+		assert(form.usage:find(name, 1, true) or form.usage:match("^[#'`,]"), name .. ": usage does not show the form")
+		assert(form.doc:match("%.$"), name .. ": the description is not a sentence")
+	end
+	for _, name in taro.formNames() do
+		assert(described[name], "src/forms.luau has no entry for " .. name)
+		described[name] = nil
+	end
+	assert(next(described) == nil, "src/forms.luau describes something that is not a form")
 end
 -- Methods and module functions
 check("(: \"taro\" :upper)", "TARO")

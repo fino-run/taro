@@ -236,14 +236,18 @@ end
 -- The module file at a path without its extension, or nil: a file, or a directory's init module.
 local function moduleAt(base: string): string?
 	for _, suffix in { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" } do
-		if fs.isFile(base .. suffix) then
+		-- Below a file, isFile raises an error.
+		local readable, found = pcall(fs.isFile, base .. suffix)
+		if readable and found then
 			return base .. suffix
 		end
 	end
 	return nil
 end
 
--- The text of a .luaurc that gives aliases.
+-- The text of a .luaurc that gives aliases. Its first line tells a later build that it may
+-- replace the file.
+local configMark = "// Written by taro build."
 local function aliasConfig(aliases: {[string]: string}): string
 	local names: {string} = {}
 	for name in aliases do
@@ -254,7 +258,7 @@ local function aliasConfig(aliases: {[string]: string}): string
 	for _, name in names do
 		table.insert(entries, ("%s: %s"):format(serde.encode("json", name), serde.encode("json", aliases[name])))
 	end
-	return `\{"aliases": \{{table.concat(entries, ", ")}}}\n`
+	return configMark .. `\n\{"aliases": \{{table.concat(entries, ", ")}}}\n`
 end
 
 -- The library that an alias in .luaurc names in a require, or nil.
@@ -853,7 +857,7 @@ if command == "build" then
 	local built = attempt(function()
 		if not isDirectory then
 			local code = compile(input)
-			for required in code:gmatch('require%("(@[^"]*)"%)') do
+			for _, required in Aliases.requires(code) do
 				local _, alias = modulePath(input, required)
 				if alias or isLibrary(required) then
 					error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
@@ -895,7 +899,7 @@ if command == "build" then
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
 		local function follow(from: string, code: string, copied: boolean)
-			for required in code:gmatch('require%("([^"]*)"%)') do
+			for _, required in Aliases.requires(code) do
 				local path, alias = modulePath(from, required)
 				if isLibrary(required) then
 					if path and not libraries[required] then
@@ -924,15 +928,25 @@ if command == "build" then
 				copiesAt += 1
 			end
 		end
-		local aliases = Aliases.place(workingDirectory, edges, placed)
+		local configs = Aliases.place(workingDirectory, edges, placed)
 		for _, copy in copies do
 			add(copy.path, placed[copy.path], copy.code)
 		end
 		if next(libraries) then
-			aliases.taro = "./.taro"
+			configs["."] = configs["."] or {}
+			configs["."].taro = "./.taro"
 		end
-		if next(aliases) then
-			add(".luaurc", ".luaurc", aliasConfig(aliases))
+		for directory, aliases in configs do
+			local target = join(directory, ".luaurc")
+			local path = join(out, target)
+			if fs.isFile(path) then
+				local text = fs.readFile(path)
+				-- Taro 0.2.0 wrote this file without the first line.
+				if text:sub(1, #configMark) ~= configMark and text ~= '{"aliases": {"taro": "./.taro"}}\n' then
+					error(("%s: build would replace this file, which it did not write; choose another output directory"):format(path), 0)
+				end
+			end
+			add(target, target, aliasConfig(aliases))
 		end
 		for _, file in files do
 			fs.writeDir(parent(join(out, file.target)))
@@ -974,7 +988,7 @@ attempt(function()
 			code = fs.readFile(path)
 		end
 		table.insert(modules, { path = path, code = code, map = map })
-		for required in code:gmatch('require%("([^"]*)"%)') do
+		for _, required in Aliases.requires(code) do
 			local found, alias = modulePath(path, required)
 			if found then
 				table.insert(queue, found)
@@ -1032,7 +1046,13 @@ while not settled do
 	settled = true
 	for _, edge in edges do
 		local root = table.concat(common :: {string}, "/")
-		if not own[edge.to] and Paths.below(absolute(edge.to), if root == "" then "/" else root) then
+		root = if root == "" then "/" else root
+		local alias = edge.alias
+		if alias and root ~= absolute(alias.base) and Paths.below(root, absolute(alias.base)) then
+			-- An alias for a directory around the program, such as the project's.
+			include(alias.base)
+			settled = false
+		elseif not own[edge.to] and Paths.below(absolute(edge.to), root) then
 			includeOwn(edge.to)
 			settled = false
 		end
@@ -1055,7 +1075,7 @@ local placed: {[string]: string} = {}
 for path in own do
 	placed[path] = luauName(Paths.below(absolute(path), root) :: string)
 end
-local mirrorAliases = attempt(function()
+local mirrorConfigs = attempt(function()
 	return Aliases.place(workingDirectory, edges, placed)
 end)
 
@@ -1085,10 +1105,14 @@ end, cleanup)
 -- ones: `@taro/` requires resolve to the compiled libraries in .taro-check/.taro, and `@lune/`
 -- requires to a copy of the type definitions `lune setup` writes for the running Lune version.
 local usesLune = false
+local rootAliases = mirrorConfigs["."] or {}
+mirrorConfigs["."] = rootAliases
 for _, module in modules do
-	usesLune = usesLune or module.code:find('require%("@lune/') ~= nil
+	for _, required in Aliases.requires(module.code) do
+		usesLune = usesLune or required:sub(1, 6) == "@lune/"
+	end
 	if isLibrary(module.path) then
-		mirrorAliases.taro = "./.taro"
+		rootAliases.taro = "./.taro"
 	end
 end
 attempt(function()
@@ -1107,10 +1131,12 @@ attempt(function()
 		for _, name in fs.readDir(types) do
 			fs.writeFile(join(mirror, ".lune/" .. name), fs.readFile(join(types, name)))
 		end
-		mirrorAliases.lune = "./.lune"
+		rootAliases.lune = "./.lune"
 	end
-	if next(mirrorAliases) then
-		fs.writeFile(join(mirror, ".luaurc"), aliasConfig(mirrorAliases))
+	for directory, aliases in mirrorConfigs do
+		if next(aliases) then
+			fs.writeFile(join(mirror, join(directory, ".luaurc")), aliasConfig(aliases))
+		end
 	end
 end, cleanup)
 

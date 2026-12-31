@@ -43,7 +43,7 @@ end
 -- The path of `path` relative to `directory`, both from the root. A path on another Windows
 -- drive has none, and is given as it is.
 local function relative(path: string, directory: string): string
-	local to, from = path:split("/"), directory:split("/")
+	local to, from = path:split("/"), (directory:gsub("/$", "")):split("/")
 	if to[1] ~= from[1] then
 		return path
 	end

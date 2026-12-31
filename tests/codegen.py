@@ -1015,7 +1015,8 @@ class CodegenTests(unittest.TestCase):
         self.taro("build", "src", "-o", "out")
         copy = ".taro/aliases/geo/src"
         self.assertEqual(self.output(), [".luaurc", f"{copy}/impl.luau", f"{copy}/init.luau", "main.luau"])
-        self.assertEqual((self.directory / "out/.luaurc").read_text(), f'{{"aliases": {{"geo": "./{copy}"}}}}\n')
+        self.assertEqual((self.directory / "out/.luaurc").read_text(), 
+                         f'// Written by taro build.\n{{"aliases": {{"geo": "./{copy}"}}}}\n')
         # The output runs on its own.
         (self.directory / "out").rename(self.directory / "moved")
         shutil.rmtree(self.directory / "vendor")
@@ -1065,6 +1066,52 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(run("lune", "run", app / "out/main").stdout, "7 two own\n")
         run("luau-analyze", app / "out/main.luau")
 
+    def test_alias_scopes(self):
+        # Each library has a .luaurc of its own, and gives one name another meaning. The Luau in
+        # one requires in the other ways that Luau takes, and names modules only in comments.
+        self.files({
+            ".luaurc": '{"aliases": {"a": "./vendor/a/src", "b": "./vendor/b/src", "root": "."}}',
+            "src/main.taro": "(local a (require :@a)) (local b (require :@b)) (print a.v b.v)\n",
+            "vendor/a/.luaurc": '{"aliases": {"impl": "./src"}}',
+            "vendor/a/src/init.taro": "(require :@impl/x)\n",
+            "vendor/a/src/x.taro": "{:v :a}\n",
+            "vendor/b/.luaurc": '{"aliases": {"impl": "./src/deep"}}',
+            "vendor/b/src/init.luau": "-- usage: require(\"./gone\")\n--[[ require('@none/x') ]]\nlocal text = \"require('./gone')\"\n"
+                                      "local x = require( '@impl/x' )\nassert(x.v and text)\nreturn require \"@self/y\"\n",
+            "vendor/b/src/y.luau": "return require('@impl/x')\n",
+            "vendor/b/src/deep/x.taro": "{:v :b}\n",
+        })
+        self.assertEqual(self.taro("src/main.taro").stdout, "a b\n")
+        self.assertEqual(self.taro("check", "src").stderr, "")
+        self.taro("build", "src", "-o", "out")
+        self.assertEqual(run("lune", "run", self.directory / "out/main").stdout, "a b\n")
+        self.assertEqual(run("luau", self.directory / "out/main.luau").stdout, "a\tb\n")
+        run("luau-analyze", self.directory / "out/main.luau")
+        # An alias for the project's directory widens what check copies.
+        self.files({"src/other.taro": "(local a (require :@root/vendor/a/src)) (local m (require :@root/src/part)) (print a.v m)\n",
+                    "src/part.taro": "1\n"})
+        self.assertEqual(self.taro("check", "src").stderr, "")
+        # A module has one path, however it is required and from wherever taro runs.
+        self.files({"src/part.taro": '(print "load")\n{}\n',
+                    "src/same.taro": "(print (= (require :./part) (require :@root/src/part)))\n"})
+        for path, cwd in (("src/same.taro", None), (f"../{self.directory.name}/src/same.taro", None),
+                          (str(self.directory / "src/same.taro"), "/")):
+            with self.subTest(path):
+                self.assertEqual(self.taro(path, cwd=cwd).stdout, "load\ntrue\n")
+
+    def test_build_keeps_luaurc(self):
+        config = '{"languageMode": "strict", "aliases": {"geo": "./vendor/geo/src"}}'
+        self.files({**self.library, ".luaurc": config})
+        result = self.taro("build", "src", "-o", ".", check=False)
+        self.assertEqual((result.returncode, result.stderr),
+                         (1, ".luaurc: build would replace this file, which it did not write; choose another output directory\n"))
+        self.assertEqual((self.directory / ".luaurc").read_text(), config)
+        self.assertFalse((self.directory / "main.luau").exists())
+        # It replaces its own, and the one that Taro 0.2.0 wrote.
+        self.files({"out/.luaurc": '{"aliases": {"taro": "./.taro"}}\n'})
+        self.taro("build", "src", "-o", "out")
+        self.taro("build", "src", "-o", "out")
+
     def test_alias_errors(self):
         self.files({
             ".luaurc": '{"aliases": {"geo": "./vendor/geo/src", "root": "."}}',
@@ -1075,6 +1122,8 @@ class CodegenTests(unittest.TestCase):
             "root/main.taro": "(require :@root/root/other)\n",
             "root/other.taro": "1\n",
             "bad/.luaurc": '{"aliases": ',
+            "file/.luaurc": '{"aliases": {"x": "../vendor/shared.taro"}}',
+            "file/main.taro": "(require :@x)\n",
             "bad/main.taro": "(require :@geo/far)\n",
         })
         for args, message in {
@@ -1082,9 +1131,10 @@ class CodegenTests(unittest.TestCase):
             ("build", "src", "-o", "out"): "vendor/geo/src/far.taro: requires ../../shared, which is outside the library's "
                                            "directory; point the alias at a directory that holds both\n",
             ("build", "none", "-o", "out"): "none/none.taro: cannot find module @geo/none\n",
+            ("file/main.taro",): "file/main.taro:1:1: file/main.taro: cannot find module @x\n",
             ("none/none.taro",): "none/none.taro:1:1: none/none.taro: cannot find module @geo/none\n",
-            ("build", "root", "-o", "out"): "root/main.taro: requires @root/root/other, but the output cannot give @root one "
-                                            "directory that holds all it stands for\n",
+            ("build", "root", "-o", "out"): "root/main.taro: requires @root/root/other, but the output has no one directory "
+                                            "that @root can stand for\n",
             ("build", "src/far.taro", "-o", "far.luau"): "src/far.taro: requires @geo/far; build its directory to include the library\n",
         }.items():
             with self.subTest(args):

@@ -22,6 +22,9 @@ export type Alias = {
 -- A require between two modules, by the paths they were found at.
 export type Edge = { from: string, required: string, to: string, alias: Alias? }
 
+-- The aliases of the .luaurc in each directory of an output, by the directory's path there.
+export type Configs = {[string]: {[string]: string}}
+
 -- Names that Taro, Lune or Luau give a meaning.
 local reserved: {[string]: boolean} = { taro = true, lune = true, self = true }
 
@@ -100,11 +103,13 @@ local function finder(host: Host): (from: string, required: string) -> Alias?
 			local path = config(directory)[name]
 			if path then
 				local base = Paths.absolute((path:gsub("\\", "/")), directory .. "/")
+				-- From the module that requires it, as a relative require gives it, so that a module
+				-- has one path however it is required.
+				local here = Paths.parent(from)
+				local steps = Paths.relative(base, Paths.absolute(here, host.directory))
 				return {
 					name = name,
-					-- Relative to the same place as `from`, so that a module has one path however
-					-- it is required.
-					base = if Paths.isAbsolute(from) then base else Paths.relative(base, host.directory),
+					base = if Paths.isAbsolute(steps) then steps else Paths.normalize(Paths.join(here, steps)),
 					rest = if rest == "" then "" else Paths.normalize(rest),
 				}
 			end
@@ -136,12 +141,13 @@ end
 
 -- Where to copy the modules that aliases reach, given where the program's own modules go
 -- (`placed`, from path to path in the output). Adds the copies to `placed`, under
--- .taro/aliases, and gives the path in the output that each alias stands for. Raises an error
+-- .taro/aliases, and gives the aliases that a .luaurc in each directory of the output needs, by
+-- directory: "." for most, and others where a name has another meaning there. Raises an error
 -- where a copy could not find a module that the original does.
 --
 -- A library is copied with the directory that holds it, so that init modules, whose relative
 -- requires start from there, keep working.
-local function place(directory: string, edges: {Edge}, placed: {[string]: string}): {[string]: string}
+local function place(directory: string, edges: {Edge}, placed: {[string]: string}): Configs
 	local function absolute(path: string): string
 		return Paths.absolute(path, directory)
 	end
@@ -189,28 +195,121 @@ local function place(directory: string, edges: {Edge}, placed: {[string]: string
 		end
 	end
 
-	local aliases: {[string]: string} = {}
+	-- What each alias stands for in each directory with a module that uses it. Modules of one
+	-- directory see the same .luaurc files, in the output as in the original.
+	local needs: {[string]: {[string]: string}} = {}
 	for _, edge in edges do
 		local target = stem(placed[edge.to])
 		local alias = edge.alias
 		if alias then
 			local suffix = if alias.rest == "" then "" else "/" .. alias.rest
+			-- An alias for the whole output stands for ".".
 			local whole = if target == "." then "." else "./" .. target
 			local base = whole:sub(1, #whole - #suffix)
-			if base == "." then
-				base = "./" -- luau-analyze does not take "." for the directory itself
-			end
-			if whole:sub(#whole - #suffix + 1) ~= suffix or (aliases[alias.name] and aliases[alias.name] ~= base) then
-				error(("%s: requires %s, but the output cannot give @%s one directory that holds all it stands for")
+			local here = Paths.parent(placed[edge.from])
+			needs[here] = needs[here] or {}
+			if whole:sub(#whole - #suffix + 1) ~= suffix or (needs[here][alias.name] and needs[here][alias.name] ~= base) then
+				error(("%s: requires %s, but the output has no one directory that @%s can stand for")
 					:format(edge.from, edge.required, alias.name), 0)
 			end
-			aliases[alias.name] = base
+			needs[here][alias.name] = base
 		elseif copied[edge.from] and relativeStem(placed[edge.from], edge.required) ~= target then
 			error(("%s: requires %s, which the output cannot keep in the same place relative to it")
 				:format(edge.from, edge.required), 0)
 		end
 	end
-	return aliases
+	local directories: {string} = {}
+	for name in needs do
+		table.insert(directories, name)
+	end
+	table.sort(directories)
+	-- A name means the same everywhere unless a directory needs another meaning, which then holds
+	-- for the directories in it too, until one of them needs another.
+	local bases: {[string]: {[string]: string}} = { ["."] = {} }
+	for _, here in directories do
+		for name, base in needs[here] do
+			bases["."][name] = bases["."][name] or base
+		end
+	end
+	for _, here in directories do
+		for name, base in needs[here] do
+			local at = here
+			while not (bases[at] and bases[at][name]) do
+				at = Paths.parent(at)
+			end
+			if bases[at][name] ~= base then
+				bases[here] = bases[here] or {}
+				bases[here][name] = base
+			end
+		end
+	end
+	local configs: Configs = {}
+	for here, aliases in bases do
+		for name, base in aliases do
+			local path = Paths.relative(Paths.absolute(base, "/"), Paths.absolute(here, "/"))
+			configs[here] = configs[here] or {}
+			-- luau-analyze takes "./" for the directory itself, and not ".".
+			configs[here][name] = if path == "." then "./" elseif path:sub(1, 3) == "../" or path == ".." then path else "./" .. path
+		end
+	end
+	return configs
 end
 
-return { finder = finder, place = place }
+-- The module names that Luau code requires, as literals: (require("x")), with either quote,
+-- spaces, or no parentheses, but not in comments and strings.
+local function requires(code: string): {string}
+	local found: {string} = {}
+	-- The end of the long string or comment that opens at `at`, or nil if none does.
+	local function longEnd(at: number): number?
+		local level = code:match("^%[(=*)%[", at)
+		if not level then
+			return nil
+		end
+		local _, stop = code:find("]" .. level .. "]", at, true)
+		return stop or #code
+	end
+	local function quotedEnd(at: number): number
+		local quote = code:sub(at, at)
+		local stop = at + 1
+		while stop <= #code and code:sub(stop, stop) ~= quote do
+			stop += if code:sub(stop, stop) == "\\" then 2 else 1
+		end
+		return stop
+	end
+	local at = 1
+	-- The last character before `at` that is not a space, outside comments.
+	local before = ""
+	while at <= #code do
+		local start = code:find("%S", at)
+		if not start then
+			break
+		end
+		at = start
+		local ch = code:sub(at, at)
+		if code:sub(at, at + 1) == "--" then
+			at = (longEnd(at + 2) or code:find("\n", at, true) or #code) + 1
+			continue
+		elseif ch == '"' or ch == "'" or ch == "`" then
+			at = quotedEnd(at) + 1
+		elseif ch == "[" then
+			at = (longEnd(at) or at) + 1
+		elseif ch:match("[%w_]") then
+			local word = code:match("^[%w_]+", at) :: string
+			at += #word
+			if word == "require" and before ~= "." and before ~= ":" then
+				-- The whole argument, as opposed to ("a" .. b).
+				local argument = code:match("^%s*%(%s*(%b\"\")%s*%)", at) or code:match("^%s*%(%s*(%b'')%s*%)", at)
+					or code:match('^%s*(%b"")', at) or code:match("^%s*(%b'')", at)
+				if argument and not argument:find("[\\\n]") then
+					table.insert(found, argument:sub(2, -2))
+				end
+			end
+		else
+			at += 1
+		end
+		before = ch
+	end
+	return found
+end
+
+return { finder = finder, place = place, requires = requires }

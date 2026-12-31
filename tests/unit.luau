@@ -1142,4 +1142,17 @@ do
 	assert(taro.compile("(twice (print 1))", "case.taro", options):find("print%(1%)\nreturn print%(1%)"))
 end
 
+-- The module names that Luau code requires
+do
+	local requires = require("../src/aliases").requires
+	local function finds(code: string, expected: string)
+		local found = table.concat(requires(code), " ")
+		assert(found == expected, ("%s: found %s"):format(code, found))
+	end
+	finds('local a = require("./a") local b = require( \'b\' ) local c = require "c" require\'d\'', "./a b c d")
+	finds('-- require("a")\n--[[ require("b")\n]] require("c") --[==[ ]] require("d") ]==]', "c")
+	finds('local s = "require(\\"a\\")" .. [[require("b")]] .. `require("c")` .. \'\\\'require("d")\'', "")
+	finds('t.require("a") t:require("b") my_require("c") requires("d") require(name) require("e" .. name)', "")
+	finds('x = a[require("a")] - require("b")', "a b")
+end
 print("Taro tests passed")

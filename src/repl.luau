@@ -181,13 +181,15 @@ local function complete(host: Host, prefix: string): {string}
 			value = string
 		end
 		-- The value's own fields, then those of the tables its metatable falls back to.
-		local seen: {[any]: boolean} = {}
+		local seen: {[any]: boolean}, keys: {[string]: boolean} = {}, {}
 		while evaluated and type(value) == "table" and not seen[value] do
 			seen[value] = true
 			for key, item in next, value do
-				if type(key) == "string" and key:match("^[A-Za-z_][A-Za-z_0-9%-?!]*$")
-					and (separator == "." or type(item) == "function") then
-					offer(base .. separator .. key)
+				if type(key) == "string" and not keys[key] and key:match("^[A-Za-z_][A-Za-z_0-9%-?!]*$") then
+					keys[key] = true
+					if separator == "." or type(item) == "function" then
+						offer(base .. separator .. key)
+					end
 				end
 			end
 			local meta = (getmetatable :: (any) -> any)(value)

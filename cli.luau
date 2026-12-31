@@ -357,6 +357,17 @@ end
 -- on first use, and .luau modules; `@taro/` requires load libraries; other paths, such as
 -- @lune/fs, use Lune's require.
 local loaded: {[string]: any} = {}
+-- The module that made each table or function that a module gives. Another module can give the
+-- same one, as (require :./other) in its last form does.
+local makers: {[any]: string} = setmetatable({}, { __mode = "k" }) :: any
+-- Records what a module gave, and gives the value that require returns for it.
+local function keep(path: string, value: any): any
+	if (type(value) == "table" or type(value) == "function") and not makers[value] then
+		makers[value] = path
+	end
+	loaded[path] = if value == nil then true else value
+	return loaded[path]
+end
 local loading: {[string]: boolean} = {}
 local maps: {[string]: any} = {}
 -- The source of each loaded chunk, by its name, for the REPL's ,doc and ,find.
@@ -393,7 +404,7 @@ local function requireFrom(from: string): (string) -> any
 			if not ran then
 				error(result, 0)
 			end
-			loaded[path] = if result == nil then true else result
+			keep(path, result)
 		end
 		return loaded[path]
 	end
@@ -506,8 +517,9 @@ if command == "repl" then
 		if type(old) ~= "table" or type(new) ~= "table" or table.isfrozen(old) then
 			return false
 		end
+		-- A locked metatable cannot be moved: setmetatable raises an error for one.
 		local meta = getmetatable(new)
-		if meta ~= nil and type(meta) ~= "table" or not pcall(setmetatable, old, nil) then
+		if not pcall(setmetatable, new, meta) or not pcall(setmetatable, old, nil) then
 			return false
 		end
 		table.clear(old)
@@ -550,20 +562,7 @@ if command == "repl" then
 			return places
 		end,
 		reload = function(path: string?, value: any): string?
-			local file = if path then modulePath("repl", path) else nil
-			if not path and (type(value) == "table" or type(value) == "function") then
-				local files: {string} = {}
-				for name, module in loaded do
-					if rawequal(module, value) then
-						table.insert(files, name)
-					end
-				end
-				if #files > 1 then
-					table.sort(files)
-					error("several modules give this value: " .. table.concat(files, ", ") .. "; reload one by its path", 0)
-				end
-				file = files[1]
-			end
+			local file = if path then modulePath("repl", path) elseif value ~= nil then makers[value] else nil
 			if not file or loaded[file] == nil then
 				return nil
 			end
@@ -573,10 +572,10 @@ if command == "repl" then
 			chunkFiles[chunk] = file
 			local old = loaded[file]
 			local new: any = (loadFile(file, false, chunk)())
-			if rawequal(old, new) or replace(old, new) then
+			if rawequal(old, new) or (makers[old] == file and replace(old, new)) then
 				return "reloaded " .. file
 			end
-			loaded[file] = if new == nil then true else new
+			keep(file, new)
 			return "reloaded " .. file .. "; require it again to use the new value"
 		end,
 		reset = function()

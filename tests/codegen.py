@@ -868,9 +868,9 @@ class CodegenTests(unittest.TestCase):
     def test_repl_complete_and_compile(self):
         self.repl(["(local t {:name 1 :next-one (fn [] 1) :other 2 5 5})", '(local my-text "abc")', "(var n 1)",
                    "(macro nope [x] x)",
-                   "(local object (setmetatable {:own 1} {:__index {:inherited (fn [] 1)}}))"], [
+                   "(local object (setmetatable {:own 1 :hidden 2} {:__index {:inherited (fn [] 1) :hidden (fn [] 1)}}))"], [
             (",complete object:", "object:inherited"),
-            (",complete object.", "object.inherited object.own"),
+            (",complete object.", "object.hidden object.inherited object.own"),
             (",complete t.n", "t.name t.next-one"),
             (",complete t:n", "t:next-one"),
             (",complete my-text:up", "my-text:upper"),
@@ -928,9 +928,12 @@ class CodegenTests(unittest.TestCase):
             ("(local again (require :./again))", "nil"),
             (",reload ./again", "reloaded again.taro"),
             ("(again.g)", "2"),
-            (",reload again", "several modules give this value: again.taro, f.taro; reload one by its path"),
-            (",reload ./f", "reloaded f.taro"),
+            (",reload again", "reloaded f.taro"),
             ("(again.g)", "2"),
+            ('(write "again.taro" "{:mine 1}")', ""),
+            (",reload ./again", "reloaded again.taro; require it again to use the new value"),
+            ("(. (require :./again) :mine)", "1"),
+            ("((. (require :./f) :g))", "2"),
             # A module's metatable goes with its contents.
             ('(write "s.taro" "(setmetatable {:a 1} {:__newindex (fn [] (error :readonly)) :__index (fn [] :v1)})")', ""),
             ("(local s (require :./s))", "nil"),

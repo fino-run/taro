@@ -1,5 +1,6 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
+local net = require("@lune/net")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
@@ -13,6 +14,7 @@ local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
 local Scaffold = require("./src/scaffold")
 local Mcp = require("./src/mcp")
+local OpenApi = require("./src/openapi")
 local Tags = require("./src/tags")
 
 -- The release workflow checks that a v* tag matches this.
@@ -54,6 +56,9 @@ Usage:
                                                 Write a module with a typed function for each tool of
                                                 the MCP server that the command starts; without a
                                                 command, update the file and show what changed
+  taro add api <directory> [<file or url>]      Write modules with a typed function for each endpoint of
+                                                an OpenAPI description; without one, read the same
+                                                description again and show what changed
   taro --version                                Print the version
 
 A command name wins over a file of the same name: `taro ./test` runs a file named test.
@@ -92,6 +97,8 @@ local output: string? = nil
 local given: string? = nil
 -- Arguments after the file of `run` go to the program.
 local programArgs: {string} = {}
+-- Whether `add` writes the modules of an OpenAPI description.
+local addsApi = false
 local testPaths: {string} = {}
 -- The files and directories that fmt and check take.
 local paths: {string} = {}
@@ -113,6 +120,11 @@ while i <= #args do
 	local arg = args[i]
 	if (command == "run" or command == "default" or command == "task") and given then
 		programArgs = table.move(args, i, #args, 1, {})
+		break
+	elseif command == "add" and arg == "api" and args[i + 1] and args[i + 1]:sub(1, 1) ~= "-" and #args - i <= 2 then
+		addsApi = true
+		given = args[i + 1]
+		programArgs = { args[i + 2] }
 		break
 	elseif command == "add" and arg == "mcp" and args[i + 1] and args[i + 1]:sub(1, 1) ~= "-" then
 		-- The rest is the server's command, whatever it looks like.
@@ -866,6 +878,131 @@ if command == "new" then
 	end)
 	if not written then
 		refuse("cannot write " .. path .. ": " .. (tostring(problem):match("^[^\n]*") :: string))
+	end
+	process.exit(0)
+end
+
+if command == "add" and addsApi then
+	local directory = normalize(given :: string)
+	local function refuse(reason: string): never
+		return exitWith("taro add api: " .. reason, 1)
+	end
+	if fs.isFile(directory) then
+		refuse(directory .. " is a file; name a directory")
+	end
+	-- The modules that are there already, by the name of the file.
+	local before: {[string]: string}, found: {string} = {}, {}
+	for _, name in if fs.isDir(directory) then fs.readDir(directory) else {} do
+		local path = join(directory, name)
+		if name:match("%.taro$") and fs.isFile(path) then
+			before[name] = fs.readFile(path)
+			table.insert(found, name)
+		end
+	end
+	table.sort(found)
+	local from: string? = programArgs[1]
+	for _, name in found do
+		from = from or (if OpenApi.isGenerated(before[name]) then OpenApi.sourceOf(before[name]) else nil)
+	end
+	if not from then
+		refuse("give the OpenAPI description, a file or its address, after the directory")
+	end
+	local text: string
+	if (from :: string):match("^https?://") then
+		local reached, answer = pcall(net.request, from :: string)
+		if not reached or not answer.ok then
+			refuse(("cannot get %s: %s"):format(from :: string,
+				if reached then answer.statusCode .. " " .. answer.statusMessage else tostring(answer):split("\n")[1]))
+		end
+		text = answer.body
+	elseif fs.isFile(from :: string) then
+		text = fs.readFile(from :: string)
+	else
+		refuse("cannot read " .. from :: string)
+	end
+	-- JSON is YAML too, but much faster to read as JSON. Lune 0.10.4 reads a quoted "null", "true" or
+	-- "1" in YAML as if it had no quotes, so those get a mark that is taken off again.
+	local decoded, description: any
+	if text:match("^%s*{") then
+		decoded, description = pcall(serde.decode, "json", text)
+	else
+		local mark = "\u{E000}"
+		local function unmarked(value: any): any
+			if type(value) == "string" then
+				return (value:gsub(mark, ""))
+			elseif type(value) ~= "table" then
+				return value
+			end
+			local plain: any = {}
+			for key, item in value do
+				plain[unmarked(key)] = unmarked(item)
+			end
+			return plain
+		end
+		decoded, description = pcall(serde.decode, "yaml", (text:gsub("(['\"])([%w%.%+%-~]*)%1", "%1" .. mark .. "%2%1")))
+		description = unmarked(description)
+	end
+	if not decoded or type(description) ~= "table" then
+		refuse(from :: string .. " is not JSON or YAML")
+	elseif not tostring(description.openapi):match("^3%.") then
+		refuse(from :: string .. (if description.swagger then " is a Swagger 2 description; convert it to OpenAPI 3 first" else " is not an OpenAPI 3 description"))
+	end
+	local modules, left = OpenApi.generate({ path = directory, from = from :: string, description = description })
+	if #modules == 0 then
+		refuse(from :: string .. " has no endpoints")
+	end
+	for _, module in modules do
+		if before[module.name] and not OpenApi.isGenerated(before[module.name]) then
+			refuse(join(directory, module.name) .. " was not written by taro add api; name another directory")
+		end
+	end
+	local functions, lines = 0, {}
+	local totals = { 0, 0, 0 }
+	for _, module in modules do
+		functions += module.functions
+		local path = join(directory, module.name)
+		if before[module.name] == nil and next(before) ~= nil then
+			table.insert(lines, "new: " .. path)
+		elseif before[module.name] then
+			local changes, added, gone, changed = Mcp.compare(before[module.name], module.text)
+			for at, count in { added, gone, changed } do
+				totals[at] += count
+			end
+			if #changes > 0 then
+				table.insert(lines, path)
+				table.move(changes, 1, #changes, #lines + 1, lines)
+			end
+		end
+	end
+	for _, name in found do
+		local kept = false
+		for _, module in modules do
+			kept = kept or module.name == name
+		end
+		if not kept and OpenApi.isGenerated(before[name]) then
+			table.insert(lines, "not in the description any more: " .. join(directory, name))
+		end
+	end
+	local saved = pcall(function()
+		fs.writeDir(directory)
+		for _, module in modules do
+			if before[module.name] ~= module.text then
+				fs.writeFile(join(directory, module.name), module.text)
+			end
+		end
+	end)
+	if not saved then
+		refuse("cannot write to " .. directory)
+	end
+	stdio.write(("%s: %d %s, %d %s%s\n"):format(directory, #modules, if #modules == 1 then "module" else "modules",
+		functions, if functions == 1 then "function" else "functions",
+		if next(before) == nil then "" elseif #lines == 0 then ", no changes"
+			else (", %d new, %d gone, %d changed"):format(totals[1], totals[2], totals[3])))
+	for _, line in lines do
+		stdio.write(line .. "\n")
+	end
+	for _, reason in left do
+		stdio.write("left out: " .. reason .. "\n")
 	end
 	process.exit(0)
 end

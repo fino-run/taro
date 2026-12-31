@@ -16,6 +16,7 @@ Taro is a small [Lisp](https://en.wikipedia.org/wiki/Lisp_(programming_language)
 - No runtime library: the generated code depends only on Luau, and on the libraries that ship with Taro, such as `@taro/core`, only where it requires them.
 - Scripting on [Lune](https://github.com/lune-org/lune): `taro script.taro` runs a file, Lune's `fs`, `process` and other libraries need no `require`, `@taro/script` runs programs with `sh` and parses arguments, `-i`/`-o` turn `taro -e` into a line filter, and `taro task` runs tasks written in Taro in `tasks.taro`.
 - `taro add mcp` writes a typed module from the tools of an [MCP](https://modelcontextprotocol.io) server, so `taro check` finds a wrong call before it is sent. See [MCP servers](docs/reference.md#mcp-servers).
+- `taro add api` does the same for the endpoints of an [OpenAPI](https://www.openapis.org) description. See [HTTP APIs](docs/reference.md#http-apis).
 
 > **Status: experimental.** The language is changing, and releases before 1.0 can break code. See the [roadmap](#roadmap) and [releases](https://github.com/fino-run/taro/releases).
 

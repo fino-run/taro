@@ -1,6 +1,7 @@
 """End-to-end checks against the Luau analyzer and native backend."""
 
 from pathlib import Path
+import http.server
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 
@@ -3001,6 +3003,230 @@ class CodegenTests(unittest.TestCase):
             "false the MCP client is closed; use it inside the function given to with-client",
         ])
         self.assertLess(time.monotonic() - started, 25)
+
+    def api_server(self, answers):
+        # An HTTP server that notes each request and gives the answer for its path: a status, a type and a text.
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(handler):
+                body = handler.rfile.read(int(handler.headers.get("content-length", 0))).decode()
+                # Lune sends the whole address in the request line.
+                target = re.sub(r"^http://[^/]*", "", handler.path)
+                seen.append((handler.command, target, handler.headers.get("content-type"), body, handler.headers))
+                status, kind, text = answers.get(target.split("?")[0], (200, "application/json; charset=utf-8", "{}"))
+                handler.send_response(status)
+                handler.send_header("Content-Type", kind)
+                handler.send_header("Content-Length", str(len(text.encode())))
+                handler.end_headers()
+                handler.wfile.write(text.encode())
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_port}", seen
+
+    @staticmethod
+    def api_description():
+        def ref(name):
+            return {"$ref": "#/components/schemas/" + name}
+
+        def answer(schema):
+            return {"200": {"description": "", "content": {"application/json": {"schema": schema}}}}
+
+        def body(schema, kind="application/json", required=True):
+            return {"required": required, "content": {kind: {"schema": schema}}}
+
+        def param(name, place, schema, **more):
+            return {"name": name, "in": place, "schema": schema, **more}
+
+        text, number = {"type": "string"}, {"type": "integer"}
+        texts = {"type": "array", "items": text}
+        issue = {"type": "object", "required": ["id", "title"], "properties": {
+            "id": {"type": "integer", "readOnly": True}, "title": text, "closed": {"type": "string", "nullable": True},
+            "state": {"type": "string", "enum": ["open", "shut"]}, "labels": texts, "parent": ref("Issue"), "A": ref("A")}}
+        return {
+            "openapi": "3.0.3", "info": {"title": "Test\nAPI", "version": "1"}, "servers": [{"url": "https://api.example.com/v1"}],
+            "paths": {
+                "/v1/issues/{id}": {
+                    "parameters": [param("id", "path", number, required=True)],
+                    "get": {"tags": ["Issue Tracker"], "operationId": "issue-tracker/get", "summary": 'Gets an "issue".', "responses": answer(ref("Issue")),
+                            "externalDocs": {"url": "https://example.com/docs"}},
+                    "patch": {"tags": ["Issue Tracker"], "operationId": "issue-tracker/update", "deprecated": True,
+                              "requestBody": body({"allOf": [ref("Issue"), {"type": "object", "properties": {"meta": {
+                                  "type": "object", "additionalProperties": texts}}}]}),
+                              "responses": {"200": answer(ref("Issue"))["200"], "204": {"description": ""}}},
+                    "delete": {"tags": ["Issue Tracker"], "operationId": "issue-tracker/delete", "responses": {"204": {"description": ""}}},
+                },
+                "/v1/issues": {"get": {"tags": ["Issue Tracker"], "operationId": "issue-tracker/list", "responses": answer({"type": "array", "items": ref("Issue")}),
+                                       "parameters": [
+                    param("state", "query", {"type": "string", "enum": ["open", "all"]}), param("label", "query", texts),
+                    param("ids", "query", {"type": "array", "items": number}, explode=False), param("X-Trace", "header", text),
+                    param("filter", "query", {"type": "object", "properties": {"a b": text}}, style="deepObject"),
+                    param("page", "query", {"type": "object", "properties": {"size": number}}), param("Accept", "header", text)]}},
+                "/files/{path}/variables/{name}": {"put": {"requestBody": body({"type": "object", "required": ["name"], "properties": {"name": text, "lines": texts}}),
+                                                           "parameters": [param("path", "path", text), param("name", "path", text)], "responses": answer({})}},
+                "/files/raw": {"post": {"requestBody": body(text, "text/plain"), "responses": {"200": {"description": "", "content": {"text/plain": {}}}}}},
+                "/files/form": {"post": {"requestBody": body({"type": "object", "properties": {"a": text, "list": texts, "deep": {
+                    "type": "object", "properties": {"b": number}}}}, "application/x-www-form-urlencoded"), "responses": answer({})}},
+                "/files/upload": {"post": {"requestBody": body({"type": "object"}, "multipart/form-data"), "responses": answer({})}},
+            },
+            "components": {"schemas": {"Issue": issue, "A": {"type": "object", "additionalProperties": True, "properties": {"n": number}}}},
+        }
+
+    def test_add_api(self):
+        # Typed modules from an OpenAPI description (#216).
+        def taro(*args, check=True):
+            return run("lune", "run", ROOT / "cli.luau", *args, check=check, cwd=self.directory)
+
+        description = self.api_description()
+        (self.directory / "api.json").write_text(json.dumps(description))
+        self.assertEqual(taro("add", "api", "lib/test", "api.json").stdout,
+                         "lib/test: 2 modules, 7 functions\nleft out: POST /files/upload: a form with files\n")
+        module = self.directory / "lib/test/issue-tracker.taro"
+        text = module.read_text()
+        for part in [
+            "; Written by `taro add api` from Test API 1. To update it, run\n; taro add api lib/test\n; Source: api.json\n"
+            "; Servers: https://api.example.com/v1\n",
+            "(export-type A2 {:n number?\n                 [string] any})",
+            "(export-type Issue {:id number\n                    :title string\n                    :A A2?\n                    :closed string?\n"
+            "                    :labels (| [string] nil)\n                    :parent Issue?\n                    :state (| :open :shut nil)})",
+            '  "Gets an \\"issue\\".\nhttps://example.com/docs"\n',
+            "(export-type UpdateArgs {:id number\n                         :title string\n",
+            "-> (& (| Issue nil) (of s.Exact UpdateArgs A unknown))", ' :arrays [:labels "meta/*" "parent/labels" "parent/parent/labels"]',
+            '  "Deprecated."\n', "-> (& nil (of s.Exact DeleteArgs A unknown))",
+        ]:
+            self.assertIn(part, text)
+        self.assertEqual(taro("fmt", "--check", "lib/test").stdout, "")
+
+        url, seen = self.api_server({
+            "/v1/issues/1": (200, "application/json", '{"id": 1, "title": "a", "closed": null}'),
+            "/v1/issues/2": (404, "application/json", '{"message": "No such issue"}'),
+            "/v1/issues/3": (500, "text/html", "  <p>down</p>\n"),
+            "/v1/issues/4": (204, "text/plain", ""),
+            "/v1/issues": (200, "application/json", '[{"id": 7, "title": "b"}]'),
+            "/files/raw": (200, "text/plain", "stored"),
+        })
+        target = self.directory / "main.taro"
+        target.write_text(textwrap.dedent(f"""\
+            (local api (require :@taro/api))
+            (local files (require :./lib/test/files))
+            (local issues (require :./lib/test/issue-tracker))
+            (local site (api.client {{:url "{url}/" :headers {{:Authorization "Bearer x"}}}}))
+            (fn title [issue: issues.Issue] -> string issue.title)
+            (print (title (issues.get site {{:id 1}})))
+            (print (. (issues.list site) 1 :id))
+            (issues.list site {{:state :all :label ["a" "b&c"] :ids [1 2] :X-Trace "t" :filter {{"a b" "c"}} :page {{:size 2}}}})
+            (issues.update site {{:id 5 :title "é" :labels [] :meta {{:k []}} :A {{}}}})
+            (print (issues.delete site {{:id 4}}))
+            (print (files.put-files-by-path-variables-by-name site {{:path "a/b.txt" :name "n" :body {{:name "m" :lines []}}}}))
+            (print (files.post-files-raw site {{:body "text"}}))
+            (files.post-files-form site {{:a "x y" :list ["1" "2"] :deep {{:b 3}}}})
+            (print (pcall (fn [] (issues.get site {{:id 2}}))))
+            (print (pcall (fn [] (issues.get site {{:id 3}}))))
+            (print (pcall (fn [] (issues.get site (:: {{}} any)))))
+            (print (string.match (tostring (select 2 (pcall (fn [] (issues.get (api.client {{:url "http://127.0.0.1:1"}}) {{:id 1}}))))) "^.-issue.tracker.get: ."))
+        """))
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(taro("main.taro").stdout.splitlines(), [
+            "a", "7", "nil", "{ }", "stored",
+            "false main.taro:14:22: issue-tracker.get: 404 Not Found: No such issue",
+            "false main.taro:15:22: issue-tracker.get: 500 Internal Server Error: <p>down</p>",
+            "false main.taro:16:22: issue-tracker.get: missing id",
+            "main.taro:17:56: issue-tracker.get: C",
+        ])
+        self.assertEqual([(method, path, kind, json.loads(body) if kind == "application/json" else body) for method, path, kind, body, _ in seen], [
+            ("GET", "/v1/issues/1", None, ""),
+            ("GET", "/v1/issues", None, ""),
+            ("GET", "/v1/issues?state=all&label=a&label=b%26c&ids=1%2C2&filter%5Ba%20b%5D=c&size=2", None, ""),
+            ("PATCH", "/v1/issues/5", "application/json", {"title": "é", "labels": [], "meta": {"k": []}, "A": {}}),
+            ("DELETE", "/v1/issues/4", None, ""),
+            ("PUT", "/files/a%2Fb.txt/variables/n", "application/json", {"name": "m", "lines": []}),
+            ("POST", "/files/raw", "text/plain", "text"),
+            ("POST", "/files/form", "application/x-www-form-urlencoded", "a=x%20y&deep%5Bb%5D=3&list=1&list=2"),
+            ("GET", "/v1/issues/2", None, ""), ("GET", "/v1/issues/3", None, ""),
+        ])
+        self.assertEqual((seen[2][4]["x-trace"], seen[2][4]["authorization"]), ("t", "Bearer x"))
+
+        for call, message in [
+            ("(issues.list site {:state :shut})", "field :state is (| :open :all nil), got :shut"),
+            ("(issues.list site {:stat :open})", "unknown field :stat; did you mean :state?"),
+            ("(issues.get site {})", "missing field :id, number"),
+            ('(issues.update site {:id 1 :title "a" :labels [1]})', "field :labels is string, got number"),
+            ('(print (. (issues.get site {:id 1}) :titel))', "titel"),
+            ('(api.client {:url "a" :header {}})', "unknown field :header; did you mean :headers?"),
+        ]:
+            with self.subTest(call=call):
+                target.write_text("(local api (require :@taro/api))\n(local issues (require :./lib/test/issue-tracker))\n"
+                                  f'(local site (api.client {{:url ""}}))\n{call}\n(print site)\n')
+                found = self.check(target)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(message, found[0])
+        target.unlink()
+
+        # Without a description, it reads the same one and shows what changed.
+        self.assertEqual(taro("add", "api", "lib/test").stdout.splitlines()[0], "lib/test: 2 modules, 7 functions, no changes")
+        description["components"]["schemas"]["Issue"]["properties"]["votes"] = {"type": "integer"}
+        del description["paths"]["/files/form"], description["paths"]["/files/raw"], description["paths"]["/files/{path}/variables/{name}"]
+        description["paths"]["/people"] = {"get": {"responses": {}}}
+        (self.directory / "api.json").write_text(json.dumps(description))
+        lines = taro("add", "api", "lib/test").stdout.splitlines()
+        self.assertEqual(lines[0], "lib/test: 2 modules, 5 functions, 0 new, 0 gone, 2 changed")
+        for line in ["new: lib/test/people.taro", "changed: type Issue", "changed: update", "not in the description any more: lib/test/files.taro"]:
+            self.assertIn(line, lines)
+        self.assertTrue((self.directory / "lib/test/files.taro").exists())
+
+    def test_add_api_sources(self):
+        def taro(*args, check=True):
+            return run("lune", "run", ROOT / "cli.luau", *args, check=check, cwd=self.directory)
+
+        yaml = textwrap.dedent("""\
+            openapi: 3.1.0
+            info: {title: Yaml, version: 1.0.0}
+            paths:
+              /pets:
+                get:
+                  operationId: listPets
+                  responses:
+                    '200':
+                      description: ok
+                      content:
+                        application/json:
+                          schema: {type: [array, 'null'], items: {type: string, enum: ["1", 'true', '', a]}}
+        """)
+        url, _ = self.api_server({"/api.yaml": (200, "text/yaml", yaml), "/gone": (404, "text/plain", "")})
+        self.assertEqual(taro("add", "api", "a", url + "/api.yaml").stdout, "a: 1 module, 1 function\n")
+        text = (self.directory / "a/pets.taro").read_text()
+        self.assertIn('(fn M.listPets [client: api.Client] -> (| [(| "1" :true "" :a)] nil)', text)
+        self.assertNotIn("@taro/schema", text)
+        self.assertEqual(run("lune", "run", ROOT / "cli.luau", "check", "a", cwd=self.directory).stderr, "")
+        self.assertEqual(taro("add", "api", "a").stdout, "a: 1 module, 1 function, no changes\n")
+        (self.directory / "old.json").write_text('{"swagger": "2.0", "paths": {}}')
+        (self.directory / "none.json").write_text('{"openapi": "3.0.0", "paths": {}}')
+        (self.directory / "bad.json").write_text("{")
+        (self.directory / "good.yaml").write_text(yaml)
+        (self.directory / "mine").mkdir()
+        (self.directory / "mine/pets.taro").write_text("(local x 1)\n")
+        for args, message in [
+            (["b"], "give the OpenAPI description, a file or its address, after the directory"),
+            (["b", "no.json"], "cannot read no.json"),
+            (["b", url + "/gone"], f"cannot get {url}/gone: 404 Not Found"),
+            (["b", "bad.json"], "bad.json is not JSON or YAML"),
+            (["b", "old.json"], "old.json is a Swagger 2 description; convert it to OpenAPI 3 first"),
+            (["b", "none.json"], "none.json has no endpoints"),
+            (["old.json", "good.yaml"], "old.json is a file; name a directory"),
+            (["mine", "good.yaml"], "mine/pets.taro was not written by taro add api; name another directory"),
+        ]:
+            with self.subTest(args=args):
+                result = taro("add", "api", *args, check=False)
+                self.assertEqual((result.returncode, result.stderr), (1, f"taro add api: {message}\n"))
+        self.assertEqual((self.directory / "mine/pets.taro").read_text(), "(local x 1)\n")
 
     def test_type_errors(self):
         for program in [

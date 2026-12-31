@@ -16,8 +16,9 @@ export type Host = {
 	evaluate: (source: string) -> any,
 	-- The Luau that a form compiles to, leaving the session as it is.
 	compile: (source: string) -> string,
-	-- Where line `line` of the chunk named `chunk` comes from, or nil for code that is not Taro's.
-	locate: (chunk: string, line: number) -> Place?,
+	-- The positions that line `line` of the chunk named `chunk` comes from, or none for code that
+	-- did not come from a file or an entry.
+	locate: (chunk: string, line: number) -> {Place},
 	-- Loads a module again, by path or by its value, and says what it did. nil if no loaded
 	-- module matches.
 	reload: (path: string?, value: any) -> string?,
@@ -42,24 +43,11 @@ local function isFunction(node: Node): boolean
 		and (head.value == "fn" or head.value == "hashfn" or head.value == "macro")
 end
 
-local function firstFunction(node: Node): Node?
-	if isFunction(node) then
-		return node
-	end
-	for _, item in node.items do
-		local found = firstFunction(item)
-		if found then
-			return found
-		end
-	end
-	return nil
-end
-
--- The function form at a position: the form that starts there, or the first function in it.
+-- The function form that starts at a position.
 local function functionAt(source: string, line: number, column: number): Node?
 	local function visit(node: Node): Node?
-		if node.line == line and node.column == column then
-			return firstFunction(node)
+		if node.line == line and node.column == column and isFunction(node) then
+			return node
 		end
 		for _, item in node.items do
 			local found = visit(item)
@@ -135,17 +123,19 @@ local function define(host: Host, name: string): Definition
 		return { doc = { name .. " is " .. (if value == nil then "nil" else "a " .. typeof(value)) } }
 	end
 	local chunk, line = debug.info(value :: (...any) -> ...any, "sl")
-	local place = host.locate(chunk, line)
-	if not place then
+	local places = host.locate(chunk, line)
+	if #places == 0 then
 		return { doc = { name .. " is a built-in function" } }
 	end
-	-- A module of Luau has no Taro forms to read.
-	local readable, form = pcall(functionAt, place.source, place.line, place.column)
-	if readable and form then
-		local usage, doc = describe(form)
-		return { usage = usage, doc = doc, place = place }
+	-- One of the positions is the function's, unless a macro made it or the module is Luau.
+	for _, place in places do
+		local readable, form = pcall(functionAt, place.source, place.line, place.column)
+		if readable and form then
+			local usage, doc = describe(form)
+			return { usage = usage, doc = doc, place = place }
+		end
 	end
-	return { doc = { name .. " is a function" }, place = place }
+	return { doc = { name .. " is a function" }, place = places[1] }
 end
 
 local function doc(host: Host, name: string): string
@@ -185,18 +175,23 @@ local function complete(host: Host, prefix: string): {string}
 		offer(name)
 	end
 	local base, separator = prefix:match("^(.*[^.:])([.:])[^.:]*$")
-	if base and isName(base) then
-		local evaluated, value = pcall(host.evaluate, base)
+	if base and separator and isName(base) then
+		local evaluated, value: any = pcall(host.evaluate, base)
 		if evaluated and type(value) == "string" and separator == ":" then
 			value = string
 		end
-		if evaluated and type(value) == "table" then
-			for key, item in value do
+		-- The value's own fields, then those of the tables its metatable falls back to.
+		local seen: {[any]: boolean} = {}
+		while evaluated and type(value) == "table" and not seen[value] do
+			seen[value] = true
+			for key, item in next, value do
 				if type(key) == "string" and key:match("^[A-Za-z_][A-Za-z_0-9%-?!]*$")
 					and (separator == "." or type(item) == "function") then
 					offer(base .. separator .. key)
 				end
 			end
+			local meta = (getmetatable :: (any) -> any)(value)
+			value = if type(meta) == "table" then rawget(meta, "__index") else nil
 		end
 	else
 		for name in host.state.bindings do

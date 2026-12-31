@@ -809,14 +809,26 @@ class CodegenTests(unittest.TestCase):
             b'(local M {})\n(fn M.double [x: number] -> number\n  "Twice x.\n   Always."\n  (* 2 x))\nM\n')
         (self.directory / "m.taro").write_bytes(b'(macro a [x] "Adds one." `(+ ,x 1))\n(macro b [x] x)\n(fn helper [] 5)\n')
         (self.directory / "plain.luau").write_bytes(b"return {\n\tup = function(s) return s:upper() end,\n}\n")
+        (self.directory / "table.taro").write_bytes(
+            b'{:first (fn [a] "First." a)\n :other (fn [y] "Other." (* 2 y)) :hash #(+ $ 1)}\n')
         inc = '(fn inc [x] "Adds one." (+ x 1))'
         self.repl([
-            "(local calc (require :./calc)) (local c (require :@taro/core)) (local plain (require :./plain))",
+            "(local calc (require :./calc)) (local c (require :@taro/core)) (local plain (require :./plain))"
+            " (local t (require :./table))",
             inc,
             "(local twice #(* $ 2))",
             "(import-macros {: a :a plus} :./m)",
             '(macros {:q (fn [y] "Q." y)})',
+            "(macro define [name] `(fn ,name [] 1))",
+            "(define made)",
         ], [
+            # Each function in a table has its own position, also when it does not start a line.
+            (",doc t.first", "(fn [a])\n  First."),
+            (",doc t.other", "(fn [y])\n  Other."),
+            (",find t.other", 'table.taro:2:9: :other (fn [y] "Other." (* 2 y)) :hash #(+ $ 1)}'),
+            (",doc t.hash", "#(+ $ 1)"),
+            (",doc made", "made is a function"),
+            (",find made", "repl:1:1: (define made)"),
             (",doc if", "(if test yes no), (if a x b y z)\n  Evaluates the branch after the first truthy test, "
                         "or the last one. Without an else, nil."),
             (",find if", "if is a form of the language; ,doc if describes it"),
@@ -844,11 +856,21 @@ class CodegenTests(unittest.TestCase):
             # A macro can be defined again, as a function can.
             ("(macro a [x] x)", "nil"),
             ("(a 5)", "5"),
+            (",compile (macro a [x] x)", "return nil"),
+            # An entry that fails to compile defines nothing.
+            ("(macro a [x] 0) (nope)", "repl:1:18: unknown name nope"),
+            ("(a 5)", "5"),
+            # A macro from an earlier entry reports the position of its call.
+            ("(macro bad [x] `(nope ,x))", "nil"),
+            ("(do (bad 1))", "repl:1:5: unknown name nope"),
         ])
 
     def test_repl_complete_and_compile(self):
         self.repl(["(local t {:name 1 :next-one (fn [] 1) :other 2 5 5})", '(local my-text "abc")', "(var n 1)",
-                   "(macro nope [x] x)"], [
+                   "(macro nope [x] x)",
+                   "(local object (setmetatable {:own 1} {:__index {:inherited (fn [] 1)}}))"], [
+            (",complete object:", "object:inherited"),
+            (",complete object.", "object.inherited object.own"),
             (",complete t.n", "t.name t.next-one"),
             (",complete t:n", "t:next-one"),
             (",complete my-text:up", "my-text:upper"),
@@ -894,6 +916,28 @@ class CodegenTests(unittest.TestCase):
             ("(require :./n)", "n.taro:1:1: broken"),
             ('(write "n.taro" "6")', ""),
             ("(require :./n)", "6"),
+            # A function from before a reload keeps its own positions.
+            ('(write "f.taro" "(local M {})\\n(fn M.g [] (error :old))\\nM")', ""),
+            ("(local {: g} (require :./f))", "nil"),
+            ('(write "f.taro" "(local M {})\\n(fn M.h [] 1)\\n\\n(fn M.g [] 2)\\nM")', ""),
+            (",reload ./f", "reloaded f.taro"),
+            ("(g)", "f.taro:2:12: old"),
+            (",find g", "f.taro:2:1: (fn M.g [] (error :old))"),
+            # Two modules can give the same table.
+            ('(write "again.taro" "(require :./f)")', ""),
+            ("(local again (require :./again))", "nil"),
+            (",reload ./again", "reloaded again.taro"),
+            ("(again.g)", "2"),
+            (",reload again", "several modules give this value: again.taro, f.taro; reload one by its path"),
+            (",reload ./f", "reloaded f.taro"),
+            ("(again.g)", "2"),
+            # A module's metatable goes with its contents.
+            ('(write "s.taro" "(setmetatable {:a 1} {:__newindex (fn [] (error :readonly)) :__index (fn [] :v1)})")', ""),
+            ("(local s (require :./s))", "nil"),
+            ('(write "s.taro" "(setmetatable {:a 2} {:__newindex (fn [] (error :readonly)) :__index (fn [] :v2)})")', ""),
+            (",reload s", "reloaded s.taro"),
+            ("(.. s.a s.other)", '"2v2"'),
+            (",reload true", "true is not a loaded module"),
             ("(macro w [x] x)", "nil"),
             (",reset now", ",reset takes nothing after it"),
             (",reset", ""),

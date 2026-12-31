@@ -89,7 +89,7 @@ A `@lune/...` require checks against the type definitions that `lune setup` writ
 | --- | --- |
 | `,doc name` | Show how to use a form, macro or function, and its docstring |
 | `,find name` | Show the position and first line of a function's or macro's definition |
-| `,complete prefix` | List the names that start with `prefix`: forms, macros, the session's names and globals. `t.na` lists fields of `t`, and `s:up` methods of `s` |
+| `,complete prefix` | List the names that start with `prefix`: forms, macros, the session's names and globals. `t.na` lists the fields of `t`, and `s:up` the methods of `s` |
 | `,compile form` | Show the Luau that a form compiles to, without running it. The form can span lines |
 | `,reload module` | Load a module again, by its path, such as `./calc`, or the name it is bound to |
 | `,reset` | Forget the session's names, macros and loaded modules |
@@ -106,7 +106,7 @@ local __taro_tmp1 = {}
 ...
 ```
 
-`,reload` changes the module's table in place, so every name bound to the table sees the new functions; a name bound to one of its functions keeps the old one. If the file does not load, the module stays as it was. The modules it requires are not loaded again. For a module of macros, run the `import-macros` again.
+`,reload` changes the module's table in place, so every name bound to the table sees the new functions; a name bound to one of its functions keeps the old one. If the file does not load, the module stays as it was. A function in the module that sets a field of the module's own table sets it in the new table, not in the one the names are bound to. The modules it requires are not loaded again. For a module of macros, run the `import-macros` again.
 
 ## Libraries
 

@@ -1388,13 +1388,17 @@ for _, target in targets do
 	table.insert(analyzerArgs, target)
 end
 -- Not process.exec: for a program that a signal ended, it gives the code 0 when the program wrote
--- nothing to standard error, as if every file passed. process.create gives 9.
+-- nothing to standard error, as if every file passed. process.create gives 9. It leaves standard
+-- input open, which luau-analyze does not read.
 local ok, analyzed = pcall(function(): {code: number, stdout: string, stderr: string}
 	local child = process.create("luau-analyze", analyzerArgs, { cwd = mirror })
 	-- Both at once, since a program that fills one pipe waits until it is read.
 	local errors: string? = nil
 	task.spawn(function()
-		errors = child.stderr:readToEnd()
+		local _, text = pcall(function(): string
+			return child.stderr:readToEnd()
+		end)
+		errors = tostring(text)
 	end)
 	local out = child.stdout:readToEnd()
 	local code = child:status().code

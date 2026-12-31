@@ -3523,7 +3523,36 @@ class CodegenTests(unittest.TestCase):
         for (call, kind, body), (_, _, given, sent, _) in zip(calls, seen, strict=True):
             with self.subTest(call=call):
                 self.assertEqual((given, json.loads(sent) if sent else sent), (kind, body))
+        # The place can be further down, and the choices in either order.
+        def deep(kind, of):
+            return record({"kind": {"enum": [kind]}, "items": record({"values": of}, "values")}, "kind", "items")
+
+        def rows(kind, of):
+            return record({"kind": {"enum": [kind]}, "items": {"type": "array", "items": record({"cells": of}, "cells")}}, "kind", "items")
+
+        operations = {}
+        for shape in [deep, rows]:
+            for name, options in [("list-first", [shape("list", texts), shape("map", words)]), ("map-first", [shape("map", words), shape("list", texts)])]:
+                operations[f"/nested/{shape.__name__}/{name}"] = {"post": operation(f"{shape.__name__}-{name}", record({"data": {"oneOf": options}}, "data"))}
+        (self.directory / "deep.json").write_text(json.dumps({"openapi": "3.1.0", "info": {}, "paths": operations}))
+        run("lune", "run", ROOT / "cli.luau", "add", "api", "out", "deep.json", cwd=self.directory)
+        head += "(local nested (require :./out/nested))\n"
+        calls, wrong = [], []
+        for order in ["list-first", "map-first"]:
+            for kind, value in [("list", "[]"), ("map", "{}")]:
+                calls.append((f"(nested.deep-{order} client {{:data {{:kind :{kind} :items {{:values {value}}}}}}})", {"kind": kind, "items": {"values": json.loads(value)}}))
+                calls.append((f"(nested.rows-{order} client {{:data {{:kind :{kind} :items [{{:cells {value}}}]}}}})", {"kind": kind, "items": [{"cells": json.loads(value)}]}))
+            for value in ['["x"]', "[42]"]:
+                wrong.append((f"(nested.deep-{order} client {{:data {{:kind :map :items {{:values {value}}}}}}})", "field :data :items :values is a table, got ["))
+                wrong.append((f"(nested.rows-{order} client {{:data {{:kind :map :items [{{:cells {value}}}]}}}})", "field :data :items :cells is a table, got ["))
+        target.write_text(head + "\n".join(call for call, _ in calls))
+        self.assertEqual(self.check(target), [])
+        seen.clear()
+        run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory)
+        self.assertEqual([json.loads(sent)["data"] for _, _, _, sent, _ in seen], [body for _, body in calls])
+
         for call, message in [
+            *wrong,
             ("(jobs.start client {:body {}})", "missing field :body :name, string"),
             ("(jobs.send client {:data {:kind :lst :items []}})", "field :data is"),
             ('(jobs.send client {:data {:kind :map :items ["x"]}})', "field :data :items is a table, got [string]"),

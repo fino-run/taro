@@ -268,29 +268,47 @@ local function converter(root: any, options: Options): Converter
 		return { type = "object", properties = properties, required = required, additionalProperties = additional }
 	end
 
-	-- The choices in the order for a type: one with a map in a field where another has an array comes
+	-- The choices in the order for a type: one with a map in a place where another has an array comes
 	-- first, since Luau gives an empty table there the type of the first, and `Exact` in lib/schema.taro
 	-- can tell only one with the type of a map from a table with something in it.
 	local function mapsFirst(choices: {any}): {any}
-		local maps: {{[string]: boolean}}, arrays: {[string]: boolean} = {}, {}
-		for i, choice in choices do
-			maps[i] = {}
-			local whole: any = resolve(choice)
-			whole = if type(whole) == "table" and not whole.anyOf and not whole.oneOf then merged({ allOf = { whole } }, 0) else nil
-			for name, given in if whole then whole.properties else {} :: {[string]: any} do
-				local field: any = resolve(given)
-				if type(field) == "table" and (field.type == "array" or field.items ~= nil) then
-					arrays[name] = true
-				elseif type(field) == "table" and field.type == "object" and next(field.properties or {}) == nil then
-					maps[i][name] = true
+		-- Where a schema has arrays and where maps, by the fields that lead there.
+		local function note(given: any, path: string, arrays: {[string]: boolean}, maps: {[string]: boolean}, depth: number)
+			local at: any = resolve(given)
+			if type(at) ~= "table" or depth > 6 then
+				return
+			end
+			for _, parts in { at.allOf, at.anyOf, at.oneOf } :: {any} do
+				for _, part in if type(parts) == "table" then parts else {} do
+					note(part, path, arrays, maps, depth + 1)
 				end
 			end
+			local kinds: {any} = if type(at.type) == "table" then at.type else { at.type }
+			if table.find(kinds, "array") or at.items ~= nil then
+				arrays[path] = true
+				note(at.items, path .. "/*", arrays, maps, depth + 1)
+			end
+			local fields: {[string]: any} = if type(at.properties) == "table" then at.properties else {}
+			if table.find(kinds, "object") and next(fields) == nil then
+				maps[path] = true
+				note(at.additionalProperties, path .. "/*", arrays, maps, depth + 1)
+			end
+			for name, field in fields do
+				note(field, path .. "/" .. name, arrays, maps, depth + 1)
+			end
+		end
+		local ofArrays: {{[string]: boolean}}, ofMaps: {{[string]: boolean}} = {}, {}
+		for i, choice in choices do
+			ofArrays[i], ofMaps[i] = {}, {}
+			note(choice, "", ofArrays[i], ofMaps[i], 0)
 		end
 		local first: {any}, rest: {any} = {}, {}
 		for i, choice in choices do
 			local mixed = false
-			for name in maps[i] do
-				mixed = mixed or arrays[name] == true
+			for other, arrays in ofArrays do
+				for path in arrays do
+					mixed = mixed or (other ~= i and ofMaps[i][path] == true)
+				end
 			end
 			table.insert(if mixed then first else rest, choice)
 		end

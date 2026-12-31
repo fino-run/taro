@@ -27,7 +27,7 @@ test("rejects with the reader's error", { skip }, async () => {
 });
 
 test("names the setting when the command is missing", async () => {
-  await assert.rejects(runFormatter(["taro-command-that-does-not-exist"], "(x)"), {
+  await assert.rejects(runFormatter(["taro-command-that-does-not-exist"], "(x)", { timeout: 1000 }), {
     message: "cannot run taro-command-that-does-not-exist: set taro.command to the Taro command line",
   });
 });

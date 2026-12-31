@@ -1,6 +1,6 @@
 # Taro for VS Code
 
-Syntax highlighting, formatting, bracket matching and comment toggling for [Taro](https://github.com/fino-run/taro) `.taro` files in [VS Code](https://code.visualstudio.com).
+Syntax highlighting, formatting, evaluation, bracket matching and comment toggling for [Taro](https://github.com/fino-run/taro) `.taro` files in [VS Code](https://code.visualstudio.com).
 
 ## Install
 
@@ -30,6 +30,17 @@ Format Document (and format on save, with `editor.formatOnSave`) runs `taro fmt 
 
 The command runs in the document's workspace folder. If the document does not parse, the formatter's error, such as `stdin:3:1: unclosed list, expected )`, is shown and the document is left as it is.
 
+## Evaluating code
+
+| Command | Key | Evaluates |
+| --- | --- | --- |
+| Taro: Evaluate Selection or Form | Ctrl+Enter | The selection, or the form that ends at, starts at or holds the cursor. Between top-level forms, the one before |
+| Taro: Evaluate Top-Level Form | Alt+Enter | The top-level form at the cursor |
+| Taro: Evaluate File | | The whole file |
+| Taro: Restart Session | | Nothing: it stops the session, and with it a program that does not end |
+
+The result is shown after the code, and an error at the end of its line, until the document changes or its tab is hidden. Both are also in the status bar for a moment, and in the Taro output channel with what the code prints. The code runs in a REPL session, `taro repl --json` with the command line of `taro.command`, started in the workspace folder by the first evaluation: a name defined by one evaluation is there for the next. Relative requires start from the file, and errors give positions in it. This needs a Taro later than 0.2.0.
+
 ## What it highlights
 
 | Source | Scope |
@@ -49,4 +60,4 @@ The grammar is a [TextMate grammar](https://macromates.com/manual/en/language_gr
 
 ## Tests
 
-`npm ci && npm test` runs the formatter through the repository's `cli.luau`, when [`lune`](https://github.com/lune-org/lune) is installed, and tokenizes example forms with [`vscode-textmate`](https://github.com/microsoft/vscode-textmate), the engine VS Code uses, and checks their scopes. It also checks that every `.taro` file under `examples/` and `bench/`, and every Taro block in the docs, tokenizes with no invalid token and every bracket closed. `./scripts/test.sh` runs these tests when `npm` is installed.
+`npm ci && npm test` runs the formatter and a session through the repository's `cli.luau`, when [`lune`](https://github.com/lune-org/lune) is installed, and tokenizes example forms with [`vscode-textmate`](https://github.com/microsoft/vscode-textmate), the engine VS Code uses, and checks their scopes. It also checks that every `.taro` file under `examples/` and `bench/`, and every Taro block in the docs, tokenizes with no invalid token and every bracket closed. `./scripts/test.sh` runs these tests when `npm` is installed.

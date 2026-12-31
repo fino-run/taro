@@ -124,11 +124,11 @@ See [Taro and Fennel](docs/fennel.md) for a form-by-form comparison with Fennel,
 
 ## Editor support
 
-[`editors/vscode`](editors/vscode) is a [VS Code](https://code.visualstudio.com) extension with a [TextMate grammar](https://macromates.com/manual/en/language_grammars) for syntax highlighting, formatting through `taro fmt`, bracket matching and comment toggling. See its README to install it from a checkout. `taro fmt` formats files in place, and `taro fmt -` formats standard input for editors that pipe through a command.
+[`editors/vscode`](editors/vscode) is a [VS Code](https://code.visualstudio.com) extension with a [TextMate grammar](https://macromates.com/manual/en/language_grammars) for syntax highlighting, formatting through `taro fmt`, evaluation in a REPL session, bracket matching and comment toggling. See its README to install it from a checkout. `taro fmt` formats files in place, and `taro fmt -` formats standard input for editors that pipe through a command.
 
 ## Roadmap
 
-[docs/roadmap.md](docs/roadmap.md) lists what is done and what comes next: REPL and editor support, then projects and libraries. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
+[docs/roadmap.md](docs/roadmap.md) lists what is done and what comes next. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
 
 ## Contributing
 

@@ -2,6 +2,24 @@
 // tested with plain Node.
 const { spawn } = require("node:child_process");
 
+/** The executable and the arguments of the `taro.command` setting. */
+function split(command) {
+  if (!Array.isArray(command) || command.length === 0) {
+    throw new Error("taro.command must be a non-empty array, such as [\"taro\"]");
+  }
+  const [executable, ...args] = command;
+  return [executable, args];
+}
+
+/** The error to show when `executable` does not start. */
+function startError(executable, error) {
+  return new Error(
+    error.code === "ENOENT"
+      ? `cannot run ${executable}: set taro.command to the Taro command line`
+      : `cannot run ${executable}: ${error.message}`,
+  );
+}
+
 /**
  * Formats `text` with `command` followed by `fmt -`.
  * @param {string[]} command The executable and any arguments before `fmt`, such as
@@ -13,11 +31,7 @@ const { spawn } = require("node:child_process");
  */
 function runFormatter(command, text, options = {}) {
   return new Promise((resolve, reject) => {
-    if (!Array.isArray(command) || command.length === 0) {
-      reject(new Error("taro.command must be a non-empty array, such as [\"taro\"]"));
-      return;
-    }
-    const [executable, ...args] = command;
+    const [executable, args] = split(command);
     const child = spawn(executable, [...args, "fmt", "-"], {
       cwd: options.cwd,
       timeout: options.timeout ?? 10000,
@@ -27,13 +41,7 @@ function runFormatter(command, text, options = {}) {
     const stderr = [];
     child.stdout.on("data", (chunk) => stdout.push(chunk));
     child.stderr.on("data", (chunk) => stderr.push(chunk));
-    child.on("error", (error) => {
-      reject(new Error(
-        error.code === "ENOENT"
-          ? `cannot run ${executable}: set taro.command to the Taro command line`
-          : `cannot run ${executable}: ${error.message}`,
-      ));
-    });
+    child.on("error", (error) => reject(startError(executable, error)));
     child.on("close", (code, signal) => {
       if (code === 0) {
         resolve(Buffer.concat(stdout).toString("utf8"));
@@ -47,4 +55,4 @@ function runFormatter(command, text, options = {}) {
   });
 }
 
-module.exports = { runFormatter };
+module.exports = { runFormatter, split, startError };

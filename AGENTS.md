@@ -43,11 +43,11 @@ Each row is a guess that fails, or fails confusingly, today. Remove a row when t
 
 - A dispatched builder does not claim, push or publish. It implements in the worktree it was given and returns the result. The owner or dispatching parent holds the claim and publishes the commits.
 - Keep each branch and pull request to its issue. File a new issue for anything else you find.
-- Update the pull request body when the plan changes. Mark it ready only when the checks below pass.
+- Update the pull request body when the plan changes. Mark it ready when the [checks](#checks-before-every-push) pass. Ready means that it wants a [review](#review).
 - Label a pull request that is waiting: `blocked`, `needs-decision` for the maintainer, or `waiting on CI`. Remove the label when the wait ends.
 - Pull requests are squash merged. The pull request title becomes the commit subject on `main`, and release-please writes `CHANGELOG.md` from it. Do not edit `CHANGELOG.md` or version numbers.
-- The maintainer decides when to merge. Do not merge your own pull request unless the maintainer asks or the next rule allows it.
-- For now, a pull request can merge without a separate go-ahead, and without waiting for CI, when it has passed the [checks](#checks-before-every-push) locally and [review](#review). A CI failure that the change causes still blocks it. A breaking one also needs the `!` marker in its title and a body that says what to use instead. A pull request from an outside contributor, an open API or language decision, a release pull request and everything under [Ask first](#ask-first) still wait for the maintainer.
+- The author merges a pull request once its head commit is [approved](#review), without a separate go-ahead and, for now, without waiting for CI. A CI failure that the change causes still blocks it. A breaking change also needs the `!` marker in its title and a body that says what to use instead.
+- A pull request from an outside contributor, an open API or language decision, a release pull request and everything under [Ask first](#ask-first) wait for the maintainer, approved or not.
 
 ## Commit style
 
@@ -99,18 +99,27 @@ These apply to commits, pull requests, issues, the README, docs and code comment
 
 ## Review
 
-- An independent reviewer checks every pull request at its exact head, from a clean detached worktree. [Review procedure](CONTRIBUTING.md#request-review)
-- Record each round on the pull request: diff base, reviewed head, findings or clearance, and the local check results.
-- P0, P1 and P2 findings block the merge. Fix them and review the new head.
-- The owner may waive a P3 finding. Record each waived finding and the reason on the pull request.
-- Example scripts and documentation are held to correctness and clarity, not to library-grade input hardening. Say so when waiving such a finding.
+- The reviewer is an independent session, not the author, and reviews every ready pull request at its exact head. [Review procedure](CONTRIBUTING.md#request-review)
+- The reviewer posts one comment for each round. Its first line is the verdict, with the full commit SHA:
+
+  ```text
+  Review: approved <commit sha>
+  Review: changes requested <commit sha>
+  ```
+
+- A verdict counts only when it comes from the maintainer's account and names the current head. The author never posts one on their own pull request.
+- After `changes requested`, make each change or reply with the argument against it, then ask for another review. Repeat until the pull request is approved.
+- An approval covers one commit. Any commit after it, a merge of `main` included, needs a new review.
+- P0, P1 and P2 findings block approval. The author may decline a P3 finding with a reason on the pull request.
+- After three rounds on the same point, add the `needs-decision` label and leave the pull request for the maintainer.
+- Example scripts and documentation are held to correctness and clarity, not to library-grade input hardening.
 
 ## Roles
 
-- **Maintainer.** Sets direction, approves releases and repository settings, and decides merges, apart from those [allowed for now](#issues-branches-and-pull-requests).
-- **Owner.** Scopes issues, assigns work, resolves review findings and recommends merges.
+- **Maintainer.** Sets direction, approves releases and repository settings, and decides the merges that [wait for the maintainer](#issues-branches-and-pull-requests).
+- **Owner.** Scopes issues, assigns work, answers review findings and merges once approved.
 - **Builder.** Implements one scoped issue on its branch and returns the result to the owner. [Handoff procedure](CONTRIBUTING.md#hand-off-an-assigned-implementation-issue)
-- **Reviewer.** Reviews a pinned head read-only and reports findings or a clearance.
+- **Reviewer.** Reviews a pinned head read-only and posts the verdict.
 
 ## Ask first
 

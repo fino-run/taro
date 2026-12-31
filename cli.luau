@@ -459,8 +459,8 @@ if json then
 	local function unavailable()
 		error("standard input holds the editor's requests", 2)
 	end
-	-- Macros run with this script's globals, and loaded code gets the same two functions.
-	local globals: any = (getfenv :: any)(0)
+	-- Macros run with this script's globals, and loaded code gets the same two functions. The
+	-- globals are set by code that assigns them, since getfenv would turn off Luau's fast calls.
 	for name, stream in { print = printed.out, warn = printed.err } do
 		printers[name] = function(...: any)
 			local shown: {string} = {}
@@ -469,8 +469,8 @@ if json then
 			end
 			table.insert(stream, table.concat(shown, " ") .. "\n")
 		end
-		globals[name] = printers[name]
 	end
+	luau.load("print, warn = ...", { debugName = "taro" })(printers.print, printers.warn)
 	local terminal: any = table.clone(stdio :: any)
 	terminal.write, terminal.ewrite = push(printed.out), push(printed.err)
 	terminal.readLine, terminal.readToEnd, terminal.prompt = unavailable, unavailable, unavailable
@@ -568,31 +568,52 @@ local function runtimeNames(names: {[string]: any}, from: string): {[string]: an
 	return names
 end
 
--- Loads the Luau that Taro compiled, with `names` in scope. Code with an environment of its own
--- loses Luau's fast calls of built-in functions, and Lune does not compile it to native code, so
--- the names are locals around the code instead. They are outside a function that holds the code,
--- since a function has at most 200 locals. Taro code cannot assign a global, so files stay
--- separate. `interpreted` skips the native code, which takes a few milliseconds to compile.
+-- Loads the Luau that Taro compiled, with `names` in scope, for one run. Code with an environment
+-- of its own loses Luau's fast calls of built-in functions, and Lune does not compile it to native
+-- code, so the names are locals at the top of the code instead. It takes their values from an
+-- entry in _G that is gone before the program's first statement runs: `...` holds the program's
+-- arguments, and a function around the code would change which closures Luau shares.
+-- Taro code cannot assign a global, so files stay separate. `interpreted` skips the native code,
+-- which takes a few milliseconds to compile.
+local handedOver = 0
 local function loadCompiled(code: string, debugName: string, names: {[string]: any}, interpreted: boolean?): (...any) -> ...any
-	if code:find("%f[%w_][gs]etfenv%f[^%w_]") then
-		-- The code can read or replace its environment, so it gets one.
-		return luau.load(code, { debugName = debugName, environment = names })
+	local function uses(name: string): boolean
+		return code:find("%f[%w_]" .. name .. "%f[^%w_]") ~= nil
 	end
 	local keys: {string} = {}
 	local values: {any} = {}
 	for key, value in names do
-		table.insert(keys, key)
-		table.insert(values, value)
+		if uses(key) then
+			table.insert(keys, key)
+			table.insert(values, value)
+		end
 	end
-	-- After --!strict and --!native, which Luau reads only at the start, and on the line of the
-	-- first statement, so that the source map's lines hold.
-	local start = 1
-	while code:sub(start, start + 2) == "--!" do
-		start = (code:find("\n", start, true) or #code) + 1
+	-- Code that names getfenv or setfenv can read or replace its environment, so it gets one.
+	if not uses("getfenv") and not uses("setfenv") and not table.isfrozen(_G) then
+		if #keys == 0 then
+			return luau.load(code, { debugName = debugName, codegenEnabled = not interpreted })
+		end
+		handedOver += 1
+		local entry = "taro#" .. handedOver
+		-- After --!strict and --!native, which Luau reads only at the start, and on the line of
+		-- the first statement, so that the source map's lines hold.
+		local start = 1
+		while code:sub(start, start + 2) == "--!" do
+			start = (code:find("\n", start, true) or #code) + 1
+		end
+		local prefixed = ("%slocal %s = rawget(_G, %q)(); "):format(code:sub(1, start - 1), table.concat(keys, ", "), entry)
+			.. code:sub(start)
+		local fits, chunk = pcall(luau.load, prefixed, { debugName = debugName, codegenEnabled = not interpreted })
+		if fits then
+			rawset(_G, entry, function(): ...any
+				rawset(_G, entry, nil)
+				return table.unpack(values)
+			end)
+			return chunk
+		end
+		-- The code has as many locals as a function can hold, or an error that it has without them.
 	end
-	local wrapped = code:sub(1, start - 1) .. "local " .. table.concat(keys, ", ") .. " = ...; return function(...) "
-		.. code:sub(start) .. "\nend"
-	return luau.load(wrapped, { debugName = debugName, codegenEnabled = not interpreted })(table.unpack(values))
+	return luau.load(code, { debugName = debugName, environment = names })
 end
 
 -- The globals that -i gives the program: `lines`, the lines of standard input.

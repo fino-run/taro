@@ -211,7 +211,7 @@ class CodegenTests(unittest.TestCase):
               (case xs (where [x _] (= 3 ((fn [xs: number] (+ x xs)) 2))) x _ 0))
             (print (total [4 5]) (first [1 9]))
         """)
-        errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stdout
+        errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
         self.assertNotIn("TypeError", errors)
         self.assertEqual(run("luau", target).stdout.split(), ["9", "1"])
 

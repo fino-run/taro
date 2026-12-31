@@ -14,7 +14,7 @@ export type Session = {
 	-- same macros.
 	modules: {[string]: {[string]: any}},
 	-- Expands the macros in a form, while a macro call is being expanded.
-	expand: ((Node) -> Node)?,
+	expand: ((any) -> Node)?,
 }
 
 -- Raised by assert-compile; the compiler reports `message` as written.
@@ -55,7 +55,8 @@ local function isNode(value: any): boolean
 end
 
 -- A form, or a table a macro built as one, which may leave out `items` and hold plain values.
--- The compiler checks and completes such a table when the macro returns.
+-- The compiler checks and completes such a table when the macro returns it or passes it to
+-- macroexpand.
 local function isForm(value: any): boolean
 	return type(value) == "table" and type(value.kind) == "string"
 end
@@ -285,7 +286,7 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		if not expander then
 			error("macroexpand is only available while a macro call is expanded", 0)
 		end
-		return if isNode(form) then expander(form) else form
+		return if isForm(form) then expander(form) else form
 	end
 
 	local byName: {[string]: any} = {

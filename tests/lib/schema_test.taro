@@ -216,6 +216,23 @@ at.y: not a field of this table"
   (assert-eq [{:path [:y] :message "not a field of this table"}] (s.problems Closed {:x 1 :y 3}))
   (assert-eq [] (s.problems Closed {:x 1})))
 
+(deftest generated-items-are-not-members-that-are-nil
+  (defschema Nothing nil)
+  (defschema Holder (| Nothing {:next Holder} [int]))
+  (defschema Present (where [(| Nothing int)] {:min 2 :max 2}))
+  (defschema Nested (where [(| Nothing (| Nothing Holder))] {:min 1}))
+  (defschema Lookup {[(| Nothing string)] (| Nothing int)})
+  (for [seed 1 60]
+    (let [present (s.generate Present seed)]
+      (assert-eq 2 (# present))
+      (assert-eq [] (s.problems Present present)))
+    (assert-eq [] (s.problems Nested (s.generate Nested seed)))
+    (assert-eq [] (s.problems Lookup (s.generate Lookup seed))))
+  (defschema Hollow (where [(| Nothing (| Nothing nil))] {:min 1}))
+  (local (ok message) (pcall s.generate Hollow 1))
+  (assert-not ok)
+  (assert-eq "generate: Hollow needs an array with items, and an item can only be nil" (tostring message)))
+
 (deftest generated-arrays-have-no-holes
   (defschema Pair (where [int?] {:min 2 :max 2}))
   (defschema Maybe int?)

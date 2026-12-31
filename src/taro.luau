@@ -1684,6 +1684,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for i, text in paths do
 				codes[i] = "((" .. codes[i] .. " :: any) :: " .. text .. ")"
 			end
+			-- Luau gives a parameter without a type the type unknown, and rejects most of what the
+			-- literal does with it. Where no argument says the type, it is `any`.
+			local function open(form: Node)
+				if generics[form.value] and not found[form.value] then
+					found[form.value] = { text = "any" }
+				end
+				for _, item in form.items do
+					open(item)
+				end
+			end
+			for _, literal in literalAt do
+				for position, parameter in literal.given do
+					local form = literal.wanted[position]
+					if form and not parameter.type and not parameter.rest then
+						open(form)
+					end
+				end
+			end
 			for i, literal in literalAt do
 				local texts: {[Node]: string} = {}
 				local all, at = true, 1

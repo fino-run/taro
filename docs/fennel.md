@@ -20,7 +20,7 @@ Taro borrows [Fennel](https://fennel-lang.org)'s syntax and most of its core for
 | Native code | No | `@native` and `(native)` |
 | Compile and run | `fennel file.fnl` | `taro file.taro` |
 | Compile only | `fennel --compile file.fnl` | `taro -c file.taro` or `taro --compile file.taro` |
-| REPL | `fennel`, with completion and `,` commands | `taro` or `taro repl`, without completion or commands |
+| REPL | `fennel`, with completion and `,` commands | `taro` or `taro repl`, with [`,` commands](reference.md#repl-commands) and no completion by Tab |
 | Error positions | Compile errors at source lines | Compile errors and `check` diagnostics at source line and column; runtime errors from running a file at source lines |
 | Multi-file builds | Per file, `--require-as-include` | `taro build src -o out` |
 | Macros at compile time | Sandboxed compiler environment | `loadstring` in the host, with a fixed set of helpers |

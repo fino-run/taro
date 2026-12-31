@@ -4,6 +4,7 @@ local process = require("@lune/process")
 local stdio = require("@lune/stdio")
 local taro = require("./src/taro")
 local Format = require("./src/format")
+local Repl = require("./src/repl")
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.1.0" -- x-release-please-version
@@ -298,8 +299,9 @@ local function readModule(required: string, from: string): (string, string)
 	return error("cannot find " .. base .. ".taro", 0)
 end
 
--- Raises "path:line:column: message" on a read or compile error.
-local function compile(path: string): (string, any)
+-- The Luau of a file, its source map and its source. Raises "path:line:column: message" on a
+-- read or compile error.
+local function compile(path: string): (string, any, string)
 	local readable, source = pcall(function(): string
 		if isLibrary(path) then
 			return library(path) or error("no such library", 0)
@@ -310,13 +312,14 @@ local function compile(path: string): (string, any)
 		error(path .. ": " .. tostring(source):split("\n")[1], 0)
 	end
 	local tasks = path:match("[^/]+$") == "tasks.taro"
-	return taro.compileWithMap(source, path, {
+	local code, map = taro.compileWithMap(source, path, {
 		native = native,
 		readModule = readModule,
 		requires = if tasks then taskRequires else luneLibraries,
 		macros = if tasks then { "@taro/task" } else nil,
 		globals = inputNames,
 	})
+	return code, map, source
 end
 
 local function attempt<T...>(f: () -> T..., cleanup: (() -> ())?): T...
@@ -352,18 +355,24 @@ end
 local loaded: {[string]: any} = {}
 local loading: {[string]: boolean} = {}
 local maps: {[string]: any} = {}
+-- The source of each loaded chunk, by its name, for the REPL's ,doc and ,find.
+local loadedSources: {[string]: string} = {}
 local loadFile: (string, boolean?) -> (...any) -> ...any
+
+-- The path of the .taro or .luau module that a require names, or nil if there is none.
+local function modulePath(from: string, required: string): string?
+	if isLibrary(required) then
+		return if library(required) then required else nil
+	end
+	return resolve(from, required)
+end
 
 local function requireFrom(from: string): (string) -> any
 	return function(required: string): any
-		local path: string?
-		if isLibrary(required) then
-			path = if library(required) then required else nil
-		elseif required:match("^%.%.?/") or required:match("^@self/") then
-			path = resolve(from, required)
-		else
+		if not (isLibrary(required) or required:match("^%.%.?/") or required:match("^@self/")) then
 			return require(required)
 		end
+		local path = modulePath(from, required)
 		if not path then
 			error(("%s: cannot find module %s"):format(from, required), 2)
 		end
@@ -373,8 +382,13 @@ local function requireFrom(from: string): (string) -> any
 				error(("%s: require cycle through %s"):format(from, path), 2)
 			end
 			loading[path] = true
-			local result = loadFile(path)()
+			local ran, result = pcall(function(): any
+				return (loadFile(path)())
+			end)
 			loading[path] = nil
+			if not ran then
+				error(result, 0)
+			end
 			loaded[path] = if result == nil then true else result
 		end
 		return loaded[path]
@@ -424,11 +438,10 @@ end
 loadFile = function(path: string, script: boolean?): (...any) -> ...any
 	local code: string
 	if isTaro(path) or (script and not path:match("%.luau?$")) then
-		local map
-		code, map = compile(path)
-		maps[path] = map
+		code, maps[path], loadedSources[path] = compile(path)
 	else
 		code = fs.readFile(path)
+		loadedSources[path] = code
 	end
 	local environment = runtimeGlobals(if script then inputGlobals() else {}, path)
 	-- "=" shows the rest as it is. Without it, Luau shows a name that starts with "@", such as
@@ -471,7 +484,92 @@ if command == "repl" then
 	local state: taro.Repl = { bindings = {}, macros = {} }
 	local environment = runtimeGlobals({ __taro_repl = {} }, "repl")
 	local inputs = 0
-	stdio.write("Taro " .. version .. " (Ctrl-D to exit)\n")
+	-- Compiles an entry and gives a function that runs it. Each has its own chunk name, since a
+	-- later entry can call a function from an earlier one. locateError shows them all as "repl".
+	local function enter(source: string): () -> ...any
+		local code, map = taro.compileWithMap(source, "repl",
+			{ native = native, readModule = readModule, repl = state, requires = luneLibraries })
+		inputs += 1
+		local name = "repl#" .. inputs
+		maps[name], loadedSources[name] = map, source
+		return luau.load(code, { debugName = name, environment = environment })
+	end
+	local names = taro.globalNames()
+	for name in luneLibraries do
+		table.insert(names, name)
+	end
+	local host: Repl.Host = {
+		state = state,
+		globals = names,
+		evaluate = function(source: string): any
+			return (enter(source)())
+		end,
+		compile = function(source: string): string
+			return (taro.compile(source, "repl", {
+				native = native,
+				readModule = readModule,
+				repl = { bindings = state.bindings, macros = state.macros, preview = true },
+				requires = luneLibraries,
+			}))
+		end,
+		locate = function(chunk: string, line: number): Repl.Place?
+			local name = chunk:match('^%[string "(.*)"%]$')
+			local source = if name then loadedSources[name] else nil
+			if not name or not source then
+				return nil
+			end
+			local map = maps[name]
+			local path = name:gsub("^repl#%d+$", "repl")
+			if not map then
+				return { path = path, source = source, line = line, column = 1 }
+			end
+			local sourceLine, sourceColumn = taro.locate(map, line, 1)
+			return if sourceLine
+				then { path = path, source = source, line = sourceLine, column = sourceColumn :: number }
+				else nil
+		end,
+		reload = function(path: string?, value: any): string?
+			local file = if path then modulePath("repl", path) else nil
+			if not path then
+				for name, module in loaded do
+					if module == value then
+						file = name
+					end
+				end
+			end
+			if not file or loaded[file] == nil then
+				return nil
+			end
+			assert(file)
+			local old, map, source = loaded[file], maps[file], loadedSources[file]
+			local ran, new = pcall(function(): any
+				return (loadFile(file)())
+			end)
+			if not ran then
+				-- The module that is loaded stays, with its own positions.
+				local problem = locateError(tostring(new), maps)
+				maps[file], loadedSources[file] = map, source
+				error(problem, 0)
+			end
+			if type(old) == "table" and type(new) == "table" and not table.isfrozen(old) then
+				-- Names bound to the module's table see what the new one holds.
+				table.clear(old)
+				for key, item in new do
+					old[key] = item
+				end
+				return "reloaded " .. file
+			end
+			loaded[file] = if new == nil then true else new
+			return "reloaded " .. file .. "; require it again to use the new value"
+		end,
+		reset = function()
+			table.clear(state.bindings)
+			table.clear(state.macros)
+			table.clear(loaded)
+			environment.__taro_repl = {}
+		end,
+	}
+	stdio.write("Taro " .. version .. " (Ctrl-D to exit, ,help for commands)\n")
 	local buffer = ""
 	while true do
 		stdio.write(if buffer == "" then "taro> " else "  ... ")
@@ -486,24 +584,29 @@ if command == "repl" then
 			buffer = ""
 			continue
 		end
-		local compiled, code, map = pcall(taro.compileWithMap, buffer, "repl",
-			{ native = native, readModule = readModule, repl = state, requires = luneLibraries })
-		if not compiled and incomplete(tostring(code)) then
+		if Repl.parse(buffer) then
+			local ran, text = pcall(Repl.run, host, buffer)
+			if not ran and Repl.parse(buffer) == "compile" and incomplete(tostring(text)) then
+				continue
+			end
+			buffer = ""
+			if not ran then
+				stdio.ewrite(locateError(tostring(text), maps) .. "\n")
+			elseif text then
+				stdio.write(text .. "\n")
+			end
+			continue
+		end
+		local compiled, chunk = pcall(enter, buffer)
+		if not compiled and incomplete(tostring(chunk)) then
 			continue
 		end
 		buffer = ""
 		if not compiled then
-			stdio.ewrite(tostring(code) .. "\n")
+			stdio.ewrite(tostring(chunk) .. "\n")
 			continue
 		end
-		-- Each input has its own chunk name, since a later input can call a function from an
-		-- earlier one. locateError shows them all as "repl".
-		inputs += 1
-		local name = "repl#" .. inputs
-		maps[name] = map
-		local results = table.pack(pcall(function()
-			return luau.load(code, { debugName = name, environment = environment })()
-		end))
+		local results = table.pack(pcall(chunk))
 		if not results[1] then
 			stdio.ewrite(locateError(tostring(results[2]), maps) .. "\n")
 		elseif results.n > 1 then

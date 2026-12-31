@@ -73,7 +73,7 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 
 `-e` runs as `run` does, with relative requires resolved from the current directory. Errors read `-e:line:column`; nothing is printed when the code returns no values or only `nil`.
 
-`repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. Ctrl-D ends the session. The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names.
+`repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. A macro can be defined again, as a function can. Ctrl-D ends the session. An entry that starts with a comma is a command; see [REPL commands](#repl-commands). The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names. With `preview = true` in the table, an entry compiles as a module that can use the session's names, and changes nothing in the session.
 
 `fmt` keeps comments and line breaks as written, except line breaks before a closing bracket. It indents each line by the forms open at its start: two spaces for the body of `fn`, `let`, `when`, `each`, `case`, `local` and other binding and body forms, aligned with the first argument for a call or `if` whose first argument is on the head's line, and one column inside `[` and `{`. It puts one space between tokens on a line, moves closing brackets at the start of a line to the end of the line before, and keeps at most one blank line in a row. Strings are kept verbatim. A file the reader rejects is reported and left unchanged.
 
@@ -82,6 +82,31 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary `.taro-check` directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory sits in the deepest directory that holds all of those modules, so `.luaurc` files there and above apply. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is `luau-analyze`'s.
 
 A `@lune/...` require checks against the type definitions that `lune setup` writes to `~/.lune/.typedefs/<version>`, for the Lune version running `taro`. `check` runs `lune setup` if they are missing, copies them into `.taro-check/.lune`, and points a `.luaurc` alias there.
+
+### REPL commands
+
+| Command | Effect |
+| --- | --- |
+| `,doc name` | Show how to use a form, macro or function, and its docstring |
+| `,find name` | Show the position and first line of a function's or macro's definition |
+| `,complete prefix` | List the names that start with `prefix`: forms, macros, the session's names and globals. `t.na` lists fields of `t`, and `s:up` methods of `s` |
+| `,compile form` | Show the Luau that a form compiles to, without running it. The form can span lines |
+| `,reload module` | Load a module again, by its path, such as `./calc`, or the name it is bound to |
+| `,reset` | Forget the session's names, macros and loaded modules |
+| `,help` | List the commands |
+
+```text
+taro> (local c (require :@taro/core))
+nil
+taro> ,doc c.map
+(fn map<T,U> [f: (-> [T] U) xs: [T]] -> [U])
+  An array of (f x) for each x in xs.
+taro> ,compile (icollect [_ x (ipairs [1 2])] (* x x))
+local __taro_tmp1 = {}
+...
+```
+
+`,reload` changes the module's table in place, so every name bound to the table sees the new functions; a name bound to one of its functions keeps the old one. If the file does not load, the module stays as it was. The modules it requires are not loaded again. For a module of macros, run the `import-macros` again.
 
 ## Libraries
 

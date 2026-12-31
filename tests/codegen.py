@@ -792,6 +792,115 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(taro("-e", "(fs.isFile :cli.luau)").stdout, "true\n")
         self.assertIn("taro> true\n", taro("repl", input="(fs.isFile :cli.luau)\n").stdout)
 
+    def repl(self, setup, expected):
+        """Runs the `setup` entries in self.directory, then checks what each entry of `expected`,
+        a list of (entry, output) pairs, prints on standard output or standard error."""
+        entries = [*setup, *(entry for entry, _ in expected)]
+        result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), "repl"], cwd=self.directory, text=True, check=True,
+                                input="".join(entry + "\n" for entry in entries), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        shown = result.stdout.replace("  ... ", "").split("taro> ")[1:-1]
+        self.assertEqual(len(shown), len(entries), result.stdout)
+        for (entry, output), actual in zip(expected, shown[len(setup):]):
+            with self.subTest(entry):
+                self.assertEqual(actual.rstrip("\n"), output)
+
+    def test_repl_doc_and_find(self):
+        (self.directory / "calc.taro").write_bytes(
+            b'(local M {})\n(fn M.double [x: number] -> number\n  "Twice x.\n   Always."\n  (* 2 x))\nM\n')
+        (self.directory / "m.taro").write_bytes(b'(macro a [x] "Adds one." `(+ ,x 1))\n(macro b [x] x)\n(fn helper [] 5)\n')
+        (self.directory / "plain.luau").write_bytes(b"return {\n\tup = function(s) return s:upper() end,\n}\n")
+        inc = '(fn inc [x] "Adds one." (+ x 1))'
+        self.repl([
+            "(local calc (require :./calc)) (local c (require :@taro/core)) (local plain (require :./plain))",
+            inc,
+            "(local twice #(* $ 2))",
+            "(import-macros {: a :a plus} :./m)",
+            '(macros {:q (fn [y] "Q." y)})',
+        ], [
+            (",doc if", "(if test yes no), (if a x b y z)\n  Evaluates the branch after the first truthy test, "
+                        "or the last one. Without an else, nil."),
+            (",find if", "if is a form of the language; ,doc if describes it"),
+            (",doc calc.double", "(fn M.double [x: number] -> number)\n  Twice x.\n  Always."),
+            (",find calc.double", "calc.taro:2:1: (fn M.double [x: number] -> number"),
+            (",doc c.inc", "(fn inc [x: number] -> number)\n  x plus 1."),
+            (",doc inc", "(fn inc [x])\n  Adds one."),
+            (",find inc", "repl:1:1: " + inc),
+            (",doc twice", "#(* $ 2)"),
+            (",doc plus", "(macro a [x])\n  Adds one."),
+            (",find plus", 'm.taro:1:1: (macro a [x] "Adds one." `(+ ,x 1))'),
+            (",doc q", "(macro q [y])\n  Q."),
+            (",doc plain.up", "plain.up is a function"),
+            (",find plain.up", "plain.luau:2:1: up = function(s) return s:upper() end,"),
+            (",doc string.upper", "string.upper is a built-in function"),
+            (",find fs.readFile", "no definition found for fs.readFile"),
+            (",doc calc", "calc is a table"),
+            (",doc nope", "repl:1:1: unknown name nope"),
+            (",doc", ",doc expects a name; ,help lists the commands"),
+            (",doc (f)", ",doc expects a name; ,help lists the commands"),
+            (",nope", "unknown command ,nope; ,help lists the commands"),
+            # Only the macros an import names, and none of the module's other names, are in scope.
+            ("(b 1)", "repl:1:2: unknown name b"),
+            ("(helper)", "repl:1:2: unknown name helper"),
+            # A macro can be defined again, as a function can.
+            ("(macro a [x] x)", "nil"),
+            ("(a 5)", "5"),
+        ])
+
+    def test_repl_complete_and_compile(self):
+        self.repl(["(local t {:name 1 :next-one (fn [] 1) :other 2 5 5})", '(local my-text "abc")', "(var n 1)",
+                   "(macro nope [x] x)"], [
+            (",complete t.n", "t.name t.next-one"),
+            (",complete t:n", "t:next-one"),
+            (",complete my-text:up", "my-text:upper"),
+            (",complete my", "my-text"),
+            (",complete math.f", "math.floor math.fmod math.frexp"),
+            (",complete no", "nope not not="),
+            (",complete datet", "datetime"),
+            (",complete zzz", ""),
+            (",complete zzz.a", ""),
+            (",compile (set n (+ n 1))", "n = (n + 1)\nreturn nil"),
+            ("n", "1"),
+        ])
+        # A form can take several lines, and errors keep the columns of the input.
+        result = run("lune", "run", "cli.luau", "repl", input=",compile (+ 1\n2)\n,compile (foo)\n(+ 1 2)\n")
+        self.assertIn("taro>   ... return (1 + 2)\n", result.stdout)
+        self.assertIn("taro> 3\n", result.stdout)
+        self.assertEqual(result.stderr, "repl:1:11: unknown name foo\n")
+
+    def test_repl_reload_and_reset(self):
+        # The program rewrites its own modules, so one session sees each version.
+        write = "(fn write [name text] (fs.writeFile name text))"
+        first = '(write "m.taro" "(local M {}) (fn M.f [] 1) (fn M.old [] 0) M")'
+        self.repl([write, first, "(local m (require :./m))", "(local same m)",
+                   '(write "m.taro" "(local M {})\\n(fn M.f [] (error :two))\\nM")'], [
+            ("(m.f)", "1"),
+            (",reload m", "reloaded m.taro"),
+            ("(= m same)", "true"),
+            ("m.old", "nil"),
+            ("(m.f)", "m.taro:2:12: two"),
+            # A module that fails to load again stays as it was, with its own positions.
+            ('(write "m.taro" "\\n\\n(error :three)")', ""),
+            (",reload ./m", "m.taro:3:1: three"),
+            ("(m.f)", "m.taro:2:12: two"),
+            ('(write "m.taro" "(+ 1")', ""),
+            (",reload m", "m.taro:1:1: unclosed list, expected )"),
+            ('(write "m.taro" "5")', ""),
+            (",reload m", "reloaded m.taro; require it again to use the new value"),
+            ("(require :./m)", "5"),
+            (",reload ./other", "./other is not a loaded module"),
+            (",reload write", "write is not a loaded module"),
+            # A module that failed to load can be required again once it is fixed.
+            ('(write "n.taro" "(error :broken)")', ""),
+            ("(require :./n)", "n.taro:1:1: broken"),
+            ('(write "n.taro" "6")', ""),
+            ("(require :./n)", "6"),
+            ("(macro w [x] x)", "nil"),
+            (",reset now", ",reset takes nothing after it"),
+            (",reset", ""),
+            ("m", "repl:1:1: unknown name m"),
+            ("(w 1)", "repl:1:2: unknown name w"),
+        ])
+
     def test_repl(self):
         session = (
             "(var n 0)\n"

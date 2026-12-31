@@ -1,6 +1,7 @@
 """End-to-end checks against the Luau analyzer and native backend."""
 
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -589,6 +590,57 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("shapes/init.taro:1:9:", result.stderr)
         self.assertFalse(broken.exists())
+
+    def test_script_arguments(self):
+        src = self.directory / "src"
+        src.mkdir()
+        main = src / "main.taro"
+        main.write_text(
+            '(local {: script-args} (require :@taro/script))\n'
+            '(local lib (require :./lib))\n'
+            '(print (serde.encode :json (script-args)))\n'
+            '(print (= (# (script-args)) (lib.count)))\n', newline="\n")
+        # A required module sees the script's arguments, and `...` of a function is not the script's.
+        (src / "lib.taro").write_text(
+            '(local {: script-args} (require :@taro/script))\n'
+            '(fn size [...: string] (select "#" ...))\n'
+            '{:count (fn [] (size (table.unpack (script-args))))}\n', newline="\n")
+        out = self.directory / "out"
+        result = run("lune", "run", "cli.luau", "build", src, "-o", out)
+        self.assertEqual(result.stderr, f"compiled 2 .taro files to {out.as_posix()}\n")
+        for args in [[], ["x", "y z"], ["", "--verbose", "-n=3", "-5"], ["--", "--help", "--version"],
+                     ["--native", "x", "--", "y"], ["build", "-o"], ["\u00e9", "*", "$HOME", "%PATH%", "a\\b"]]:
+            with self.subTest(args=args):
+                expected = [args or {}, True]  # serde writes an empty table as {}
+                for command in [("cli.luau", main), ("cli.luau", "run", main), ("cli.luau", out / "main.luau"),
+                                (out / "main.luau",)]:
+                    result = subprocess.run(["lune", "run", *command, *args], cwd=ROOT, capture_output=True)
+                    self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], expected,
+                                     (command, result.stderr))
+        run("lune", "run", "cli.luau", "check", src)
+        code = "((. (require :@taro/script) :script-args))"
+        self.assertIn('"-x"', run("lune", "run", "cli.luau", "-e", code, "-x").stdout)
+
+    def test_build_warns_about_script_varargs(self):
+        warning = "warning: ... is empty when Lune runs the built file; use (script-args) from @taro/script\n"
+        for code, position in [
+            ("(print ...)", "1:8"),
+            ("(local x 1)\n(when x\n  (print [...]))", "3:11"),
+            ("(macro show [] `(print ...))\n(show)", "2:1"),
+            ("(fn f [...] (print ...))\n(f 1)", None),
+            ("(macro show [...] `(print ,...))\n(show 1)", None),
+            ("(comment (print ...))\n(print :...)", None),
+        ]:
+            with self.subTest(code=code):
+                source = self.directory / "main.taro"
+                source.write_text(code + "\n", newline="\n")
+                out = self.directory / "main.luau"
+                result = run("lune", "run", "cli.luau", "build", source, "-o", out)
+                self.assertEqual(result.stderr,
+                                 (f"{source.as_posix()}:{position}: {warning}" if position else "")
+                                 + f"compiled 1 .taro file to {out.as_posix()}\n")
+                self.assertTrue(out.exists())
+                self.assertEqual(run("lune", "run", "cli.luau", "-c", source).stderr, "")
 
     def test_macros(self):
         (self.directory / "control.taro").write_text(

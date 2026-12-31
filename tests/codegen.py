@@ -736,7 +736,7 @@ class CodegenTests(unittest.TestCase):
             '(when (two 2) (print "b") (print "c"))',
             '(local f: (-> [number] (values)) (fn [x: number] (if (two x) (print x) (> x 9) nil (> x 8) (if (two x) nil (print x))))) (f 1)',
             '(fn f [b: boolean] (if b (print 1) 2)) (print (or (f false) 0) (two 1))',
-            '(case (two 2) nil 1 n (print n))',
+            '(case (two 2) nil nil n (print n))',
             '(fn show [k: number] (case (two k) (nil found) (print found) n (print n))) (show 1)',
             '(fn add [xs: [number] n: number] (case (two n) m (table.insert xs m))) (add [] 1)',
             '(local f: (-> [number] (values)) (fn [x: number] (when (two x) (print x)))) (f 1)',
@@ -764,6 +764,11 @@ class CodegenTests(unittest.TestCase):
             source.write_text(last)
             result = run("lune", "run", "cli.luau", "check", source, check=False)
             self.assertEqual((result.returncode, result.stderr), (0, ""), last)
+        # Where another branch gives a value, its type stays, so that a wrong use of it is reported.
+        for branch in ['_ 2', '_ (do (local n 2) n)', '_ (if b nil 2)', '_ (case b 1 nil _ 2)', '_ (when (not b) 2)', '_ (tonumber "2")', '_ (-> 1 (+ 1))']:
+            source.write_text(f'(fn f [b: any] (case b true (print 1) {branch}))\n(local x: (| {{:name string}} nil) (f false))\n(when x (print x.name))')
+            result = run("lune", "run", "cli.luau", "check", source, check=False)
+            self.assertEqual(result.returncode, 1, branch)
         source.write_text('(case (tostring 1) "1" (print (+ 1 "a")) _ (print 2))')
         self.assertIn("main.taro:1:", run("lune", "run", "cli.luau", "check", source, check=False).stderr)
 

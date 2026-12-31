@@ -2445,6 +2445,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				return ""
 			end)
+			local outerCompared = compared
+			if check then
+				-- In the clause, the value and a name for all of it have been compared.
+				compared = table.clone(compared)
+				for word in (values[1] .. " " .. subjectCode):gsub("\1[^\2]*\2", ""):gmatch("[%a_][%w_]*") do
+					compared[word] = true
+				end
+			end
 			-- Only the names that the body uses become locals, so strict Luau sees none unused.
 			local branchEnv = table.clone(env)
 			local locals: {{ target: string, binding: Binding, path: string }} = {}
@@ -2453,29 +2461,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				if check and doubtful(entry.path) then
 					doubted[target] = true
 				end
+				if check and entry.path == values[1] then
+					compared[target] = true
+				end
 				table.insert(locals, { target = target, binding = branchEnv[entry.name.value], path = entry.path })
 			end
-			local outerCompared = compared
-			if check then
-				-- In the clause, the value and a name for all of it have been compared.
-				compared = table.clone(compared)
-				for word in (values[1] .. " " .. subjectCode):gsub("\1[^\2]*\2", ""):gmatch("[%a_][%w_]*") do
-					compared[word] = true
-				end
-				for _, entry in locals do
-					if entry.path == values[1] then
-						compared[entry.target] = true
-					end
-				end
-			end
 			local inner = body({clause.body}, 1, branchEnv, tail)
-			compared = outerCompared
 			local prelude: {string} = {}
 			for _, entry in locals do
 				if entry.binding.used then
 					table.insert(prelude, "local " .. entry.target .. " = " .. entry.path)
 				end
 			end
+			compared = outerCompared
 			table.insert(arms, { tests = tests, code = withPrelude(prelude, inner) })
 			if #tests == 0 then
 				exhaustive = true

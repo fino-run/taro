@@ -25,13 +25,19 @@ it. `taro task` turns this on unless given --quiet."
 (fn starts-with [s: string prefix: string] -> boolean
   (= (string.sub s 1 (# prefix)) prefix))
 
+; The PATH that process.exec looks in: the one that this program started with, whatever it sets in
+; process.env, or the system's usual one if there was none.
+(local start-path: string (or process.env.PATH "/bin:/usr/bin"))
+
 ; The file that process.exec would start for a program: at a path, or by name in PATH.
 (fn find-program [program: string options: Options] -> (| string nil)
-  (local base (.. (or options.cwd process.cwd) "/"))
+  (local given (.. (or options.cwd process.cwd) "/"))
+  ; process.exec expands a leading ~/ in :cwd.
+  (local base (if (starts-with given "~/") (.. (or process.env.HOME "~") (string.sub given 2)) given))
   (local directories
     (if (string.find program "/" 1 true)
         [""]
-        (string.split (or (and options.env (. options.env "PATH")) process.env.PATH "") ":")))
+        (string.split (or (and options.env (. options.env "PATH")) start-path) ":")))
   (var found: (| string nil) nil)
   (each [_ directory (ipairs directories) &until found]
     (local path (if (= directory "") program (.. directory "/" program)))
@@ -46,9 +52,11 @@ it. `taro task` turns this on unless given --quiet."
 ; runs any other file as a shell script, where process.exec gives an error. A file that cannot be
 ; read, or that another format's handler would start, gives false.
 (fn program-file? [path: string] -> boolean
-  (local options: process.ExecOptions {:stdio "default"})
-  (local (started result) (pcall process.exec "head" ["-c" "80" path] options))
-  (local start (if (and started result.ok) result.stdout ""))
+  ; The shell's own commands read its first line, so this does not depend on PATH.
+  (local options: process.ExecOptions {:env {:LC_ALL "C"}})
+  (local (started result)
+    (pcall process.exec "/bin/sh" ["-c" "IFS= read -r line <\"$1\"; printf %s \"$line\"" "sh" path] options))
+  (local start (if started result.stdout ""))
   (or (~= nil (string.match start "^#![ \t]*[^ \t\r\n]"))
       (if (= process.os "macos")
           ; Mach-O, for one processor or several

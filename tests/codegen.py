@@ -618,6 +618,21 @@ class CodegenTests(unittest.TestCase):
                     {:op :mul :left Expr :right Expr :unit string} {:op :text :left string}))
 """
 
+    def test_check_script_that_ends_by_printing(self):
+        # The branches of a last form that print give no value, so `check` does not compare them (#232).
+        source = self.directory / "main.taro"
+        for last in [
+            '(case (two 1) (nil found) (print found) n (print n))',
+            '(if (two 1) (print "a") (let [x 1] (print x)))',
+            '(when (two 2) (print "b") (print "c"))',
+            '(case (two 2) nil 1 n (print n))',
+        ]:
+            source.write_text('(fn two [n: number] -> (values number? (| string nil)) (if (> n 1) (values n nil) (values nil "x")))\n' + last)
+            result = run("lune", "run", "cli.luau", "check", source, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), last)
+        source.write_text('(case (tostring 1) "1" (print (+ 1 "a")) _ (print 2))')
+        self.assertIn("main.taro:1:", run("lune", "run", "cli.luau", "check", source, check=False).stderr)
+
     def test_check_case_tags(self):
         # check compares the tags of a case with the type of its value (#197).
         tags, missing = "TypeError: no value here is ", "TypeError: case does not handle "

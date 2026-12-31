@@ -36,6 +36,34 @@
   (fails-with "sh! expects a program to run" sh!)
   (fails-with "exited with code 2" sh! "lune" "run" child "exit" "2"))
 
+(deftest sh-killed
+  ; Windows has no signals, and ends a killed program with a code other than 0.
+  (when (~= process.os "windows")
+    (fails-with "exited with code 137" sh "sh" "-c" "kill -9 $$")
+    (fails-with "exited with code 137" sh! "sh" "-c" "kill -9 $$")
+    ; What the program wrote to its error output is in the message.
+    (fails-with "boom" sh "sh" "-c" "echo boom >&2; kill -9 $$")
+    ; The program and its arguments reach it as they are, and it is not a command of the shell.
+    (assert-eq "a b|$x;`|" (sh "printf" "%s|%s|%s" "a b" "$x;`" ""))
+    (fails-with "test 1 -eq 2 exited with code 1" sh "test" "1" "-eq" "2")
+    (fails-with "sh: cannot run exit: " sh "exit" "0")
+    (fails-with "sh: cannot run env: " sh "env" {:env {:PATH "/etc/passwd:"}})
+    (local file "./.sh-killed-test")
+    (fs.writeFile file "#! /bin/sh\nkill -9 $$\n")
+    (sh "chmod" "+x" file)
+    (fails-with "exited with code 137" sh file)
+    ; A shell would run text with no #! line, or one that names no program, as a shell script. On
+    ; Linux it is an error, as it is for process.exec.
+    (when (= process.os "linux")
+      (each [_ text (ipairs ["echo ran\n" "" "#!\necho ran\n"])]
+        (fs.writeFile file text)
+        (fails-with "sh: cannot run ./.sh-killed-test: Exec format error" sh file)
+        (fails-with "sh!: cannot run ./.sh-killed-test: Exec format error" sh! file)))
+    (fs.removeFile file)
+    ; Its standard input is empty without :stdin.
+    (assert-eq "" (sh "cat"))
+    (assert-eq "/" (sh "pwd" {:cwd "/"}))))
+
 (deftest sh!-result
   (assert-eq nil (sh! "lune" "run" child "echo")))
 

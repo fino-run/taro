@@ -3,6 +3,225 @@
 ; gives a new one, and none changes its arguments. A set is a table whose keys are its
 ; members, each mapped to true.
 
+;; The types of assoc, merge and the paths. A record keeps its type through them, a wrong field
+;; or value is an error in `taro check`, and `any` gives `any`.
+
+; Whether a value of type v can stand where p is wanted. In a table literal, Luau gives a tag
+; the type string, so below the top a string also fits a tag.
+(type-fn fits [v p depth: number] -> boolean
+  (fn is [name: any] -> boolean (or (v:is name) (p:is name)))
+  (if (or (= v p) (> depth 6) (is :any) (is :unknown) (v:is :never) (is :generic) (is :intersection) (is :negation))
+      true
+      (v:is :union)
+      (accumulate [ok true _ part (ipairs (v:components)) &until (not ok)] (fits part p depth))
+      (p:is :union)
+      (accumulate [ok false _ part (ipairs (p:components)) &until ok] (fits v part depth))
+      (and (v:is :singleton) (p:is :singleton))
+      (= (v:value) (p:value))
+      (v:is :singleton)
+      (= p.tag (type (v:value)))
+      (p:is :singleton)
+      (and (> depth 0) (= v.tag (type (p:value))))
+      (and (v:is :table) (p:is :table))
+      (let [wanted (p:indexer) given (v:indexer)]
+        (and (accumulate [ok true key field (pairs (p:properties)) &until (not ok)]
+               (or (= nil field.read)
+                   (fits (or (v:readproperty key) (types.singleton nil)) field.read (+ depth 1))))
+             (if (not wanted) true
+                 given (and (fits given.readresult wanted.readresult (+ depth 1))
+                            (fits given.index wanted.index (+ depth 1)))
+                 (accumulate [ok true key field (pairs (v:properties)) &until (not ok)]
+                   (or (= nil field.read)
+                       (and (fits key wanted.index 0) (fits field.read wanted.readresult (+ depth 1))))))))
+      (= v.tag p.tag)))
+
+; A type as an error message names it.
+(type-fn show [t] -> string
+  (if (t:is :singleton)
+      (let [value: any (t:value)] (if (= (type value) "string") (.. ":" value) (tostring value)))
+      (t:is :union)
+      (let [parts: [string] (icollect [_ part (ipairs (t:components))] (show part))]
+        (.. "(| " (table.concat parts " ") ")"))
+      (t:is :table) "a table"
+      t.tag))
+
+; Whether nothing can be said of t.
+(type-fn vague [t] -> boolean
+  (or (t:is :any) (t:is :unknown) (t:is :never) (t:is :generic) (t:is :negation) (t:is :intersection)))
+
+; The type string for :a, so that a new field can take another value.
+(type-fn widened [t]
+  (if (not (t:is :singleton)) t
+      (case (type (t:value))
+        "string" types.string
+        "boolean" types.boolean
+        _ t)))
+
+(type-fn oneOf [parts: [type]]
+  (if (= (# parts) 0) types.never
+      (= (# parts) 1) (. parts 1)
+      (types.unionof (table.unpack parts))))
+
+; t without nil.
+(type-fn present [t]
+  (if (t:is :union)
+      (oneOf (icollect [_ part (ipairs (t:components))] (when (not (part:is :nil)) part)))
+      t))
+
+; The type of (assoc t key value). `form` is the function's name, for errors.
+(type-fn store [form: string t key value]
+  (if (vague t) types.any
+      (t:is :nil) (store form (types.newtable) key value)
+      (t:is :union)
+      ; An optional table becomes a table, since assoc starts a new one for nil.
+      (oneOf (icollect [_ part (ipairs (t:components))] (when (not (part:is :nil)) (store form part key value))))
+      (not (t:is :table)) (error (.. form " expects a table, got " (show t)) 0)
+      (let [old (and (key:is :singleton) (t:readproperty key))
+            all (t:indexer)]
+        (if old
+            (if (fits value old 0) t
+                (error (.. form ": field " (show key) " is " (show old) ", got " (show value)) 0))
+            all
+            (if (and (fits key all.index 0) (or (value:is :nil) (fits value all.readresult 0))) t
+                (error (.. form ": got " (show key) " " (show value) " for a table of " (show all.index) " "
+                           (show all.readresult)) 0))
+            (key:is :singleton)
+            (let [result (types.copy t)]
+              (result:setproperty key (widened value))
+              result)
+            (types.newtable nil {:index (widened key) :readresult (widened value) :writeresult (widened value)})))))
+
+(export-type-fn Assoc [t key value] (store "assoc" t key value))
+
+; The type of (merge a b). Luau gives an argument that is left out the type unknown.
+(export-type-fn Merge [a b]
+  (if (or (b:is :nil) (b:is :unknown)) a
+      (a:is :nil) b
+      (or (vague a) (vague b)) types.any
+      (b:is :union) (oneOf (icollect [_ part (ipairs (b:components))] (Merge a part)))
+      (a:is :union) (oneOf (icollect [_ part (ipairs (a:components))] (Merge part b)))
+      (not (a:is :table)) (error (.. "merge expects a table, got " (show a)) 0)
+      (not (b:is :table)) (error (.. "merge expects a table, got " (show b)) 0)
+      (let [result (types.copy a) all (a:indexer) more (b:indexer)]
+        (when (and more (not all))
+          (result:setindexer more.index more.readresult))
+        (each [key field (pairs (b:properties))]
+          (local value field.read)
+          (local old (a:readproperty key))
+          (if (= nil value) nil
+              old
+              (when (not (fits value old 1))
+                (error (.. "merge: field " (show key) " is " (show old) ", got " (show value)) 0))
+              all
+              (when (not (and (fits key all.index 0) (fits value all.readresult 1)))
+                (error (.. "merge: got " (show key) " " (show value) " for a table of " (show all.index) " "
+                           (show all.readresult)) 0))
+              (result:setproperty key value)))
+        result)))
+
+; The type of a merge of five tables or more: any, since the type of the rest is one for all of them.
+(export-type-fn MergeRest [t rest]
+  (if (or (rest:is :unknown) (rest:is :never)) t types.any))
+
+; The type at key in t. nil is looked up as nil, as get-in does. Gives an error message in place
+; of a type where there is no such field.
+(type-fn lookup [form: string t key] -> (values type? string?)
+  (if (t:is :nil) (values t nil)
+      (t:is :union)
+      (do
+        ; A field that only some members have can be nil. One that none has is an error.
+        (local parts: [type] [])
+        (var problem: string? nil)
+        (var fields false)
+        (each [_ part (ipairs (t:components))]
+          (local (inner message) (lookup form part key))
+          (if inner
+              (do (table.insert parts inner)
+                  (set fields (or fields (not (part:is :nil)))))
+              (set problem message)))
+        (if (and problem (not fields)) (values nil problem)
+            (do (when problem (table.insert parts (types.singleton nil)))
+                (values (oneOf parts) nil))))
+      (or (t:is :string) (t:is :number) (t:is :boolean) (t:is :singleton))
+      (values nil (.. form ": " (show key) " is looked up in " (show t) ", not in a table"))
+      (not (t:is :table)) (values types.any nil)
+      (let [field (and (key:is :singleton) (t:readproperty key))
+            all (t:indexer)]
+        (if field (values field nil)
+            all
+            (if (fits key all.index 0) (values all.readresult nil)
+                (values nil (.. form ": key " (show key) " in a table with " (show all.index) " keys")))
+            (key:is :singleton)
+            (let [names: [string] (icollect [name _ (pairs (t:properties))] (show name))]
+              (table.sort names)
+              (values nil (.. form ": no field " (show key) "; the table has " (table.concat names " "))))
+            (values types.any nil)))))
+
+; The type of item i of a path, or nil after the last. The type of a path is a table with the
+; fields "1", "2" and so on.
+(type-fn step [path i: number] -> type?
+  (if (path:is :table) (path:readproperty (types.singleton (tostring i))) nil))
+
+(type-fn walk [form: string t path]
+  (var at: type t)
+  (var i 1)
+  (var key (step path 1))
+  (if (not key) types.any
+      (do
+        (while key
+          (local (inner message) (lookup form at key))
+          (when (not inner) (error message 0))
+          (set at (or inner types.any))
+          (set i (+ i 1))
+          (set key (step path i)))
+        at)))
+
+(export-type-fn GetIn [t path] (walk "update-in" t path))
+
+; The type of (get-in t path default).
+(export-type-fn GetOr [t path default]
+  (local value (walk "get-in" t path))
+  (if (or (vague value) (default:is :nil) (default:is :unknown) (default:is :never)) value
+      (let [inner (present value)]
+        (if (inner:is :nil) default
+            (fits default inner 1) inner
+            (types.unionof inner default)))))
+
+; The type of t with value at path from item i on. A table starts where the path finds none.
+(type-fn storeAt [form: string t path value i: number]
+  (local key (step path i))
+  (if (not key) types.any
+      (not (step path (+ i 1))) (store form t key value)
+      (do
+        (local (inner _) (lookup form t key))
+        (local below (if inner (present inner) (types.singleton nil)))
+        (store form t key (storeAt form below path value (+ i 1))))))
+
+; The types of (assoc-in t path value), and of update-in, whose function gives `value`.
+(export-type-fn AssocIn [t path value] (storeAt "assoc-in" t path value 1))
+(export-type-fn UpdateIn [t path value] (storeAt "update-in" t path value 1))
+
+; The types of the keys and of the values of a table.
+(type-fn keyType [t]
+  (local all (if (t:is :table) (t:indexer) nil))
+  (if (not (t:is :table)) types.any
+      all all.index
+      types.string))
+(type-fn valueType [t]
+  (if (not (t:is :table)) types.any
+      (let [parts: [type] [] all (t:indexer)]
+        (when all (table.insert parts all.readresult))
+        (each [_ field (pairs (t:properties))]
+          (when field.read (table.insert parts field.read)))
+        (if (= (# parts) 0) types.any (oneOf parts)))))
+(type-fn arrayOf [item]
+  (types.newtable nil {:index types.number :readresult item :writeresult item}))
+
+; The types of (keys t) and (vals t). They are of the whole array, since Luau does not look into
+; [(of F T)] for the type of an item.
+(export-type-fn Keys [t] (arrayOf (keyType t)))
+(export-type-fn Vals [t] (arrayOf (valueType t)))
+
 ; Arrays
 
 (fn map<T,U> [f: (-> [T] U) xs: [T]] -> [U]
@@ -113,28 +332,28 @@ since NaN does not equal itself."
 
 ; Tables
 
-(fn keys<K,V> [t: {[K] V}] -> [K]
+(fn keys<T> [t: T] -> (of Keys T)
   "An array of the keys of t, in the order that pairs gives them."
-  (icollect [key (pairs t)] key))
+  (:: (icollect [key (pairs (:: t any))] key) any))
 
-(fn vals<K,V> [t: {[K] V}] -> [V]
+(fn vals<T> [t: T] -> (of Vals T)
   "An array of the values of t, in the order that pairs gives them."
-  (icollect [_ value (pairs t)] value))
+  (:: (icollect [_ value (pairs (:: t any))] value) any))
 
-(fn merge<K,V> [...: {[K] V}] -> {[K] V}
+(fn merge<A,B,C,D,E> [a: A? b: B? c: C? d: D? ...: E] -> (of MergeRest (of Merge (of Merge (of Merge A B) C) D) E)
   "A table with the entries of each table given. A later table's value for a key wins."
-  (local result: {[K] V} {})
-  (each [_ t (ipairs [...])]
-    (each [key value (pairs t)]
+  (local result: any {})
+  (each [_ t (ipairs [a b c d ...])]
+    (each [key value (pairs (:: t any))]
       (tset result key value)))
   result)
 
-(fn get-in [t: any path: [any] default: any] -> any
+(fn get-in<T,P,D> [t: T path: (path P) default: D?] -> (of GetOr T P D)
   "The value found by looking up each key of path in turn, or default where there is none."
-  (var value t)
-  (each [_ key (ipairs path) &until (= nil value)]
+  (var value: any t)
+  (each [_ key (ipairs (:: path any)) &until (= nil value)]
     (set value (if (= (type value) "table") (. value key) nil)))
-  (if (= nil value) default value))
+  (:: (if (= nil value) default value) any))
 
 ; assoc-in for the function called name, which its errors start with.
 (fn put-in [name: string t: (| {[any] any} nil) path: [any] value: any] -> {[any] any}
@@ -152,15 +371,20 @@ since NaN does not equal itself."
     result)
   (put t 1))
 
-(fn assoc-in [t: (| {[any] any} nil) path: [any] value: any] -> {[any] any}
+(fn assoc<T,K,V> [t: T key: (| K "") value: (| V "")] -> (of Assoc T K V)
+  "A copy of t with value at key."
+  (:: (put-in "assoc" (:: t any) [key] value) any))
+
+(fn assoc-in<T,P,V> [t: T path: (path P) value: (| V "")] -> (of AssocIn T P V)
   "A copy of t with value at path. Copies each table along the path; makes one where none is."
-  (put-in "assoc-in" t path value))
+  (:: (put-in "assoc-in" (:: t any) (:: path any) value) any))
 
-(fn update-in [t: (| {[any] any} nil) path: [any] f: (-> [any] any)] -> {[any] any}
+(fn update-in<T,P,V> [t: T path: (path P) f: (-> [(of GetIn T P)] V)] -> (of UpdateIn T P V)
   "A copy of t, as assoc-in makes, with the value at path replaced by (f value)."
-  (put-in "update-in" t path (f (get-in t path))))
+  (local whole: any t)
+  (:: (put-in "update-in" whole (:: path any) (f (get-in whole (:: path any)))) any))
 
-(fn count [x: (| {[any] any} string nil)] -> number
+(fn count [x: any] -> number
   "The number of entries in a table, of bytes in a string, or 0 for nil."
   (if (= (type x) "string")
       (# x)
@@ -168,7 +392,7 @@ since NaN does not equal itself."
       (accumulate [n 0 _ (pairs x)] (+ n 1))
       0))
 
-(fn empty? [x: (| {[any] any} string nil)] -> boolean
+(fn empty? [x: any] -> boolean
   "Whether x is a table with no entries, an empty string, or nil."
   (if (= (type x) "string")
       (= x "")
@@ -272,6 +496,6 @@ since NaN does not equal itself."
   (- x 1))
 
 {: map : filter : keep : reduce : some : every? : group-by : frequencies : partition : sort-by
- : distinct : keys : vals : merge : get-in : assoc-in : update-in : count : empty? : split : join
+ : distinct : keys : vals : merge : assoc : get-in : assoc-in : update-in : count : empty? : split : join
  : trim : starts-with? : ends-with? : includes? : lines :set to-set : union : intersection
  : difference : identity : comp : partial : inc : dec}

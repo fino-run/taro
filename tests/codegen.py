@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -449,6 +450,64 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(taro("check", "wrong.taro").stderr.strip(),
                          "wrong.taro:7:8: TypeError: no field :z; the record has :label :x")
 
+    def test_core_records(self):
+        # assoc, merge and the paths keep a record's type (#224).
+        types = """
+            (local c (require :@taro/core))
+            (local {: update-in} (require :@taro/core))
+            (type-alias Item {:sku string :qty number})
+            (type-alias Order {:id number :status (| :open :paid) :items [Item] :note string?})
+            (local order: Order {:id 1 :status :open :items [{:sku "pen" :qty 2}]})
+        """
+        good = types + """
+            (fn pay [o: Order] -> Order (c.assoc o :status :paid))
+            (local gift: Order (c.merge order {:note "gift"} {:id 2}))
+            (local more: Order (update-in order [:items 1 :qty] #(+ $ 1)))
+            (local again: Order (c.update-in more [:items 1 :qty] c.inc))
+            (local renamed: Order (c.assoc-in order [:items 1 :sku] "ink"))
+            (local priced (c.assoc order :total 12))
+            (local sku: string (c.get-in order [:items 1 :sku]))
+            (print (. (pay order) :status) gift.note gift.id (. again.items 1 :qty) (. renamed.items 1 :sku)
+                   (+ priced.total 1) (string.upper sku) (c.count order.items) (c.empty? order.items))
+            (local ages: {[string] number} {:ann 3})
+            (local older: {[string] number} (c.assoc ages :bo 4))
+            (print (. older :bo) (c.get-in ages [:cy] 0))
+            (local data: any {:a {:b 1}})
+            (print (c.get-in data [:a :c] "none") (. (c.assoc-in data [:a :b] "x") :a :b))
+            (local totals (c.reduce #(c.update-in $1 [$2.sku] (fn [n] (+ (or n 0) $2.qty))) {} order.items))
+            (print totals.pen)
+            (local index (collect [_ i (ipairs order.items)] i.sku i))
+            (print (c.get-in index [:pen :qty]))
+            (type-alias Light (| :red :green))
+            (fn seconds [light: Light] -> number (case light :red 20 :green 30))
+            (print (. (c.map seconds [:red :green]) 2))
+            (each [_ name (ipairs (c.sort-by c.identity (c.keys ages)))] (print (string.upper name)))
+            (each [_ age (ipairs (c.distinct (c.vals ages)))] (print (+ age 1)))
+            (local five (c.merge {:x 1} {:b 1} {:c 1} {:d 1} {:x "last"}))
+            (print (string.upper five.x))
+        """
+        target = self.directory / "good.taro"
+        target.write_text(textwrap.dedent(good))
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30", "ANN", "4", "LAST"])
+        for call, message in [
+            ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
+            ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
+            ("(string.upper (. (c.merge order {:total 1}) :id))", "Expected this to be 'string', but got 'number'"),
+            ("(string.upper (. (c.merge order {:a 1} {:b 1} {:c 1}) :c))", "Expected this to be 'string', but got 'number'"),
+            ("(update-in order [:items 1 :qty] tostring)", "update-in: field :qty is number, got string"),
+            ("(c.assoc-in order [:items 1 :qty] :two)", "assoc-in: field :qty is number, got :two"),
+            ("(c.get-in order [:itms 1] 0)", "get-in: no field :itms; the table has :id :items :note :status"),
+            ("(c.get-in order [:id :x])", "get-in: :x is looked up in number, not in a table"),
+        ]:
+            target.write_text(textwrap.dedent(types) + f"(print {call})\n")
+            self.assertEqual([re.sub(r"^7:\d+: TypeError: ", "", line) for line in self.check(target)], [message], call)
+
+    def check(self, path):
+        lines = run("lune", "run", ROOT / "cli.luau", "check", path.name, check=False, cwd=path.parent).stderr.splitlines()
+        return sorted({line.removeprefix(path.name + ":") for line in lines if "Unused: " not in line})
+
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).
         target = self.compile("""
@@ -671,6 +730,9 @@ class CodegenTests(unittest.TestCase):
             '(fn f [b: boolean] (let [print (fn [x: number] x)] (if b (print 1) 2))) (+ (f true) 1)',
             '(fn f [b: boolean] (do (fn print [x: number] x) (if b (print 1) 2))) (+ (f true) 1)',
             '(fn f [b: boolean] (local print (fn [x: number] x)) (if b (print 1) 2)) (+ (f true) 1)',
+            '(fn f [b: boolean] (local print: (-> [number] number) (fn [x: number] x)) (if b (print 1) 2)) (+ (f true) 1)',
+            '(fn f [b: boolean] (let [print: (-> [number] number) #(+ $ 1)] (if b (print 1) 2))) (+ (f true) 1)',
+            '(fn f [b: boolean] (fn print<T> [x: T] -> T x) (if b (print 1) 2)) (+ (f true) 1)',
             '(fn f [b: {:print (-> [number] number)}] (case b {: print} (print 1) _ 2)) (+ (f {:print #(+ $ 1)}) 1)',
             '(fn f [b: boolean print: (-> [number] number)] (if b (print 1) 2)) (+ (f true #(+ $ 1)) 1)',
         ]:
@@ -966,6 +1028,43 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", "cli.luau", "check", main, check=False)
         self.assertIn(f"{main.as_posix()}:3:", result.stderr)
         self.assertNotIn(f"{main.as_posix()}:2:", result.stderr)
+
+    def test_splice(self):
+        (self.directory / "points.taro").write_text(
+            "(macro defpoint [name]\n"
+            "  `(splice\n"
+            "     (export-type ,name {:x number :y number})\n"
+            '     (fn ,(sym (.. "make-" name.value)) [x#: number y#: number] -> ,name\n'
+            "       {:x x# :y y#})))\n")
+        shapes = self.directory / "shapes.taro"
+        shapes.write_text("(import-macros :./points)\n(defpoint Point)\n{: make-Point}\n")
+        main = self.directory / "main.taro"
+        program = "(local s (require :./shapes))\n(local p: s.Point (s.make-Point 1 2))\n(print (+ p.x p.y))\n"
+        main.write_text(program)
+        result = run("lune", "run", "cli.luau", "check", main, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(run("lune", "run", "cli.luau", main).stdout, "3\n")
+
+        # The type and the function are checked where they are used.
+        main.write_text(program + "(print (s.make-Point 1 :b) p.z)\n")
+        result = run("lune", "run", "cli.luau", "check", main, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{main.as_posix()}:4:", result.stderr)
+        self.assertNotIn(shapes.as_posix(), result.stderr)
+
+        # Each form's names persist between REPL entries.
+        session = (
+            "(macro defs [a f] `(splice (var ,a 1) (fn ,f [] (set ,a (+ ,a 1)) ,a)))\n"
+            "(defs n inc)\n"
+            "(inc)\n"
+            "n\n"
+            "(splice (macro two [] 2) (local b (two)))\n"
+            "(+ b (two))\n"
+        )
+        result = run("lune", "run", "cli.luau", "repl", input=session)
+        values = [line.removeprefix("taro> ") for line in result.stdout.splitlines()[1:]]
+        self.assertEqual([values[2], values[3], values[5]], ["2", "2", "4"])
+        self.assertEqual(run("lune", "run", "cli.luau", "-e", "(splice (local a 1) (values a 2))").stdout, "1\t2\n")
 
     def test_examples(self):
         life = "........\n..#.....\n...#....\n.###....\n" + "........\n" * 4
@@ -1735,6 +1834,42 @@ class CodegenTests(unittest.TestCase):
                          f"{script.as_posix()}:2:21: TypeError: Expected this to be 'number', but got 'string'\n")
         self.assertFalse((self.directory / ".taro-check").exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows has no signals")
+    def test_sh_killed_wherever_found(self):
+        # sh and sh! see a signal whatever PATH holds: empty, unset, or changed by the script (#178).
+        script = self.directory / "main.taro"
+        script.write_text('(local {: sh : sh!} (require :@taro/script))\n'
+                          '(set process.env.PATH "/changed")\n'
+                          '(each [_ run (ipairs [sh sh!])]\n'
+                          '  (print (select 2 (pcall run ... "-c" "kill -9 $$"))))\n')
+        lune = shutil.which("lune")
+        base = {name: value for name, value in os.environ.items() if name != "PATH"}
+        for program, env in [("/bin/sh", {**base, "PATH": ""}), ("/bin/sh", base), ("sh", base), ("sh", dict(os.environ))]:
+            with self.subTest(program=program, path=env.get("PATH")):
+                result = subprocess.run([lune, "run", str(ROOT / "cli.luau"), str(script), program], env=env,
+                                        text=True, capture_output=True, timeout=60)
+                self.assertEqual((result.returncode, result.stdout.count("exited with code 137")), (0, 2), result)
+        # A file in PATH that may not be executed does not hide the program after it.
+        (self.directory / "sub").mkdir()
+        (self.directory / "sub" / "sh").write_text("text\n")
+        script.write_text('(local {: sh : sh!} (require :@taro/script))\n'
+                          '(each [_ run (ipairs [sh sh!])]\n'
+                          '  (print (select 2 (pcall run "sh" "-c" "kill -9 $$" {:cwd "~/sub" :env {:PATH ".:/bin:/usr/bin"}}))))\n')
+        home = {**os.environ, "HOME": str(self.directory)}
+        result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), str(script)], text=True, capture_output=True,
+                                env=home, check=True)
+        self.assertEqual(result.stdout.count("exited with code 137"), 2, result)
+        # A file becomes a program when chmod lets it be executed.
+        killed = self.directory / "sub" / "killed"
+        killed.write_text("#!/bin/sh\nkill -9 $$\n")
+        script.write_text('(local {: sh} (require :@taro/script))\n'
+                          '(fn killed [] (print (select 2 (pcall sh "./killed" {:cwd "~/sub"}))))\n'
+                          '(killed)\n(sh "chmod" "+x" "killed" {:cwd "~/sub"})\n(killed)\n(killed)\n')
+        result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), str(script)], text=True, capture_output=True,
+                                env=home, check=True)
+        self.assertEqual(result.stdout.count("sh: cannot run ./killed: Permission denied"), 1, result)
+        self.assertEqual(result.stdout.count("exited with code 137"), 2, result)
+
     def test_check_dash_names(self):
         # luau-analyze must not read a file's name as an option (#180).
         (self.directory / "-d").mkdir()
@@ -1894,6 +2029,52 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{main.as_posix()}:2:20: TypeError: Expected this to be '{{string}}', but got '{{number}}'",
                       result.stderr)
+
+    def test_schemas(self):
+        # defschema's type is what the type-alias would be, in this file and in others (#226).
+        (self.directory / "shop.taro").write_text(textwrap.dedent("""
+            (import-macros {: defschema} :@taro/schema)
+            (defschema Item {:sku string :qty (where int {:min 1})})
+            (defschema Tree {:value number :kids [Tree]})
+            {: Item : Tree}
+        """))
+        source = textwrap.dedent("""
+            (import-macros {: defschema} :@taro/schema)
+            (local s (require :@taro/schema))
+            (local shop (require "./shop"))
+            (defschema Order {:status (| :open :paid) :items [shop.Item] :note string?})
+            (defschema Shape (| {:kind :dot} {:kind :line :to number}))
+            (fn total [o: Order] -> number (accumulate [n 0 _ i (ipairs o.items)] (+ n i.qty)))
+            (fn depth [t: shop.Tree] -> number (+ 1 (accumulate [n 0 _ k (ipairs t.kids)] (math.max n (depth k)))))
+            (local raw: any {:status "open" :items [{:sku "pen" :qty 2}]})
+            (print (total (s.check Order raw)) (depth (s.check shop.Tree {:value 1 :kids [{:value 2 :kids []}]})))
+            (print (case (s.check Shape {:kind "line" :to 3}) {:kind :line : to} to _ 0))
+            (local made: Order {:status :paid :items [{:sku "ink" :qty 1}]})
+            (print (s.valid? Order made))
+            (defschema Span (where {:from number :to number} {:test #(< $.from $.to)}))
+            (defschema Even (where string? {:test #(= (% (# $) 2) 0)}))
+            (print (s.valid? Span {:from 1 :to 2}) (s.valid? Span {:from 2 :to 1}) (s.valid? Even nil))
+        """)
+        target = self.directory / "main.taro"
+        target.write_text(source)
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(), ["2", "2", "3", "true", "true", "false", "true"])
+        for line, message in [
+            ("(defschema Late (where {:from number} {:test #(> $.form 1)})) (print Late)", "Key 'form' not found in table '{ from: number }'"),
+            ("(print (. (s.check Order raw) :itms))", "Key 'itms' not found in table 'Order'"),
+            ("(print (string.upper (. (s.check Order raw) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
+        ]:
+            target.write_text(source + line + "\n")
+            self.assertEqual([m.split("TypeError: ")[1] for m in self.check(target)], [message])
+        for schema, message in [
+            ("(where boolean {:min 1})", "the option :min does not apply to boolean"),
+            ("(where int {:mn 1})", "unknown schema option :mn"),
+            ("{1 int}", "a schema has field names or one [key] entry"),
+            ("(f 1)", "not a schema: (f 1)"),
+        ]:
+            target.write_text(f"(import-macros {{: defschema}} :@taro/schema) (defschema X {schema})")
+            result = run("lune", "run", str(ROOT / "cli.luau"), str(target), check=False)
+            self.assertIn(message, result.stdout + result.stderr)
 
     def test_test_command(self):
         def taro(*args):

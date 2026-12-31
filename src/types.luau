@@ -313,6 +313,10 @@ local function emit(node: Node, path: string, results: boolean?): string
 				table.insert(parts, visit(item))
 			end
 			return items[2].value .. "<" .. table.concat(parts, ", ") .. ">"
+		elseif head.value == "path" and #items == 2 then
+			-- A parameter that takes an array literal with the type of each item; see `pathType`
+			-- in taro.luau.
+			return visit(items[2])
 		elseif head.value == "values" then
 			return fail(at, "a type pack (values ...) is only allowed as a result type")
 		end

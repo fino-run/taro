@@ -37,6 +37,8 @@ local cases: {{string}} = {
 	{ "(let [a 1\nb 2]\n(+ a b))", "(let [a 1\n      b 2]\n  (+ a b))\n" },
 	{ "(if a\nb\nc)", "(if a\n    b\n    c)\n" },
 	{ "(do (a)\n(b))", "(do (a)\n    (b))\n" },
+	{ "(splice (a)\n(b))", "(splice (a)\n        (b))\n" },
+	{ "`(splice\n(local x# 1)\n(f x#))", "`(splice\n   (local x# 1)\n   (f x#))\n" },
 	{ "(each [_ x (ipairs xs)]\n(print x))", "(each [_ x (ipairs xs)]\n  (print x))\n" },
 	{ "(case x\n1 :one\n_ :other)", "(case x\n  1 :one\n  _ :other)\n" },
 	{ "(case-try (f)\nx (g x)\n(catch\n_ nil))", "(case-try (f)\n  x (g x)\n  (catch\n    _ nil))\n" },

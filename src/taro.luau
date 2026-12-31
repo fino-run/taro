@@ -793,6 +793,17 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return tail .. " = " .. value .. string.rep(", nil", extra)
 	end
 
+	-- Whether the last statement of `code` assigns the tail, so that no way through it, short of an
+	-- error, leaves the tail as it was.
+	local function assigns(code: string, tail: string): boolean
+		local last = 0
+		local plain = "\n" .. code:gsub("\1[^\2]*\2", "")
+		for at in plain:gmatch("\n()[^%s})%]]") do
+			last = at
+		end
+		return plain:sub(last, last + #tail + 2) == tail .. " = "
+	end
+
 	-- The statement that delivers `value` as a tail: a return, or an assignment to a temporary.
 	local function deliver(tail: Tail, value: string): string
 		return if tail == true then "return " .. value elseif type(tail) == "string" then assign(tail, value) else ""
@@ -2897,6 +2908,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- Outside tail position an arm cannot return, so when a group may fall through, each
 		-- arm becomes its own if, and a flag records that one matched. `final` is true when
 		-- nothing is tried after the list.
+		local assigned: string? = if exhaustive and type(tail) == "string" then tail else nil
 		local function flat(list: {Arm}, matched: string, final: boolean): string
 			local out: {string} = {}
 			for index, arm in list do
@@ -2914,6 +2926,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					code = flat(armArms, matched, last)
 				else
 					code = arm.code or ""
+					local result = assigned
+					if result and not assigns(code, result) then
+						code = assign(result, "nil") .. (if code ~= "" then "\n" .. code else "")
+					end
 					if not last then
 						code = matched .. " = true" .. (if code ~= "" then "\n" .. code else "")
 					end
@@ -2932,6 +2948,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if tail ~= true and fallsThrough(grouped) then
 			local matched = temporary()
 			table.insert(lines, "local " .. matched .. " = false")
+			if assigned then
+				-- One clause always runs, which Luau does not see. As never, the value that the
+				-- result has before them adds nothing to its type (#202).
+				table.insert(lines, assigned .. " = " .. assigned:gsub("[^, ]+", "(nil :: any) :: never"))
+			end
 			scoped = true
 			code = flat(grouped, matched, true)
 		else

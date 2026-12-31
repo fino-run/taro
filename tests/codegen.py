@@ -648,6 +648,18 @@ class CodegenTests(unittest.TestCase):
             for i in range(500))
         self.assertEqual(self.check_lines(program), (0, []))
 
+        # The other files of the same command keep their reports.
+        (self.directory / "large.taro").write_text(program)
+        (self.directory / "key.taro").write_text(
+            "(type-alias Key (| :a :b))\n(fn check [k: Key] -> number (case k :a 1))\n(print check)\n")
+        result = run("lune", "run", ROOT / "cli.luau", "check", "key.taro", "large.taro", check=False, cwd=self.directory)
+        self.assertEqual((result.returncode, result.stderr.splitlines()),
+                         (1, ["key.taro:2:30: TypeError: case does not handle :b"]))
+
+    def test_check_reports_a_type_error_that_names_the_check(self):
+        self.assertEqual(self.check_lines("(local x: :__taro_case :other)\n(print x)\n"),
+                         (1, ["1:1: TypeError: Expected this to be '\"__taro_case\"', but got '\"other\"'"]))
+
     def test_check_maps_lines_in_messages(self):
         program = "; a comment\n\n(fn f [x: number]\n  (let [x (+ x 1)] (print x))\n  nil)\n(f 1)\n"
         self.assertEqual(self.check_lines(program),

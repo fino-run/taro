@@ -504,7 +504,12 @@ local function compared(node: Node, found: {Node})
 	end
 end
 
+-- Whether a line of generated code is one that `caseChecks` in taro.luau writes.
+local function isCheck(line: string?): boolean
+	return line ~= nil and line:find("^%s*type __taro_check%d+ = ") ~= nil
+end
+
 return {
-	functionName = functionName, declarations = declarations, tagsIn = tagsIn, clausesType = clausesType,
+	functionName = functionName, isCheck = isCheck, declarations = declarations, tagsIn = tagsIn, clausesType = clausesType,
 	effect = effect, scan = scan, compared = compared,
 }

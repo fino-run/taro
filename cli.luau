@@ -1380,7 +1380,7 @@ local mirrorConfigs = attempt(function()
 	return Aliases.place(workingDirectory, edges, placed)
 end)
 
-local sources: {[string]: {path: string, map: any}} = {}
+local sources: {[string]: {path: string, map: any, lines: {string}}} = {}
 local targets: {string} = {}
 local checked: {[string]: boolean} = {}
 for _, seed in seeds do
@@ -1397,7 +1397,7 @@ local function writeModules()
 		fs.writeFile(join(mirror, target), if target == "init.luau"
 			then selfRequires(module.path, module.code, placed, module.map)
 			else module.code)
-		sources[target] = { path = module.path, map = module.map }
+		sources[target] = { path = module.path, map = module.map, lines = module.code:split("\n") }
 		if checked[module.path] and not table.find(targets, target) then
 			table.insert(targets, target)
 		end
@@ -1470,17 +1470,34 @@ local function analyze(): {code: number, stdout: string, stderr: string}
 	return { code = code, stdout = out, stderr = errors :: string }
 end
 local ok, analyzed = pcall(analyze)
-if ok and (analyzed.stdout .. analyzed.stderr):find("too complex to typecheck", 1, true) then
-	-- Luau gives up on a module above a size, and the checks of case add to it: try without them.
-	attempt(function()
-		for _, module in modules do
-			if module.map then
-				module.code, module.map = compile(module.path)
-			end
+-- The target that luau-analyze names in a diagnostic: as it was given, or by its absolute path.
+local function targetOf(file: string): string
+	local name = file:gsub("\\", "/"):gsub("^%./", "")
+	local _, last = name:find(".*/%.taro%-check/")
+	return if last then name:sub(last + 1) else name
+end
+if ok then
+	-- Luau gives up on a module above a size, and the checks of case add to it: try such a module
+	-- without them.
+	local large: {[string]: boolean} = {}
+	for line in (analyzed.stdout .. "\n" .. analyzed.stderr):gmatch("[^\r\n]+") do
+		local file = line:match("^(.-):%d+%.%d+%-%d+%.%d+: .*too complex to typecheck")
+		local source = if file then sources[targetOf(file)] else nil
+		if source and source.map then
+			large[source.path] = true
 		end
-		writeModules()
-	end, cleanup)
-	ok, analyzed = pcall(analyze)
+	end
+	if next(large) then
+		attempt(function()
+			for _, module in modules do
+				if large[module.path] then
+					module.code, module.map = compile(module.path)
+				end
+			end
+			writeModules()
+		end, cleanup)
+		ok, analyzed = pcall(analyze)
+	end
 end
 cleanup()
 if not ok then
@@ -1502,9 +1519,8 @@ for _, line in report:split("\n") do
 	line = line:gsub("\r$", "")
 	local file, row, column, message = line:match("^(.-):(%d+)%.(%d+)%-%d+%.%d+: (.*)$")
 	if file then
-		local name = file:gsub("\\", "/"):gsub("^%./", "")
-		local _, last = name:find(".*/%.taro%-check/")
-		local source = sources[if last then name:sub(last + 1) else name]
+		local name = targetOf(file)
+		local source = sources[name]
 		if source and not source.map then
 			line = ("%s:%s:%s: %s"):format(source.path, row, column, message)
 		elseif source then
@@ -1521,7 +1537,7 @@ for _, line in report:split("\n") do
 			end
 		end
 		ownReport = nil
-		if message:find(Tags.functionName, 1, true) then
+		if source and source.map and Tags.isCheck(source.lines[tonumber(row) :: number]) then
 			dropped += 1
 			ownReport = { path = if source then source.path else name }
 		else

@@ -1488,6 +1488,8 @@ for _, line in report:split("\n") do
 			line = ("%s:%s:%s: %s"):format(source.path, row, column, message)
 		elseif source then
 			local sourceLine, sourceColumn = taro.locate(source.map, tonumber(row) :: number, tonumber(column) :: number)
+			-- An error that a type-fn raises is a type error with its message.
+			message = message:gsub("^TypeError: '[%w_.]+' type function errored at runtime: ", "TypeError: ")
 			if sourceLine then
 				line = ("%s:%d:%d: %s"):format(source.path, sourceLine, sourceColumn, message)
 			else

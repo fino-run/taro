@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 
@@ -410,6 +411,39 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", str(ROOT / "cli.luau"), "check", str(wrong), check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("wrong.taro:3:19: TypeError: Key 'prize' not found", result.stdout + result.stderr)
+
+    def test_type_functions(self):
+        # A type-fn computes a type, also for modules that require this one (#222).
+        library = """
+            (export-type-fn Field [t key]
+              (if (t:is :table)
+                  (or (t:readproperty key) (error (.. "no field " (show key) "; the record has " (names t)) 0))
+                  types.any))
+            (type-fn show [key] -> string (.. ":" (tostring (key:value))))
+            (type-fn names [t] -> string
+              (local found: [string] (icollect [key _ (pairs (t:properties))] (show key)))
+              (table.sort found)
+              (table.concat found " "))
+            (fn pick<T,K> [t: T key: (| K "")] -> (of Field T K) (. (:: t any) key))
+            {: pick}
+        """
+        source = """
+            (local lib (require "./lib"))
+            (local point {:x 1 :label "a"})
+            (local x: number (lib.pick point :x))
+            (fn label<T> [t: T] -> (of lib.Field T "label") (. (:: t any) :label))
+            (print x (string.upper (lib.pick point :label)) (label point))
+        """
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, text in (("lib", library), ("main", source), ("wrong", source + "(print (lib.pick point :z))\n")):
+            Path(folder.name, name + ".taro").write_text(textwrap.dedent(text))
+        def taro(*args):
+            return run("lune", "run", str(ROOT / "cli.luau"), *args, check=False, cwd=folder.name)
+        self.assertEqual(taro("check", "main.taro").stderr, "")
+        self.assertEqual(taro("main.taro").stdout.split(), ["1", "A", "a"])
+        self.assertEqual(taro("check", "wrong.taro").stderr.strip(),
+                         "wrong.taro:7:8: TypeError: no field :z; the record has :label :x")
 
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).

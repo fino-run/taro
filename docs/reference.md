@@ -827,6 +827,46 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 
 `?` makes a type name optional, as in `number?`. An optional array, record or type form is a union with `nil`, such as `(| [number] nil)`; `[number]?` is an error, `unexpected ? after ]`.
 
+### Functions on types
+
+`(type-fn Name [param ...] body ...)` defines a function that computes a type from types. `check` runs it wherever a type names it, `(of Name A B)`, and the program does not contain it when it runs. `export-type-fn` lets modules that require this one use it, as `export-type` does for a type:
+
+```clojure
+(type-fn Field [t key]
+  "The type of the field key of the record t."
+  (let [found (and (t:is :table) (t:readproperty key))]
+    (or found (error (.. "no field " (tostring (key:value))) 0))))
+
+(fn pick<T,K> [t: T key: (| K "")] -> (of Field T K)
+  (. (:: t any) key))
+
+(local point {:x 1 :label "a"})
+(print (+ (pick point :x) 1))
+```
+```luau
+--- The type of the field key of the record t.
+type function Field(t: type, key: type)
+	local found = ((t:is("table")) and (t:readproperty(key)))
+	return (found or (error(("no field " .. tostring(key:value())), 0)))
+end
+```
+
+`(pick point :z)` in this file is a type error:
+
+```text
+point.taro:11:8: TypeError: no field z
+```
+
+It compiles to a Luau [type function](https://luau.org/types/type-functions/), which has the methods of the values and of the `types` library.
+
+- A parameter without a type is a `type`. A type function that only others call can take and give other values: `(type-fn fits? ...)` is not a Luau name, but `(type-fn fits [a b depth: number] -> boolean ...)` is one.
+- The body sees its parameters, `types`, the file's other type functions, also later ones, and Luau's globals. Luau runs it apart from the program, so any other name of the file is `unknown name`.
+- `(error message 0)` is a type error with that message, where the type is used. Without the `0`, Luau puts the type function's name and line before the message.
+- `key: (| K "")` keeps the string itself as the type of a keyword argument, `"x"`. For `key: K`, Luau infers `string`.
+- `type-fn` stands at the top level of a file.
+
+### Native code
+
 `(fn @native ...)` marks one named or anonymous function. Put `(native)` first in a file to emit `--!native` for the whole module. The CLI flag `--native` and the compiler option `{native = true}` request the same module directive. These markers request native compilation when the host enables it. `taro` runs all Taro code as native code without them; with the module directive, Luau also optimizes more, such as by inlining small functions. To inspect assembly, run `luau-compile --codegenasm -t1 out.luau`. [Luau function attributes](https://luau.org/attributes/)
 
 ## Writing code that passes `check`

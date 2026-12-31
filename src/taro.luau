@@ -107,6 +107,18 @@ local special: {[string]: boolean} = {}
 for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type type-fn export-type-fn macro macros macrodebug import-macros splice quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
 	special[name] = true
 end
+-- Functions of Luau that give no value.
+local givesNothing: {[string]: boolean} = {
+	print = true, warn = true, ["table.insert"] = true, ["table.sort"] = true, ["table.clear"] = true,
+}
+-- Forms whose value is nil, and forms that have the value of a form in them.
+local givesNil: {[string]: boolean}, givesBranch: {[string]: boolean} = {}, {}
+for name in ("local var set tset while for each comment type-alias export-type type-fn export-type-fn"):gmatch("%S+") do
+	givesNil[name] = true
+end
+for name in ("if when do let case match -> ->>"):gmatch("%S+") do
+	givesBranch[name] = true
+end
 -- Statement forms that need a function body when they appear inside an expression.
 local blockForms: {[string]: boolean} = {}
 local typeFunctionForms: {[string]: boolean} = { ["type-fn"] = true, ["export-type-fn"] = true }
@@ -484,8 +496,31 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return fail(node, "splice must be at the top level of a file or in a body, such as that of fn, let or do")
 	end
 
-	-- Compile items[start..] as a block. A tail block returns the value of its last form.
-	local function body(items: {Node}, start: number, env: Env, tail: Tail): string
+	-- With the `check` option: whether a branch in tail position calls print, or another function of
+	-- Luau that gives no value, whether one gives a value, and the last forms where the first is true
+	-- and the second is not.
+	local tailPrints, tailGives = false, false
+	local printsLast: {[Node]: boolean} = {}
+	local function noteTail(node: Node, env: Env)
+		local op = if node.kind == "list" and node.items[1] and node.items[1].kind == "symbol" then node.items[1].value else ""
+		if givesNothing[op] and isCall(node) and not env[op:match("^[^.]+") :: string] then
+			tailPrints = true
+		elseif op == "if" then
+			for i = 3, #node.items do
+				if i % 2 == 1 or i == #node.items then
+					noteTail(node.items[i], env)
+				end
+			end
+		elseif not (token(node, "nil") or givesNil[op]) then
+			tailGives = true
+		end
+	end
+
+	-- Compile items[start..] as a block. A tail block returns the value of its last form. With `open`,
+	-- it is the body of a script, or of a function with no declared result, for the type checker. Where
+	-- some branches of its last form give no value and the others nil, Luau rejects the returns, so such a
+	-- form is a statement. Where one gives a value, the returns stay, for the type of the result.
+	local function body(items: {Node}, start: number, env: Env, tail: Tail, open: boolean?): string
 		items = spliced(items, start)
 		local lines: {string} = {}
 		for i = start, #items do
@@ -493,10 +528,26 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(items[i + 1], "unreachable form after (" .. items[i].items[1].value .. ")")
 			end
 			local names = inferenceNames
-			local prelude, code = capture(function()
-				return statement(items[i], env, if i == #items then tail else false)
-			end)
-			code = withPrelude(prelude, code)
+			local function compiled(last: Tail): string
+				return withPrelude(capture(function()
+					return statement(items[i], env, last)
+				end))
+			end
+			local code = ""
+			if not open or i < #items or isCall(items[i]) then
+				code = compiled(if i == #items then tail else false)
+			else
+				if not printsLast[items[i]] then
+					tailPrints, tailGives = false, false
+					code = compiled(tail)
+					printsLast[items[i]] = tailPrints and not tailGives
+				end
+				if printsLast[items[i]] then
+					-- Only now is it known, since a name such as print can be a local in the branch.
+					inferenceNames = names
+					code = compiled(false)
+				end
+			end
 			if inferenceNames > names and (i < #items or tail == false) and isCall(items[i]) then
 				-- The names end with the statement, so that they do not add up in a long body.
 				code = block("do", code)
@@ -1044,7 +1095,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return true
 	end
 
-	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
 	-- Whether Luau has no type for `node` until the function ends: a table that starts empty or
 	-- that a loop fills, an unannotated parameter, and what comes from them.
 	local function loose(node: Node, env: Env): boolean
@@ -1059,6 +1109,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			or ((op == "." or op == "ipairs" or op == "pairs") and node.items[2] ~= nil and loose(node.items[2], env))
 	end
 
+	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
 	local function fn(node: Node, env: Env, header: string, generics: string, named: boolean, method: boolean,
 		explicitSelf: boolean?): string
 		local items = node.items
@@ -1157,10 +1208,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			start += 1
 		end
 		local prefix = if native then "@native " else ""
-		local outerNames = inferenceNames
+		local outerNames, outerPrints, outerGives = inferenceNames, tailPrints, tailGives
 		inferenceNames = 0
-		local inner = withPrelude(prelude, body(items, start, scope, true))
-		inferenceNames = outerNames
+		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
+		inferenceNames, tailPrints, tailGives = outerNames, outerPrints, outerGives
 		doubted, compared = outerDoubted, outerCompared
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
 	end
@@ -2157,6 +2208,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		-- One return keeps Luau's inferred result type a union such as number?.
 		if tail ~= false and not multiTail(tail) and simple(node) then
+			if tail == true then
+				noteTail(node, env)
+			end
 			return deliver(tail, ifExpression(node, env))
 		end
 		local function branch(opening: string, at: Node): string
@@ -3438,6 +3492,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local op = if node.kind == "list" and node.items[1] and node.items[1].kind == "symbol" then node.items[1].value else ""
 		local declared = if op == "fn" then fnName(node) else nil
+		if tail == true and not givesBranch[op] then
+			noteTail(node, env)
+		end
 
 		if typeFunctionForms[op] then
 			return finish(typeFunction(node, env), "nil")
@@ -3491,6 +3548,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(node, "when expects a condition")
 			end
 			if tail ~= false and not multiTail(tail) and #node.items == 3 and deepSimple(node.items[3]) then
+				if tail == true then
+					noteTail(node.items[3], env)
+				end
 				local condition = emit(node.items[2], env)
 				return deliver(tail, "(if " .. condition .. unhoisted(function()
 					return " then " .. emit(node.items[3], env) .. " else nil)"
@@ -4500,7 +4560,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 	end
-	local code = body(expanded, 1, top, true)
+	local code = body(expanded, 1, top, true, check)
 	if repl then
 		for name, binding in top do
 			if isField(binding.target) then

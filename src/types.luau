@@ -24,6 +24,12 @@ local function typeReference(name: string): boolean
 	return typeName(name)
 end
 
+-- Whether a node is a type parameter that stands for several values: T...
+local function packName(node: Node?): boolean
+	local name = if node and node.kind == "symbol" then node.value:match("^(.+)%.%.%.$") else nil
+	return name ~= nil and typeName(name)
+end
+
 -- A type form as Taro writes it, for messages that point at Taro's spelling of a form
 -- written as in Luau. Those spellings are translated: one type in braces is an array, a
 -- `:` after an indexer or a field name is dropped, and infix `|` and `->` are prefix forms.
@@ -118,7 +124,7 @@ local function emit(node: Node, path: string, results: boolean?): string
 
 	local visit: (Node) -> string
 
-	-- A list of types in which the last may be variadic, written ...T.
+	-- A list of types in which the last may be variadic, written ...T, or a type parameter T...
 	local function pack(items: {Node}, first: number): string
 		local parts: {string} = {}
 		for i = first, #items do
@@ -130,6 +136,11 @@ local function emit(node: Node, path: string, results: boolean?): string
 				local rest = table.clone(item)
 				rest.value = item.value:sub(4)
 				table.insert(parts, "..." .. visit(rest))
+			elseif packName(item) then
+				if i ~= #items then
+					return fail(item, "only the last type can stand for several values")
+				end
+				table.insert(parts, item.value)
 			elseif item.kind == "symbol" and (item.value == "|" or item.value == "&") then
 				local left = if items[i - 1] then spell(items[i - 1]) else "left"
 				local right = if items[i + 1] then spell(items[i + 1]) else "right"
@@ -146,7 +157,7 @@ local function emit(node: Node, path: string, results: boolean?): string
 		if at.kind == "list" and at.items[1] and at.items[1].kind == "symbol" and at.items[1].value == "values" then
 			return "(" .. pack(at.items, 2) .. ")"
 		end
-		return visit(at)
+		return if packName(at) then at.value else visit(at)
 	end
 
 	visit = function(at: Node): string
@@ -163,7 +174,10 @@ local function emit(node: Node, path: string, results: boolean?): string
 				name = name:sub(1, -2)
 			end
 			if not typeReference(name) and name ~= "nil" and name ~= "true" and name ~= "false" then
-				if name == "|" or name == "&" then
+				if packName(at) then
+					return fail(at, name .. " stands for several values, so it is only allowed as a result, or last in"
+						.. " the arguments of a function type or in (values ...)")
+				elseif name == "|" or name == "&" then
 					return fail(at, "expected a Luau type name; " .. infixHint(name, "left right"))
 				elseif name == "->" then
 					return fail(at, "expected a Luau type name; a function type is written (-> [arguments] result)")
@@ -342,4 +356,4 @@ local function emit(node: Node, path: string, results: boolean?): string
 	return if results then result(node) else visit(node)
 end
 
-return { emit = emit, identifier = identifier, typeName = typeName, spell = spell }
+return { emit = emit, identifier = identifier, typeName = typeName, packName = packName, spell = spell }

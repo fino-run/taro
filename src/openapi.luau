@@ -86,43 +86,63 @@ local function content(given: any): (any, boolean, string?)
 	return nil, false, types[1]
 end
 
--- Where a body has arrays, as paths such as files/*/lines, with * for any item or key. A place that
--- can also have an object is left out, since an empty table there could be either.
-local function arrays(converter: JsonSchema.Converter, schema: any): {string}
-	local found: {[string]: { array: boolean, object: boolean }} = {}
+type Place = { array: boolean, object: boolean }
+
+-- Where a body has arrays, as paths such as files/*/lines, with * for any item or key, and the
+-- choices between schemas of which one has an array where another has an object, by path. An empty
+-- table there is sent as the schema that the rest of the value fits asks.
+local function arrays(converter: JsonSchema.Converter, schema: any): ({string}, {[string]: any})
+	local found: {[string]: Place}, choices: {[string]: any} = {}, {}
 	local steps = 0
-	local function walk(given: any, path: string, inside: {[any]: number}, depth: number)
+	local function walk(given: any, path: string, inside: {[any]: number}, depth: number, places: {[string]: Place})
 		local at = converter.resolve(given)
 		steps += 1
-		if type(at) ~= "table" or depth > 12 or (inside[at] or 0) > 2 or steps > 20000 then
+		if type(at) ~= "table" or depth > 12 or (inside[at] or 0) > 2 or steps > 20000 or choices[path] ~= nil then
 			return
 		end
 		inside[at] = (inside[at] or 0) + 1
-		for _, choices in { at.allOf, at.anyOf, at.oneOf } :: {any} do
-			for _, choice in list(choices) do
-				walk(choice, path, inside, depth + 1)
+		for _, part in list(at.allOf) do
+			walk(part, path, inside, depth + 1, places)
+		end
+		local options = list(at.anyOf or at.oneOf)
+		if #options > 0 then
+			local below: {[string]: Place} = {}
+			for _, option in options do
+				walk(option, path, inside, depth + 1, below)
+			end
+			local mixed = false
+			for _, place in below do
+				mixed = mixed or (place.array and place.object)
+			end
+			if mixed then
+				choices[path] = given
+			else
+				for name, place in below do
+					local whole = places[name] or { array = false, object = false }
+					places[name] = { array = whole.array or place.array, object = whole.object or place.object }
+				end
 			end
 		end
 		local kinds: {any} = if type(at.type) == "table" then at.type else { at.type }
-		local place = found[path] or { array = false, object = false }
+		local place = places[path] or { array = false, object = false }
+		places[path] = place
 		local below = if path == "" then "" else path .. "/"
 		if table.find(kinds, "array") or at.items ~= nil then
 			place.array = true
-			walk(at.items, below .. "*", inside, depth + 1)
+			walk(at.items, below .. "*", inside, depth + 1, places)
 		end
 		if table.find(kinds, "object") or at.properties ~= nil then
 			place.object = true
 			for _, name in sortedKeys(at.properties) do
-				walk(at.properties[name], below .. name:gsub("~", "~0"):gsub("/", "~1"), inside, depth + 1)
+				walk(at.properties[name], below .. name:gsub("~", "~0"):gsub("/", "~1"), inside, depth + 1, places)
 			end
 			if type(at.additionalProperties) == "table" then
-				walk(at.additionalProperties, below .. "*", inside, depth + 1)
+				walk(at.additionalProperties, below .. "*", inside, depth + 1, places)
 			end
 		end
-		found[path] = place
 		inside[at] -= 1
 	end
-	walk(schema, "", {}, 0)
+	walk(schema, "", {}, 0, found)
 	local paths: {string} = {}
 	for path, place in found do
 		if place.array and not place.object then
@@ -130,7 +150,7 @@ local function arrays(converter: JsonSchema.Converter, schema: any): {string}
 		end
 	end
 	table.sort(paths)
-	return paths
+	return paths, choices
 end
 
 local function names(found: {string}): string
@@ -142,7 +162,7 @@ local function names(found: {string}): string
 end
 
 type Named = { name: string, endpoint: Endpoint }
-type Arguments = { schema: any, spec: {string}, optional: boolean }
+type Arguments = { schema: any, spec: {string}, optional: boolean, choices: {[string]: any} }
 
 -- One table for all that an endpoint takes, as a JSON Schema, and what the request has to be told
 -- about it; or why the endpoint is left out.
@@ -198,6 +218,7 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 		table.insert(spec, ":headers " .. names(places.header))
 	end
 
+	local choices: {[string]: any} = {}
 	local body: any = converter.resolve(endpoint.operation.requestBody)
 	if type(body) == "table" and type(body.content) == "table" and next(body.content) ~= nil then
 		local schema, isJson, kind = content(body.content)
@@ -218,6 +239,10 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 			end
 		end
 		local flat = whole ~= nil and next(fields) ~= nil and (whole.additionalProperties == nil or whole.additionalProperties == false)
+		-- A body that can be left out, but not some of its fields, is one argument.
+		for _, name in if whole and body.required ~= true then whole.required else {} do
+			flat = flat and fields[name] == nil
+		end
 		for name in fields do
 			flat = flat and properties[name] == nil
 		end
@@ -230,6 +255,9 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 					table.insert(required, name)
 				end
 			end
+			if body.required ~= true then
+				table.insert(spec, ":optional true")
+			end
 		elseif properties.body ~= nil then
 			return nil, "a parameter named body"
 		else
@@ -241,13 +269,17 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 		end
 		table.insert(spec, ":body " .. (if isJson then ":json" elseif kind == form then ":form" else quoted(kind or "text/plain")))
 		if isJson then
-			local paths = arrays(converter, schema)
+			if (kind :: string):lower():match("^[^;%s]*") ~= "application/json" then
+				table.insert(spec, ":content-type " .. quoted(kind :: string))
+			end
+			local paths, found = arrays(converter, schema)
 			if #paths > 0 then
 				table.insert(spec, ":arrays " .. names(paths))
 			end
+			choices = found
 		end
 	end
-	return { schema = { type = "object", properties = properties, required = required }, spec = spec, optional = #required == 0 }, nil
+	return { schema = { type = "object", properties = properties, required = required }, spec = spec, optional = #required == 0, choices = choices }, nil
 end
 
 -- The type of what an endpoint gives: that of each answer with a status of 200 to 299.
@@ -322,6 +354,13 @@ local function generate(source: Source): ({Module}, {string})
 				return definition
 			end,
 		})
+		-- Schemas with a value, for the choices in bodies.
+		local schemas = JsonSchema.converter(description, {
+			used = used,
+			name = function(definition: string): string
+				return definition .. "Schema"
+			end,
+		})
 		local named: {Named} = {}
 		for _, endpoint in groups[group] do
 			table.insert(named, { name = unique(nameOf(endpoint, group), functions, "-"), endpoint = endpoint })
@@ -350,6 +389,19 @@ local function generate(source: Source): ({Module}, {string})
 			count += 1
 			table.insert(code, "\n;; " .. one.name .. "\n")
 			local result = resultOf(converter, operation)
+			local marks: {string} = {}
+			for _, path in sortedKeys(taken.choices) do
+				local name = unique(typed[i] .. "Body", used, "")
+				local forms = { name .. "\n" .. written(schemas.visit(taken.choices[path]), false) }
+				for _, definition in schemas.definitions() do
+					table.insert(forms, definition.name .. "\n" .. definition.text)
+				end
+				table.insert(code, "(defschema " .. table.concat(forms, "\n") .. ")\n")
+				table.insert(marks, keyword(path) .. " " .. name)
+			end
+			if #marks > 0 then
+				table.insert(taken.spec, ":choices {" .. table.concat(marks, " ") .. "}")
+			end
 			local given = typed[i] .. "Args"
 			local takes = next(taken.schema.properties) ~= nil
 			if takes then
@@ -389,8 +441,10 @@ local function generate(source: Source): ({Module}, {string})
 		if #servers > 0 then
 			table.insert(out, "; Servers: " .. table.concat(servers, " "))
 		end
-		table.insert(out, "\n(local api (require :@taro/api))")
-		table.insert(out, (if table.concat(code):find("s.Exact", 1, true) then "(local s (require :@taro/schema))\n" else "") .. "\n(local M {})")
+		local text_ = table.concat(code)
+		local withSchemas = text_:find("(defschema ", 1, true) ~= nil
+		table.insert(out, (if withSchemas then "\n(import-macros {: defschema} :@taro/schema)" else "") .. "\n(local api (require :@taro/api))")
+		table.insert(out, (if withSchemas or text_:find("s.Exact", 1, true) then "(local s (require :@taro/schema))\n" else "") .. "\n(local M {})")
 		local definitions = converter.definitions()
 		table.sort(definitions, function(a: JsonSchema.Definition, b: JsonSchema.Definition): boolean
 			return a.name < b.name

@@ -6,6 +6,7 @@
 (local serde (require :@lune/serde))
 (local task (require :@lune/task))
 (local http (require :@taro/http))
+(local json (require :@taro/json))
 (local s (require :@taro/schema))
 
 ; How to start a server: a program and its arguments, which no shell reads, environment variables to
@@ -22,13 +23,6 @@
 (export-type Reply {:text string :content [any] :structured any :failed boolean})
 (export-type Client
   {:list-tools (-> [] [Tool]) :call-tool (-> [string (| {[string] any} nil)] Reply) :name string :version string})
-
-; Stands for an empty array until the message is text: Lune writes an empty table as {}.
-(local empty-array "\0[]\0")
-(local empty-array-text (serde.encode :json empty-array))
-
-(fn message-text [message: any] -> string
-  (table.concat (string.split (serde.encode :json message) empty-array-text) "[]"))
 
 ; What carries messages to a server. `ask` gives the answer to a request, which `era` is about, and
 ; `tell` sends a message without one.
@@ -169,7 +163,7 @@ wait \"$last\"
     (error (.. "the MCP server " shown " " why (if (= said "") "" (.. ":\n" (tostring said)))) 0))
 
   (fn tell [message: any era: Era] -> (values)
-    (when (not (pcall (fn [] (child.stdin:write (.. (message-text message) "\n")))))
+    (when (not (pcall (fn [] (child.stdin:write (.. (json.text message) "\n")))))
       (stopped era))
     (values))
 
@@ -273,7 +267,7 @@ wait \"$last\"
     answer)
 
   (fn tell [message: any era: Era] -> (values)
-    (send "POST" era (+ (os.clock) seconds) {} (message-text message))
+    (send "POST" era (+ (os.clock) seconds) {} (json.text message))
     (values))
 
   ; The answer to a request, with an error of its own where the server gives none: `status` is that of
@@ -285,7 +279,7 @@ wait \"$last\"
       (set headers.mcp-method message.method)
       (when message.params.name (set headers.mcp-name (header-text message.params.name)))
       (each [_ pair (ipairs extra)] (tset headers (. pair 1) (. pair 2))))
-    (var got (send "POST" era deadline headers (message-text message)))
+    (var got (send "POST" era deadline headers (json.text message)))
     (var answer: any nil)
     (var more true)
     (while more
@@ -476,58 +470,6 @@ wait \"$last\"
 the session."
   ((:: run any) server nil use))
 
-(fn resolved [node: s.Node] -> s.Node
-  (var at: s.Node node)
-  (while (and (= at.kind "ref") at.schema)
-    (set at (. (:: at.schema any) :node)))
-  at)
-
-(fn fits? [node: s.Node value: any] -> boolean
-  (= 0 (# (s.problems (:: {: node :fits (fn [_] false)} any) value))))
-
-; The number of fields in value, at any depth, that the type names. A record may have fields that its
-; type does not name, so a value can fit several members of a union; the one that names most is meant.
-(fn named [given: s.Node value: any] -> number
-  (local node (resolved given))
-  (if (~= (type value) "table") 0
-      (= node.kind "union")
-      (accumulate [most 0 _ option (ipairs (or node.options []))] (if (fits? option value) (math.max most (named option value)) most))
-      (= node.kind "record")
-      (accumulate [total 0 _ field (ipairs (or node.fields []))]
-        (if (= nil (. value field.name)) total (+ total 1 (named field.node (. value field.name)))))
-      (or (= node.kind "array") (= node.kind "map"))
-      (accumulate [total 0 _ item (pairs value)] (+ total (named (:: node.item any) item)))
-      0))
-
-; value with a mark for each empty table that the schema says is an array.
-(fn marked [given: s.Node value: any] -> any
-  (local node (resolved given))
-  (if (~= (type value) "table") value
-      (= node.kind "union")
-      (let [fitting: [s.Node] (icollect [_ option (ipairs (or node.options []))] (if (fits? option value) option nil))]
-        (var best: (| s.Node nil) nil)
-        (var most -1)
-        (each [_ option (ipairs fitting)]
-          (local count (named option value))
-          (when (> count most)
-            (set best option)
-            (set most count)))
-        ; Marks of one member only: those of two could give a value that fits neither.
-        (if (= nil best) value
-            (= nil (next value))
-            (if (accumulate [arrays true _ option (ipairs fitting)] (and arrays (= empty-array (marked option value)))) empty-array value)
-            (marked best value)))
-      (= node.kind "array")
-      (if (= nil (next value)) empty-array
-          (icollect [_ item (ipairs value)] (marked (:: node.item any) item)))
-      (= node.kind "map") (collect [key item (pairs value)] (values key (marked (:: node.item any) item)))
-      (= node.kind "record")
-      (let [result: any (table.clone value)]
-        (each [_ field (ipairs (or node.fields []))]
-          (tset result field.name (marked field.node (. value field.name))))
-        result)
-      value))
-
 (fn call [client: Client name: string args: any takes: any gives: any] -> any
   "For the modules that `taro add mcp` writes: calls a tool, with the schemas of its arguments and of
 its result, each nil where there is none. Gives the result, or the reply of a tool without a schema for it."
@@ -536,7 +478,7 @@ its result, each nil where there is none. Gives the result, or the reply of a to
     (local wrong (s.problems takes given))
     (when (> (# wrong) 0)
       (error (.. name ": " (s.report wrong)) 3)))
-  (local reply (client.call-tool name (if takes (marked takes.node given) given)))
+  (local reply (client.call-tool name (if takes (json.marked takes.node given) given)))
   (when reply.failed
     (error (.. name ": " (if (= reply.text "") "the tool failed" reply.text)) 3))
   (if (= nil gives) reply

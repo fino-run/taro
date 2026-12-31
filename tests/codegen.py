@@ -3470,6 +3470,63 @@ class CodegenTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stderr), (1, f"taro add api: {message}\n"))
         self.assertEqual((self.directory / "mine/pets.taro").read_text(), "(local x 1)\n")
 
+    def test_api_bodies(self):
+        # Bodies that can be left out, the declared type of a JSON body, and empty tables in a choice of schemas.
+        def record(properties, *required):
+            return {"type": "object", "properties": properties, "required": list(required)}
+
+        def operation(name, schema, required=True, kind="application/json"):
+            return {"operationId": name, "requestBody": {"required": required, "content": {kind: {"schema": schema}}}, "responses": {}}
+
+        text, texts, words = {"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "object", "additionalProperties": {"type": "string"}}
+        listed = record({"kind": {"enum": ["list"]}, "items": texts}, "kind", "items")
+        mapped = record({"kind": {"enum": ["map"]}, "items": words}, "kind", "items")
+        node = record({"data": {"oneOf": [{"$ref": "#/components/schemas/Listed"}, mapped]}, "kids": {"type": "array", "items": {"$ref": "#/components/schemas/Node"}}}, "data")
+        description = {"openapi": "3.1.0", "info": {"title": "Jobs", "version": "1"}, "components": {"schemas": {"Listed": listed, "Node": node}}, "paths": {
+            "/jobs": {"post": operation("start", record({"name": text}, "name"), required=False),
+                      "put": operation("tune", record({"level": text}), required=False),
+                      "patch": operation("merge", record({"name": text}), kind="application/merge-patch+json")},
+            "/jobs/data": {"post": operation("send", record({"data": {"oneOf": [listed, mapped]}, "tags": texts}, "data"))},
+            "/jobs/all": {"post": operation("send-all", {"type": "array", "items": {"anyOf": [mapped, listed]}})},
+            "/jobs/one": {"post": operation("send-one", {"oneOf": [texts, words]})},
+            "/jobs/nodes": {"post": operation("send-node", {"$ref": "#/components/schemas/Node"})},
+            "/jobs/values": {"post": operation("send-value", record({"value": {"anyOf": [
+                record({"of": {"type": "number"}, "items": words}, "of", "items"), record({"of": text, "items": texts}, "of", "items")]}}, "value"))},
+        }}
+        (self.directory / "jobs.json").write_text(json.dumps(description))
+        run("lune", "run", ROOT / "cli.luau", "add", "api", "out", "jobs.json", cwd=self.directory)
+        self.assertEqual(run("lune", "run", ROOT / "cli.luau", "fmt", "--check", "out", cwd=self.directory).stdout, "")
+        url, seen = self.api_server({})
+        calls = [
+            ("(jobs.start client)", None, ""),
+            ('(jobs.start client {:body {:name "a"}})', "application/json", {"name": "a"}),
+            ("(jobs.tune client)", None, ""),
+            ("(jobs.tune client {})", None, ""),
+            ('(jobs.tune client {:level "b"})', "application/json", {"level": "b"}),
+            ("(jobs.merge client)", "application/merge-patch+json", {}),
+            ('(jobs.merge client {:name "n"})', "application/merge-patch+json", {"name": "n"}),
+            ("(jobs.send client {:data {:kind :list :items []} :tags []})", "application/json", {"data": {"kind": "list", "items": []}, "tags": []}),
+            ("(jobs.send client {:data {:kind :map :items {}}})", "application/json", {"data": {"kind": "map", "items": {}}}),
+            ("(jobs.send-all client {:body [{:kind :list :items []} {:kind :map :items {}}]})", "application/json",
+             [{"kind": "list", "items": []}, {"kind": "map", "items": {}}]),
+            ('(jobs.send-one client {:body ["a"]})', "application/json", ["a"]),
+            ("(jobs.send-node client {:data {:kind :map :items {}} :kids [{:data {:kind :list :items []} :kids []}]})", "application/json",
+             {"data": {"kind": "map", "items": {}}, "kids": [{"data": {"kind": "list", "items": []}, "kids": []}]}),
+            ('(jobs.send-value client {:value {:of "a" :items []}})', "application/json", {"value": {"of": "a", "items": []}}),
+            ("(jobs.send-value client {:value {:of 1 :items {}}})", "application/json", {"value": {"of": 1, "items": {}}}),
+        ]
+        target = self.directory / "main.taro"
+        head = f'(local api (require :@taro/api))\n(local jobs (require :./out/jobs))\n(local client (api.client {{:url "{url}"}}))\n'
+        target.write_text(head + "\n".join(call for call, _, _ in calls))
+        self.assertEqual(self.check(target), [])
+        run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory)
+        for (call, kind, body), (_, _, given, sent, _) in zip(calls, seen, strict=True):
+            with self.subTest(call=call):
+                self.assertEqual((given, json.loads(sent) if sent else sent), (kind, body))
+        target.write_text(head + "(jobs.start client {:body {}})\n(print (jobs.send client {:data {:kind :lst :items []}}))\n")
+        found = self.check(target)
+        self.assertEqual([line.split(":")[0] for line in found], ["4", "5"], found)
+
     def test_http_answers(self):
         # Requests without TLS go over a socket.
         url, seen = self.api_server({

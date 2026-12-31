@@ -203,6 +203,18 @@ class CodegenTests(unittest.TestCase):
                          ["3", "6", "ok", "1", "err", "3", "5", "0",
                           "letter", "small", "other", "4", "0"])
 
+    def test_case_binds_the_name_of_its_value(self):
+        # The types come from the value, not from the name that hides it (#200).
+        target = self.compile("""
+            (fn total [xs: [number]] -> number (case xs [xs y] (+ xs y) _ 0))
+            (fn first [xs: [number]] -> number
+              (case xs (where [x _] (= 3 ((fn [xs: number] (+ x xs)) 2))) x _ 0))
+            (print (total [4 5]) (first [1 9]))
+        """)
+        errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+        self.assertNotIn("TypeError", errors)
+        self.assertEqual(run("luau", target).stdout.split(), ["9", "1"])
+
     def test_case_on_recursive_union(self):
         # A tag test and a presence test in one condition made later clauses fail (#120).
         target = self.compile("""
@@ -238,6 +250,42 @@ class CodegenTests(unittest.TestCase):
         self.assertNotIn('e.kind == "assign" and', code)
         run("luau-analyze", target)
         self.assertEqual(run("luau", target).stdout.splitlines(), ["(set x (+ y (- 2)))\tx,y", "bare"])
+
+    def test_case_with_a_catch_all_as_a_value(self):
+        # The clause after a tagged one that binds a field is an if of its own, and the result
+        # still has no nil that Luau adds for the case where none runs (#202).
+        shape = '(type-alias Shape (| {:kind :circle :r number} {:kind :rect :w number :h number}))'
+        target = self.compile(shape + """
+            (fn area [s: Shape] -> number
+              (local a (case s {:kind :circle : r} (* 3 r) {:kind :rect : w : h} (do (local n (* w h)) n) _ 0))
+              (+ a 1))
+            (fn sum [shapes: [Shape]] -> number
+              (local (a b) (accumulate [(a b) (values 0 0) _ s (ipairs shapes)]
+                (case s {:kind :circle : r} (values (+ a r) b) _ (values a (+ b 1)))))
+              (+ a b))
+            (fn totals [shapes: [Shape]] -> [number]
+              (icollect [_ s (ipairs shapes)] (+ 1 (case s {:kind :circle : r} r _ 0))))
+            (local circle: Shape {:kind :circle :r 2})
+            (local rect: Shape {:kind :rect :w 2 :h 4})
+            (print (area circle) (area rect) (sum [circle rect]) (table.concat (totals [circle rect]) ":"))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["7", "9", "3", "3:1"])
+        # A clause that can end without a value still gives nil, in the type too.
+        for body in ["(if (> r 1) r)", "(when (> r 1) r)", "(when (> r 1) (print r) r)", "(case r 2 (do (print r) 5))",
+                     "nil", "(do (print r) nil)", "(do)"]:
+            with self.subTest(body=body):
+                program = shape + f"""
+                    (fn area [s: Shape] -> number
+                      (local a (case s {{:kind :circle : r}} {body} _ 0))
+                      (%s))
+                    (print (area {{:kind :circle :r 1}}))"""
+                target = self.compile(program % "or a -1")
+                run("luau-analyze", target)
+                self.assertEqual(run("luau", target).stdout.split()[-1], "-1")
+                target = self.compile(program % "+ a 1")
+                errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+                self.assertIn("TypeError", errors)
 
     def test_case_in_typed_function(self):
         # Where the declared result type rules out nil, a case that matches nothing raises
@@ -524,6 +572,47 @@ class CodegenTests(unittest.TestCase):
     def check(self, path):
         lines = run("lune", "run", ROOT / "cli.luau", "check", path.name, check=False, cwd=path.parent).stderr.splitlines()
         return sorted({line.removeprefix(path.name + ":") for line in lines if "Unused: " not in line})
+
+    def test_locals_named_as_globals(self):
+        # Generated code uses some of Luau's globals by name, and a local with the same name does
+        # not change what it does (#201). Each global is a parameter of functions of its own.
+        source = (ROOT / "src/taro.luau").read_text()
+        names = re.findall(r'"(\w+)"', re.search(r"luauGlobals: .*?\nfor _, name in {(.*?)} do", source, re.S)[1])
+        self.assertGreater(len(names), 30)
+        functions, calls = "", ""
+        for name in names:
+            functions += f"""
+                (fn strict-{name} [{name}: any n: number] -> number (case n 1 2))
+                (fn forms-{name} [{name}: any xs: [number] n: number] -> string
+                  (local [first & others] xs)
+                  (var total 0)
+                  (each [_ x (items xs)] (set total (+ total x)))
+                  (for [k 1 2] (when (not= k 1) (set total (+ total k))))
+                  (local doubled: [number] (icollect [_ x (items xs)] (* 2 x)))
+                  (local keyed: [number] (collect [i x (items xs)] (values i x)))
+                  (local sum (accumulate [a 0 _ x (items doubled)] (+ a x)))
+                  (local evens: [number] (fcollect [k 2 4 2] k))
+                  (local rest (.. "n" (case xs [a & more] (.. a (# more)) _ "none")))
+                  (local tried (case-try xs [a & [b]] b 2 "two" (catch _ "other")))
+                  (local tagged (doto {{:n 1}} (tset :n 2)))
+                  (local maybe: (| {{:n number}} nil) (if (> n 5) nil tagged))
+                  (local limits (if (and (< n .inf) (> n -.inf)) "in" "out"))
+                  (local small (match n (or 1 2) "small" (where k (> k 9)) "large" _ "other"))
+                  (local ends (let [{{: x :y [y & z]}} {{:x 1 :y [2 3 4]}}] (+ x y (# z))))
+                  (join [first (# others) total sum (# keyed) (. evens 2) rest tried (?. maybe :n) limits small ends
+                         (if (= {name} nil) "none" "given")]))"""
+            calls += f"""
+                (do (local (ok message) (pcall strict-{name} "x" 3))
+                    (print ok (string.match (tostring message) "no case matched") (forms-{name} "x" [1 2 3] 2)))"""
+        target = self.compile("""
+            (local items ipairs)
+            (fn join [parts: [any]] -> string
+              (table.concat (icollect [_ part (ipairs parts)] (tostring part)) ","))""" + functions + calls)
+        report = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+        self.assertNotIn("TypeError", report)
+        lines = run("luau", target).stdout.splitlines()
+        self.assertEqual(set(lines), {"false\tno case matched\t1,2,8,12,3,4,n12,two,2,in,small,5,given"})
+        self.assertEqual(len(lines), len(names))
 
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).
@@ -872,8 +961,9 @@ class CodegenTests(unittest.TestCase):
 
     def test_check_large_module(self):
         # Luau gives up on a module of this size with what check adds to it, but not without.
+        # Each function is in a block of its own, since Luau allows 200 locals in one.
         program = self.CASE_TYPES + "".join(
-            f"(fn f{i} [s: Shape] -> number (case s {{:kind :circle : r}} r {{:kind :rect : w}} w {{:kind :dot}} 0))\n(print f{i})\n"
+            f"(do (fn f{i} [s: Shape] -> number (case s {{:kind :circle : r}} r {{:kind :rect : w}} w {{:kind :dot}} 0))\n(print f{i}))\n"
             for i in range(500))
         self.assertEqual(self.check_lines(program), (0, []))
 
@@ -884,6 +974,41 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", ROOT / "cli.luau", "check", "key.taro", "large.taro", check=False, cwd=self.directory)
         self.assertEqual((result.returncode, result.stderr.splitlines()),
                          (1, ["key.taro:2:30: TypeError: case does not handle :b"]))
+
+    def test_luau_limits(self):
+        # Code that passes one of Luau's limits is an error at its Taro position, also in check,
+        # for which luau-analyze alone does not compile the code (#204).
+        def taro(*args, input=None):
+            return run("lune", "run", ROOT / "cli.luau", *args, check=False, cwd=self.directory, input=input)
+        locals_ = "too many locals in one function"
+        for name, program, expected in [
+            ("locals", "".join(f"(local a{i} (tostring {i}))\n" for i in range(201)), f"201:1: {locals_} (Luau's limit is 200)"),
+            ("forms", "(fn f [v: number]\n  [" + "\n".join("(case v 1 2 _ 3)" for _ in range(201)) + "])\n(print (# (f 1)))\n",
+             f"101:1: {locals_}, with those that forms such as case and let add inside an expression (Luau's limit is 200)"),
+            ("arguments", "(fn f [...: number] (select :# ...))\n\n(print (f " + "1 " * 300 + "))\n",
+             "3:1: too many values at once in one function, such as the arguments of a call (Luau's limit is 255)"),
+            ("outer", "(fn f []\n" + "".join(f"(local a{i} (tostring {i}))\n" for i in range(120)) + "(fn []\n"
+             + "".join(f"(local b{i} (tostring {i}))\n" for i in range(120))
+             + "(fn [] (.. " + " ".join(f"a{i} b{i}" for i in range(120)) + "))))\n(print (f))\n",
+             "too many names from outside in one function (Luau's limit is 200)"),
+        ]:
+            with self.subTest(name=name):
+                (self.directory / f"{name}.taro").write_text(program, newline="\n")
+                (self.directory / f"{name}_test.taro").write_text(f"(require :./{name})\n", newline="\n")
+                for args in ([f"{name}.taro"], ["check", f"{name}.taro"], ["check", f"{name}_test.taro"]):
+                    result = taro(*args)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), args)
+                    line = result.stderr.strip()
+                    self.assertTrue(line.startswith(f"{name}.taro:") and line.endswith(expected), (args, line))
+                self.assertIn(f"{name}.taro:", taro("test", f"{name}_test.taro").stdout)
+                result = taro("-", input=program)
+                self.assertEqual((result.returncode, len(result.stderr.strip().splitlines())), (1, 1))
+                self.assertTrue(result.stderr.startswith("stdin:"), result.stderr)
+        # The code that check analyzes has more locals than the code that runs, which is what counts.
+        program = self.CASE_TYPES + "(fn f [s: (| {:kind :a} {:kind :b :w number} {:kind :c :w number})]\n" + "".join(
+            f"(local a{i} (tostring {i}))\n(case s {{:kind (or :b :c) : w}} (print w a{i}))\n" for i in range(150)) + "nil)\n(f {:kind :a})\n"
+        returncode, lines = self.check_lines(program)
+        self.assertEqual((returncode, [line for line in lines if "Unused" not in line]), (0, []))
 
     def test_check_reports_a_type_error_that_names_the_check(self):
         self.assertEqual(self.check_lines("(local x: :__taro_case :other)\n(print x)\n"),
@@ -1158,6 +1283,13 @@ class CodegenTests(unittest.TestCase):
         # @self alone names no module.
         result = run("lune", "run", "cli.luau", "-e", "(require :@self)", check=False)
         self.assertEqual((result.returncode, result.stderr), (1, "-e:1:1: -e: cannot find module @self\n"))
+
+    def test_unknown_name_in_core(self):
+        # The hint reads the names from the library itself (#206).
+        for name in ["map", "assoc-in", "blank?"]:
+            result = run("lune", "run", "cli.luau", "-e", f"({name})", check=False)
+            self.assertEqual((result.returncode, result.stderr.strip()),
+                             (1, f"-e:1:2: unknown name {name}; it is in @taro/core: (local {{: {name}}} (require :@taro/core))"))
 
     def test_library_errors(self):
         # Luau shows a chunk name that starts with @ or = without the [string "..."] around it.

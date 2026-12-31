@@ -74,6 +74,24 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 (print (serde.encode :json {:args process.args}))
 ```
 
+A JSON `null` is read as `nil`, and Lune's `serde` has no value that stands for it:
+
+```clojure
+(local data (serde.decode :json "{\"a\":null,\"b\":[1,null,3],\"c\":[4,null]}"))
+(each [i x (ipairs data.b)]
+  (print i x))
+(print (serde.encode :json data))
+```
+
+```text
+1 1
+{"b":[1,null,3],"c":[4]}
+```
+
+- A field that is `null` and a field that is missing look the same: both are `nil`.
+- An array with a `null` has a gap. `ipairs`, and so `icollect` over it, stops there, and `#` can count the items up to the gap or all of them. `pairs` gives the other items, with their positions.
+- `encode` writes no field for `nil`. It writes `null` only for a gap between items that `#` counts, so a script that reads a file and writes it back drops its `null` fields and the `null`s at the end of an array. An array of `null`s alone comes back as `{}`.
+
 `-e` runs as `run` does, with relative requires resolved from the current directory. Errors read `-e:line:column`; nothing is printed when the code returns no values or only `nil`.
 
 `repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. A macro can be defined again, as a function can. Ctrl-D ends the session. An entry that starts with a comma is a command; see [REPL commands](#repl-commands). The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names. With `preview = true` in the table, an entry compiles as a module that can use the session's names, and changes nothing in the session.
@@ -82,7 +100,7 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 
 `check` and `fmt` take any number of files and directories, such as `taro check src tests tasks.taro`, and work on each file once. A path that does not exist is an error, with exit code 1, before anything is changed or checked.
 
-For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary `.taro-check` directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory sits in the deepest directory that holds all of those modules, so `.luaurc` files there and above apply. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is 0, or 1 if the analyzer reports anything. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory. It also exits with code 2, after printing what the analyzer reported, if the analyzer does not finish: it crashed, was killed or ran out of memory, or gave another exit code or no reason for a failure.
+For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary `.taro-check` directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory sits in the deepest directory that holds all of those modules, so `.luaurc` files there and above apply. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is 0, or 1 if the analyzer reports anything. Code that passes one of Luau's limits, such as 200 locals in a function, is an error at its position too, as it is when the file runs. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory. It also exits with code 2, after printing what the analyzer reported, if the analyzer does not finish: it crashed, was killed or ran out of memory, or gave another exit code or no reason for a failure.
 
 A `@lune/...` require checks against the type definitions that `lune setup` writes to `~/.lune/.typedefs/<version>`, for the Lune version running `taro`. `check` runs `lune setup` if they are missing, copies them into `.taro-check/.lune`, and points a `.luaurc` alias there.
 
@@ -709,10 +727,11 @@ A name must be bound before it is used, as a local, a parameter or a pattern nam
 | `lines` | `taro -i` |
 | Any name in the `globals` compiler option | The host, such as `game` on Roblox |
 
-Any other name is a compile error, with a hint where it is a form from another language:
+Any other name is a compile error, with a hint where it is a form from another language or a function of [`@taro/core`](#core):
 
 ```text
 e.taro:1:2: unknown name defn; define a function with (fn name [params] ...)
+e.taro:1:2: unknown name map; it is in @taro/core: (local {: map} (require :@taro/core))
 ```
 
 Reach any other global through `_G`, as in `(set _G.answer 42)` and `(print _G.answer)`. A function that calls one defined after it needs a `var` declared first; see [Coming from Fennel, Clojure or Luau](#coming-from-fennel-clojure-or-luau).
@@ -1283,5 +1302,6 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 | `(fn f [x: number] -> number x)` | `local function f(x: number): number` | `(fn f [x: number]: number ...)` | `invalid or unbound symbol :` |
 | `(:: n number)` | `(n :: number)` | `(n :: number)` | Calls `n`: `::` reads as the keyword `:` |
 | `(# xs)` | `(# xs)` | `#xs` | A hash function that returns `xs` |
+| `(fn half [n: number] (if (= n 0) 0 (/ n 2)))` | `return (if (n == 0) then 0 else (n / 2))` | `(when (= n 0) (return 0))` before the rest | `unknown name return; a function gives its last form, so put the rest in the other branch of an if` |
 | `(. xs 1)` | `xs[1]` | `xs[1]` | Two values, `xs` and the array `[1]` |
 | `(.. "n=" (tostring n))` | `("n=" .. tostring(n))` | `` `n={n}` `` | `` ` `` is quasiquote; there is no string interpolation |

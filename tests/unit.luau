@@ -104,6 +104,31 @@ emits("(set _G.name 2) (set math.x 1)", "_G.name = 2\nmath.x = 1")
 rejects("(set unknown.x 1)", "case.taro:1:6: unknown name unknown")
 rejects("(defn add [a b] (+ a b))", "case.taro:1:2: unknown name defn; define a function with (fn name [params] ...)")
 rejects("(print (str 1))", "case.taro:1:9: unknown name str; join strings with (.. a (tostring b))")
+rejects("(fn f [x] (when x (return 1)) 2)",
+	"case.taro:1:20: unknown name return; a function gives its last form, so put the rest in the other branch of an if")
+do
+	-- A name that @taro/core has gets the form that brings it in, from the names that the source exports (#206).
+	local options = {
+		readModule = function(required, from)
+			assert(required == "@taro/core", "cannot find " .. required)
+			return "(fn map<T,U> [f: (-> [T] U) xs: [T]] -> [U] [])\n(fn count [xs: [any]] 0)\n(fn hidden [] 1)\n{: map : count}", required
+		end,
+	}
+	for source, message in {
+		["(print (map 1 [1]))"] = "case.taro:1:9: unknown name map; it is in @taro/core: (local {: map} (require :@taro/core))",
+		["(print (count [1]))"] = "case.taro:1:9: unknown name count; take a length with (# xs)",
+		["(print (hidden))"] = "case.taro:1:9: unknown name hidden",
+		-- A macro and a type function cannot use the library.
+		["(macro m [x] (map x)) (m 1)"] = "case.taro:1:15: unknown name map",
+		["(type-fn F [t] (map t))"] = "case.taro:1:17: unknown name map",
+	} do
+		local ok, err = pcall(taro.compile, source, "case.taro", options)
+		assert(not ok and err == message, err)
+	end
+	-- Without a host that reads modules, the name has no hint.
+	local ok, err = pcall(taro.compile, "(map 1)", "case.taro")
+	assert(not ok and err == "case.taro:1:2: unknown name map", err)
+end
 rejects("(print (nil? 1))", "case.taro:1:9: unknown name nil?")
 rejects("(print (foo:bar))", "case.taro:1:9: unknown name foo")
 rejects("(fn f [] (g)) (fn g [] 1)", "case.taro:1:11: unknown name g")
@@ -421,6 +446,8 @@ check("(var n 0) (each [_ x (ipairs [1 2])] ((fn [] (set n (+ n x))))) n", 3)
 check("(case [1 2 3] [a & [b c]] (+ b c) _ 0)", 5)
 check("(case [1 {:n 4}] [a & [{: n}]] n _ 0)", 4)
 check("(local type :circle) (case [1] [a] a _ 0)", 1)
+check("(fn f [error: string x: number] -> number (case x 1 2)) (local (_ message) (pcall f :bad 5)) (string.match message \"no case matched\")", "no case matched")
+check("(fn f [math: number] -> number (+ math .inf)) (f 1)", math.huge)
 check("(local table {}) (local [a & r] [1 2]) (# r)", 1)
 check("(fn f [_ _ x] x) (f 1 2 3)", 3)
 check("(var n 0) (each [_ _ (ipairs [[1 2]])] (set n (+ n 1))) n", 1)
@@ -779,6 +806,21 @@ check("(case [1] [a b] :two [a] :one)", "one")
 check("(case [1] [a ?b] (= b nil))", true)
 check("(case [1 1] [x x] :same _ :different)", "same")
 check("(case [1 2] [x x] :same _ :different)", "different")
+-- A name of the pattern can be the name of the value, or of a key in a later path (#200).
+check("(local xs [[1 2] 9]) (case xs [xs y] (+ (* 10 (# xs)) y))", 29)
+check("(local p {:a 1 :b 2}) (match p {:a ?p :b q} (+ (* 10 p) q))", 12)
+check("(local xs [[1 2 3 4] 9]) (case xs [xs & r] (+ (* 10 (# xs)) (# r)))", 41)
+check("(local k :z) (local t {:a :A :z :Z}) (case t {:a k k t} (.. k t))", "AZ")
+check("(local x [[1 2] 9]) (case-try x [x y] [y x] [a x] (+ a (# x)))", 11)
+assert(taro.compile("(local xs [1 2]) (case xs [y xs] (+ y xs))"):find("local y = xs%[1%]\n%s*local xs = xs%[2%]"))
+-- A guard reads the value through its name, so a name bound in the guard cannot hide it.
+check("(local xs [1 9]) (case xs (where [x _] (= 3 ((fn [xs] (+ x xs)) 2))) x)", 1)
+check("(local xs [1 9]) (case xs (where [x _] (let [xs 2] (= 3 (+ x xs)))) x)", 1)
+check("(local xs [1 9]) (case xs (where [x _] (case 2 xs (= 3 (+ x xs)))) x)", 1)
+-- A method in a guard binds self, by its name in Luau or in a field that Luau cannot name.
+check("(local self [1]) (local m [9]) (case self (where [x] (do (fn m:get [] (+ (* 10 x) (. self 1))) (= (m:get) 19))) :ok)", "ok")
+check("(local self [1]) (local m [9]) (case self (where [x] (do (fn m:get-it [] (+ (* 10 x) (. self 1))) (= ((. m :get-it) m) 19))) :ok)", "ok")
+rejects("(local self [1]) (case self (where [x] (do (fn self:get [self] x) true)) 1)", "duplicate parameter self")
 check("(case [1 2 3] [a & rest] (+ a (# rest)))", 3)
 check("(case [1 2] [a &as all] (# all))", 2)
 -- The rest of the array is built once, for a name that keeps it, and not to test it (#203).

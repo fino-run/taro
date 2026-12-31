@@ -1,0 +1,9 @@
+(local wiki (require :./wiki))
+(wiki.with-client
+  (fn [client]
+    (print client.name client.version)
+    (each [_ tool (ipairs (client.list-tools))] (print tool.name))
+    (local reply (client.call-tool :read_wiki_structure {:repoName "luau-lang/luau"}))
+    (print reply.failed (string.sub reply.text 1 300))
+    (local wrong (client.call-tool :read_wiki_structure {}))
+    (print wrong.failed (string.sub wrong.text 1 200))))

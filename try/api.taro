@@ -1,0 +1,5 @@
+(local api (require :@taro/api))
+(local repos (require :./gh/repos))
+(local github (api.client {:url "https://api.github.com" :headers {:user-agent "taro"}}))
+(print (. (repos.get github {:owner "fino-run" :repo "taro"}) :full_name))
+(print (pcall repos.get github {:owner "fino-run" :repo "no-such-repo"}))

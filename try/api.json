@@ -1,0 +1,3 @@
+{"openapi": "3.0.3", "info": {"title": "Try", "version": "1"}, "paths": {"/repos/{owner}/{repo}": {"get": {"operationId": "repos/get", "tags": ["repos"],
+"parameters": [{"name": "owner", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "repo", "in": "path", "required": true, "schema": {"type": "string"}}],
+"responses": {"200": {"description": "", "content": {"application/json": {"schema": {"type": "object", "required": ["full_name"], "properties": {"full_name": {"type": "string"}}}}}}}}}}}

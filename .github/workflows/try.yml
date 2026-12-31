@@ -1,0 +1,45 @@
+name: try-https
+
+on:
+  push:
+    branches: [try/https-once]
+
+permissions: {}
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            lune: linux-x86_64
+            luau: ubuntu
+          - os: macos-latest
+            lune: macos-aarch64
+            luau: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version() { sed -n "s/^$1 = \".*@\(.*\)\"/\1/p" rokit.toml; }
+          LUAU=$(version luau); LUNE=$(version lune); mkdir -p "$HOME/bin"
+          curl -sSfL -o luau.zip "https://github.com/luau-lang/luau/releases/download/${LUAU}/luau-${{ matrix.luau }}.zip"
+          curl -sSfL -o lune.zip "https://github.com/lune-org/lune/releases/download/v${LUNE}/lune-${LUNE}-${{ matrix.lune }}.zip"
+          unzip -q luau.zip -d "$HOME/bin"; unzip -q lune.zip -d "$HOME/bin"; chmod +x "$HOME/bin"/*; echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: MCP over https
+        run: |
+          taro() { lune run cli.luau "$@"; }
+          taro add mcp try/wiki.taro https://mcp.deepwiki.com/mcp
+          cat try/wiki.taro
+          taro add mcp try/wiki.taro
+          taro check try/wiki.taro try/mcp.taro
+          taro try/mcp.taro
+      - name: API over https
+        if: always()
+        run: |
+          taro() { lune run cli.luau "$@"; }
+          taro add api try/gh try/api.json
+          taro check try/api.taro
+          taro try/api.taro

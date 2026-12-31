@@ -242,19 +242,38 @@ wait \"$last\"
 (fn fits? [node: s.Node value: any] -> boolean
   (= 0 (# (s.problems (:: {: node :fits (fn [_] false)} any) value))))
 
+; The number of fields in value, at any depth, that the type names. A record may have fields that its
+; type does not name, so a value can fit several members of a union; the one that names most is meant.
+(fn named [given: s.Node value: any] -> number
+  (local node (resolved given))
+  (if (~= (type value) "table") 0
+      (= node.kind "union")
+      (accumulate [most 0 _ option (ipairs (or node.options []))] (if (fits? option value) (math.max most (named option value)) most))
+      (= node.kind "record")
+      (accumulate [total 0 _ field (ipairs (or node.fields []))]
+        (if (= nil (. value field.name)) total (+ total 1 (named field.node (. value field.name)))))
+      (or (= node.kind "array") (= node.kind "map"))
+      (accumulate [total 0 _ item (pairs value)] (+ total (named (:: node.item any) item)))
+      0))
+
 ; value with a mark for each empty table that the schema says is an array.
 (fn marked [given: s.Node value: any] -> any
   (local node (resolved given))
   (if (~= (type value) "table") value
       (= node.kind "union")
-      ; A record may have fields that its type does not name, so a value can fit several members, and an
-      ; array in it may be a field of any of them.
-      (let [fitting: [s.Node] (icollect [_ option (ipairs (or node.options []))] (if (fits? option value) (resolved option) nil))]
-        (if (= nil (next value))
-            (if (accumulate [arrays (> (# fitting) 0) _ option (ipairs fitting)] (and arrays (= empty-array (marked option value))))
-                empty-array
-                value)
-            (accumulate [result value _ option (ipairs fitting)] (marked option result))))
+      (let [fitting: [s.Node] (icollect [_ option (ipairs (or node.options []))] (if (fits? option value) option nil))]
+        (var best: (| s.Node nil) nil)
+        (var most -1)
+        (each [_ option (ipairs fitting)]
+          (local count (named option value))
+          (when (> count most)
+            (set best option)
+            (set most count)))
+        ; Marks of one member only: those of two could give a value that fits neither.
+        (if (= nil best) value
+            (= nil (next value))
+            (if (accumulate [arrays true _ option (ipairs fitting)] (and arrays (= empty-array (marked option value)))) empty-array value)
+            (marked best value)))
       (= node.kind "array")
       (if (= nil (next value)) empty-array
           (icollect [_ item (ipairs value)] (marked (:: node.item any) item)))

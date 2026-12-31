@@ -2864,10 +2864,16 @@ class CodegenTests(unittest.TestCase):
         text, texts = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
         named, listed = record("name", text), record("items", texts)
         loose = {"type": "object", "properties": {"note": text}}
+        counts = {"type": "object", "additionalProperties": text}
+
+        def pair(a, b):
+            return {"type": "object", "properties": {"a": a, "b": b}, "required": ["a", "b"]}
+
         command = self.mcp_server([
             self.tool(name, {"payload": {"anyOf": members}}, ["payload"])
             for name, members in [("a", [named, listed]), ("b", [listed, named]), ("c", [loose, listed]), ("d", [text, texts]),
-                                  ("e", [record("inner", named), record("inner", listed)])]
+                                  ("e", [record("inner", named), record("inner", listed)]),
+                                  ("f", [pair(texts, counts), pair(counts, texts)])]
         ])
         run("lune", "run", ROOT / "cli.luau", "add", "mcp", "m.taro", *command, cwd=self.directory)
         target = self.directory / "main.taro"
@@ -2880,12 +2886,14 @@ class CodegenTests(unittest.TestCase):
               (print (. (m.c client {:payload {:items []}}) :text))
               (print (. (m.d client {:payload []}) :text))
               (print (. (m.e client {:payload {:inner {:items []}}}) :text))
+              (print (. (m.f client {:payload {:a [] :b {}}}) :text))
               nil))
         """))
         self.assertEqual(self.check(target), [])
         output = run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout
         self.assertEqual([json.loads(line)["params"]["arguments"]["payload"] for line in output.splitlines()],
-                         [{"items": []}, {"items": []}, {"name": "x"}, {"items": []}, [], {"inner": {"items": []}}])
+                         [{"items": []}, {"items": []}, {"name": "x"}, {"items": []}, [], {"inner": {"items": []}},
+                          {"a": [], "b": {}}])
 
     def test_mcp_client_errors(self):
         command = [json.dumps(part) for part in self.mcp_server([self.tool("echo")])]

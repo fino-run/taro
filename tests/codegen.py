@@ -525,6 +525,47 @@ class CodegenTests(unittest.TestCase):
         lines = run("lune", "run", ROOT / "cli.luau", "check", path.name, check=False, cwd=path.parent).stderr.splitlines()
         return sorted({line.removeprefix(path.name + ":") for line in lines if "Unused: " not in line})
 
+    def test_locals_named_as_globals(self):
+        # Generated code uses some of Luau's globals by name, and a local with the same name does
+        # not change what it does (#201). Each global is a parameter of functions of its own.
+        source = (ROOT / "src/taro.luau").read_text()
+        names = re.findall(r'"(\w+)"', re.search(r"luauGlobals: .*?\nfor _, name in {(.*?)} do", source, re.S)[1])
+        self.assertGreater(len(names), 30)
+        functions, calls = "", ""
+        for name in names:
+            functions += f"""
+                (fn strict-{name} [{name}: any n: number] -> number (case n 1 2))
+                (fn forms-{name} [{name}: any xs: [number] n: number] -> string
+                  (local [first & others] xs)
+                  (var total 0)
+                  (each [_ x (items xs)] (set total (+ total x)))
+                  (for [k 1 2] (when (not= k 1) (set total (+ total k))))
+                  (local doubled: [number] (icollect [_ x (items xs)] (* 2 x)))
+                  (local keyed: [number] (collect [i x (items xs)] (values i x)))
+                  (local sum (accumulate [a 0 _ x (items doubled)] (+ a x)))
+                  (local evens: [number] (fcollect [k 2 4 2] k))
+                  (local rest (.. "n" (case xs [a & more] (.. a (# more)) _ "none")))
+                  (local tried (case-try xs [a & [b]] b 2 "two" (catch _ "other")))
+                  (local tagged (doto {{:n 1}} (tset :n 2)))
+                  (local maybe: (| {{:n number}} nil) (if (> n 5) nil tagged))
+                  (local limits (if (and (< n .inf) (> n -.inf)) "in" "out"))
+                  (local small (match n (or 1 2) "small" (where k (> k 9)) "large" _ "other"))
+                  (local ends (let [{{: x :y [y & z]}} {{:x 1 :y [2 3 4]}}] (+ x y (# z))))
+                  (join [first (# others) total sum (# keyed) (. evens 2) rest tried (?. maybe :n) limits small ends
+                         (if (= {name} nil) "none" "given")]))"""
+            calls += f"""
+                (do (local (ok message) (pcall strict-{name} "x" 3))
+                    (print ok (string.match (tostring message) "no case matched") (forms-{name} "x" [1 2 3] 2)))"""
+        target = self.compile("""
+            (local items ipairs)
+            (fn join [parts: [any]] -> string
+              (table.concat (icollect [_ part (ipairs parts)] (tostring part)) ","))""" + functions + calls)
+        report = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+        self.assertNotIn("TypeError", report)
+        lines = run("luau", target).stdout.splitlines()
+        self.assertEqual(set(lines), {"false\tno case matched\t1,2,8,12,3,4,n12,two,2,in,small,5,given"})
+        self.assertEqual(len(lines), len(names))
+
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).
         target = self.compile("""

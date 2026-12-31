@@ -634,7 +634,7 @@ A schema can name itself and the schemas before it, also those of other modules,
 
 The last expression of a file or function supplies its return value. Loops and `set` yield `nil`. Loop variables and parameters are immutable; bind a `var` inside the loop to change a copy. Loop bindings take type annotations, such as `(for [i: number 1 3] ...)`.
 
-A hash function `#form` is `(fn [$1 ... $n] form)`, where `$n` is the highest argument the form uses, so `#(+ $2 1)` takes two arguments and ignores the first. `$` means `$1`, `$1.name` and `($:upper)` index it, and `#(g $...)` takes any number of arguments, which cannot be combined with numbered ones. A hash function inside another has its own arguments. `#` followed by space or a closing bracket is still the length operator, `(# xs)`. Hash function arguments cannot be annotated; give the function a typed place, such as `(local inc: (-> [number] number) #(+ $1 1))` or a typed parameter, and Luau infers them:
+A hash function `#form` is `(fn [$1 ... $n] form)`, where `$n` is the highest argument the form uses, so `#(+ $2 1)` takes two arguments and ignores the first. `$` means `$1`, `$1.name` and `($:upper)` index it, and `#(g $...)` takes any number of arguments, which cannot be combined with numbered ones. A hash function inside another has its own arguments. `#` followed by space or a closing bracket is still the length operator, `(# xs)`. `#` and a name, as in `#xs`, is an error, since it is most likely meant as the length; a function that gives the value of a name is `(fn [] xs)`. Hash function arguments cannot be annotated; give the function a typed place, such as `(local inc: (-> [number] number) #(+ $1 1))` or a typed parameter, and Luau infers them:
 
 ```clojure
 (fn apply [f: (-> [number] number) x: number] -> number (f x))
@@ -703,7 +703,7 @@ As in Luau, `_` can appear among a number's digits, and the literal is emitted a
 | `\z` | Skips the following whitespace, including newlines |
 | `\` before a newline | A newline |
 
-Unlike Luau, Taro rejects an unknown escape such as `\q`. Strings that are valid UTF-8 are emitted as written; others have their high bytes escaped. A string must be followed by whitespace, a bracket, a comment or a quote prefix: `"a"b` and `"a""b"` are errors, since they are most likely typos.
+Unlike Luau, Taro rejects an unknown escape such as `\q`. Strings that are valid UTF-8 are emitted as written; others have their high bytes escaped. A string must be followed by whitespace, a bracket, a comment or a quote prefix: `"a"b` and `"a""b"` are errors, since they are most likely typos. A name cannot be followed directly by `[`, so `(fn f [x] x)` needs its space: `xs[1]` is Luau for `(. xs 1)`, and would read here as `xs` and an array.
 
 ## Names
 
@@ -1292,6 +1292,7 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 <!-- doctest: (local xs [10 20]) (local n 1) -->
 | Taro | Luau | Instead of | What the guess does |
 | --- | --- | --- | --- |
+| `[number]` | `{number}` | `number[]` | `unexpected [ after number; write [number] for the type of an array, or put a space before [` |
 | `[number]` | `{number}` | `{number}` | `record type expects field/type pairs; an array of number is [number]` |
 | `{:name string}` | `{name: string}` | `{name: string}` | `expected a record field such as :name; a field is written :name string` |
 | `{[string] number}` | `{[string]: number}` | `{[string]: number}` | `record type expects field/type pairs; an indexer is written {[string] number}` |
@@ -1301,7 +1302,7 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 | `(of Box number)` | `Box<number>` | `Box<number>` | `expected a Luau type name; a generic type is written (of Box number)`. `<T>` only declares type parameters, as in `(type-alias Box<T> ...)` |
 | `(fn f [x: number] -> number x)` | `local function f(x: number): number` | `(fn f [x: number]: number ...)` | `invalid or unbound symbol :` |
 | `(:: n number)` | `(n :: number)` | `(n :: number)` | Calls `n`: `::` reads as the keyword `:` |
-| `(# xs)` | `(# xs)` | `#xs` | A hash function that returns `xs` |
+| `(# xs)` | `(# xs)` | `#xs` | `#xs is a function that gives xs; write (# xs) for the length, or (fn [] xs) for the function` |
 | `(fn half [n: number] (if (= n 0) 0 (/ n 2)))` | `return (if (n == 0) then 0 else (n / 2))` | `(when (= n 0) (return 0))` before the rest | `unknown name return; a function gives its last form, so put the rest in the other branch of an if` |
-| `(. xs 1)` | `xs[1]` | `xs[1]` | Two values, `xs` and the array `[1]` |
+| `(. xs 1)` | `xs[1]` | `xs[1]` | `unexpected [ after xs; write (. xs 1) for an item, or put a space before [` |
 | `(.. "n=" (tostring n))` | `("n=" .. tostring(n))` | `` `n={n}` `` | `` ` `` is quasiquote; there is no string interpolation |

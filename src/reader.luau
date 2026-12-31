@@ -21,6 +21,8 @@ local escapes: {[string]: string} = {
 local prefixes: {[string]: string} = {
 	["'"] = "quote", ["`"] = "quasiquote", [","] = "unquote", ["#"] = "hashfn",
 }
+-- Symbols that stand for a value.
+local literals: {[string]: boolean} = { ["nil"] = true, ["true"] = true, ["false"] = true }
 local empty: {Node} = {}
 table.freeze(empty)
 
@@ -213,6 +215,20 @@ local function read(source: string, filename: string): {Node}
 				end
 				value = value:gsub("^%+", "")
 				kind = "number"
+			end
+			if kind == "symbol" then
+				-- Luau's xs[1], number[] and #xs would read as other forms. A name that ends in ":"
+				-- is one of the forms in xs:[number].
+				if peek() == "[" and value:match("^%??[%a_$\128-\255]") and value:sub(-1) ~= ":" then
+					local inner = source:match("^%[%s*([^%s%(%)%[%]{};\"'`,]*)%s*%]", offset)
+					fail(startLine, startColumn, "unexpected [ after " .. value .. "; write "
+						.. (if inner == "" then "[" .. value .. "] for the type of an array"
+							else "(. " .. value .. " " .. (inner or "key") .. ") for an item")
+						.. ", or put a space before [")
+				elseif wrappers[parent] == "#" and value:match("^[%a_\128-\255]") and not literals[value] then
+					fail(parent.line, parent.column, "#" .. value .. " is a function that gives " .. value
+						.. "; write (# " .. value .. ") for the length, or (fn [] " .. value .. ") for the function")
+				end
 			end
 			table.insert(parent.items, { kind = kind, items = empty, value = value, line = startLine, column = startColumn })
 			settle()

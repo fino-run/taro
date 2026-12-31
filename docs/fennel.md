@@ -42,7 +42,7 @@ Taro borrows [Fennel](https://fennel-lang.org)'s syntax and most of its core for
 | Names with `-`, `?` and `!` | Same | Luau names: `make-xs` is `make_xs`, `empty?` is `empty_p`, `go!` is `go_bang`. Fennel writes `empty_3f` and `go_21` |
 | `a.b.c` symbol indexing | Same | |
 | `obj:method` symbol calls, `(obj:m)` | Same | |
-| `#(+ $1 1)` hash functions | Same | Arguments cannot be annotated |
+| `#(+ $1 1)` hash functions | Same | Arguments cannot be annotated. `#name` is an error; write `(fn [] name)` |
 | `` ` `` `,` `,@` `'` | Same | Only inside a macro body |
 | Docstrings on `fn` | Same | A named function keeps the docstring as a `---` comment in the generated Luau |
 | Metadata on `fn`, such as `{:fnl/arglist [...]}` | No | |

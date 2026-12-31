@@ -536,8 +536,8 @@ class CodegenTests(unittest.TestCase):
             self.assertIn(message, result.stdout + result.stderr)
 
     def check(self, path):
-        lines = run("lune", "run", str(ROOT / "cli.luau"), "check", str(path), check=False).stderr.splitlines()
-        return sorted({line.removeprefix(str(path) + ":") for line in lines if "Unused: " not in line})
+        lines = run("lune", "run", ROOT / "cli.luau", "check", path.name, check=False, cwd=path.parent).stderr.splitlines()
+        return sorted({line.removeprefix(path.name + ":") for line in lines if "Unused: " not in line})
 
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).

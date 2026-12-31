@@ -1003,6 +1003,60 @@ class CodegenTests(unittest.TestCase):
         ".luaurc": '{\n  // "aliases": {},\n  "aliases": {"geo": "./vendor/geo/src",},\n}\n',
     }
 
+    def test_new(self):
+        def taro(*args, cwd=self.directory, check=True):
+            return run("lune", "run", str(ROOT / "cli.luau"), *args, cwd=cwd, check=check)
+
+        version = taro("--version").stdout.split()[-1]
+        both = [".gitattributes", ".github/workflows/test.yml", ".gitignore", "AGENTS.md", "README.md", "rokit.toml", "tasks.taro"]
+        for name, options, source, tests in (
+            ("my-app", [], ["src/greeting.taro", "src/main.taro"], "tests/greeting_test.taro"),
+            ("geo", ["--lib"], ["src/init.taro"], "tests/init_test.taro"),
+        ):
+            with self.subTest(name):
+                root = self.directory / name
+                files = sorted([*both, *source, tests])
+                created = taro("new", *options, name).stdout
+                self.assertEqual(created, "".join(f"created {name}/{file}\n" for file in files))
+                self.assertEqual(sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()), files)
+                for file in files:
+                    text = (root / file).read_bytes().decode()
+                    # Each template is filled in, and has no blank line too many.
+                    self.assertNotRegex(text, r"\{[a-z]+\}|\r|\n\n\n|\n\n\Z|[^\n]\Z", file)
+                self.assertIn(f"# {name}\n", (root / "README.md").read_text())
+                # The pinned tools are the ones this repository is tested with.
+                pins = (root / "rokit.toml").read_text()
+                self.assertIn(f'taro = "fino-run/taro@{version}"\n', pins)
+                for line in (ROOT / "rokit.toml").read_text().splitlines():
+                    if "@" in line:
+                        self.assertIn(line + "\n", pins)
+                # What `taro task check` and `taro task build` run.
+                taro("check", "src", "tests", "tasks.taro", cwd=root)
+                taro("fmt", "--check", "src", "tests", "tasks.taro", cwd=root)
+                self.assertEqual(taro("test", cwd=root).stdout, "1 test, 1 passed, 0 failed\n")
+                self.assertRegex(taro("tasks", cwd=root).stdout, "(?m)^check ")
+                taro("build", "src", "-o", "out", cwd=root)
+        app = self.directory / "my-app"
+        self.assertEqual(taro("src/main.taro", cwd=app).stdout, "Hello, world!\n")
+        self.assertEqual(run("lune", "run", "out/main.luau", cwd=app).stdout, "Hello, world!\n")
+        # The use of a library that its README shows.
+        shutil.copytree(self.directory / "geo", app / "vendor/geo")
+        readme = (app / "vendor/geo/README.md").read_text()
+        (app / ".luaurc").write_text(readme.split("```json\n")[1].split("```")[0])
+        (app / "src/main.taro").write_text(readme.split("```clojure\n")[1].split("```")[0])
+        self.assertEqual(taro("src/main.taro", cwd=app).stdout, "4\n")
+
+        (self.directory / "empty/.git").mkdir(parents=True)
+        self.assertIn("created README.md\n", taro("new", ".", cwd=self.directory / "empty").stdout)
+        self.assertIn("# empty\n", (self.directory / "empty/README.md").read_text())
+        (self.directory / "file").write_text("")
+        for name, message in (("geo", "geo is not empty"), ("file", "file is a file"),
+                              ("a b", "a b cannot name a project; use letters, digits, - and _")):
+            result = taro("new", name, check=False)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", f"taro new: {message}\n"))
+        for args in (["new"], ["new", "a", "b"], ["new", "--native", "a"]):
+            self.assertEqual(taro(*args, check=False).returncode, 2, args)
+
     # Luau on Windows cannot resolve an alias for a file given by an absolute path, so these tests
     # give it relative ones.
     def test_alias_library(self):

@@ -108,7 +108,17 @@
   (assert-not (c.includes? "ab" "."))
   (assert-eq [:a :b ""] (c.lines "a\r\nb\n\n"))
   (assert-eq [:a :b] (c.lines "a\nb"))
-  (assert-eq [] (c.lines "")))
+  (assert-eq [] (c.lines ""))
+  (assert-eq [""] (c.lines "\n"))
+  (assert-eq [""] (c.lines "\r\n"))
+  (assert-eq [:a] (c.lines "a\r\n"))
+  (assert-eq [:a :b] (c.lines "a\r\nb"))
+  (testing "keeps a \\r that no \\n follows"
+    (assert-eq ["a\rb"] (c.lines "a\rb"))
+    (assert-eq ["a\r"] (c.lines "a\r"))
+    (assert-eq ["\r"] (c.lines "\r"))
+    (assert-eq [:a "b\r"] (c.lines "a\nb\r"))
+    (assert-eq ["a\r"] (c.lines "a\r\r\n"))))
 
 (deftest trim-takes-linear-time
   (local spaces (string.rep " " 100000))

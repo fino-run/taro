@@ -1,4 +1,4 @@
-; HTTP requests for @taro/api and `taro add api`. Not meant for programs: use @lune/net.
+; HTTP requests for @taro/mcp, @taro/api and `taro add api`. Not meant for programs: use @lune/net.
 ;
 ; Lune 0.10.4 puts the whole address in the first line of a request, as for a proxy. Python's uvicorn,
 ; which runs most servers in Python, answers 404 to that. So a request without TLS, which is mostly one

@@ -6,7 +6,8 @@ local JsonSchema = require("./jsonschema")
 local Reader = require("./reader")
 
 export type Tool = { name: string, description: string?, inputSchema: any, outputSchema: any }
-export type Command = { command: string, args: {string} }
+-- How to reach a server: the command that starts it, or its address.
+export type Command = { command: string, args: {string}, url: string? }
 export type Source = {
 	path: string, command: Command, name: string, version: string, tools: {Tool},
 	-- JSON text for a value, for the defaults named in descriptions.
@@ -50,6 +51,7 @@ local function generate(source: Source): string
 	local function add(text: string)
 		table.insert(out, text)
 	end
+	local url = source.command.url
 	local arguments: {string} = {}
 	for _, argument in source.command.args do
 		table.insert(arguments, quoted(argument))
@@ -61,16 +63,18 @@ local function generate(source: Source): string
 (local mcp (require :@taro/mcp))
 (local s (require :@taro/schema))
 
-; The command that starts the server, which `taro add mcp` reads from here.]])
-	add(("(local server: mcp.Server {:command %s :args [%s]})"):format(quoted(source.command.command), table.concat(arguments, " ")))
-	add([[
+; ]] .. (if url then "The address of the server" else "The command that starts the server") .. ", which `taro add mcp` reads from here.")
+	add(if url then ("(local server: mcp.HttpServer {:url %s})"):format(quoted(url))
+		else ("(local server: mcp.Server {:command %s :args [%s]})"):format(quoted(source.command.command), table.concat(arguments, " ")))
+	add(([[
 
 (local M {})
 
-(fn M.with-client<O,T...> [use: (-> [mcp.Client (of s.Exact mcp.Options O nil)] T...) options: (| O mcp.Options nil)]
+(fn M.with-client<O,T...> [use: (-> [mcp.Client (of s.Exact OPTIONS O nil)] T...) options: (| O OPTIONS nil)]
   -> T...
-  "Starts the server, gives what (use client) gives, and stops the server."
-  ((:: mcp.run any) server options use))]])
+  "]] .. (if url then "Connects to the server, gives what (use client) gives, and ends the session."
+		else "Starts the server, gives what (use client) gives, and stops the server.") .. [["
+  ((:: mcp.run any) server options use))]]):gsub("OPTIONS", if url then "mcp.HttpOptions" else "mcp.Options"))
 
 	local tools = table.clone(source.tools)
 	table.sort(tools, function(a: Tool, b: Tool): boolean
@@ -154,13 +158,15 @@ local function command(text: string, path: string): Command?
 				local key, item = value.items[i].value, value.items[i + 1]
 				if key == ":command" and item and item.kind == "string" then
 					found.command = item.value
+				elseif key == ":url" and item and item.kind == "string" then
+					found.url = item.value
 				elseif key == ":args" and item and item.kind == "vector" then
 					for _, argument in item.items do
 						table.insert(found.args, argument.value)
 					end
 				end
 			end
-			return if found.command ~= "" then found else nil
+			return if found.command ~= "" or found.url then found else nil
 		end
 	end
 	return nil

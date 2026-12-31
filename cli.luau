@@ -51,10 +51,11 @@ Usage:
                                                 naming each task and sh! command on stderr
   taro new [--lib] <directory>                  Create a project, an application or with --lib a
                                                 library, named after the directory
-  taro add mcp <file.taro> [<command> ...]
+  taro add mcp <file.taro> [<command> ... | <url>] [--header "name: value"]
                                                 Write a module with a typed function for each tool of
-                                                the MCP server that the command starts; without a
-                                                command, update the file and show what changed
+                                                the MCP server that the command starts or that is at
+                                                the address; without one, update the file and show
+                                                what changed
   taro add api <directory> [<file or url>]      Write modules with a typed function for each endpoint of
                                                 an OpenAPI description; without one, read the same
                                                 description again and show what changed
@@ -1025,18 +1026,38 @@ if command == "add" then
 		refuse(path .. " was not written by taro add mcp; name another file")
 	end
 	local start: Mcp.Command? = nil
-	if programArgs[1] then
+	-- Headers for this run. They can hold a key, so the module does not get them.
+	local headers: {[string]: string} = {}
+	local function readHeaders(from: number)
+		for at = from, #programArgs, 2 do
+			local name, value = (programArgs[at + 1] or ""):match("^([^:%s]+):%s*(.*)$")
+			if programArgs[at] ~= "--header" or not name then
+				refuse('after the address, only --header "name: value" can follow')
+			end
+			headers[name] = value
+		end
+	end
+	if (programArgs[1] or ""):match("^https?://") then
+		start = { command = "", args = {}, url = programArgs[1] }
+		readHeaders(2)
+	elseif programArgs[1] == "--header" then
+		start = if before then Mcp.command(before, path) else nil
+		if not start or not start.url then
+			refuse("--header is for a server at an address; give the address before it")
+		end
+		readHeaders(1)
+	elseif programArgs[1] then
 		start = { command = programArgs[1], args = table.move(programArgs, 2, #programArgs, 1, {}) }
 	elseif before then
 		start = Mcp.command(before, path)
 	end
 	if not start then
-		refuse(if before then path .. " has no (local server {:command ... :args [...]}); give the command after the file"
-			else "give the command that starts the server after the file")
+		refuse(if before then path .. " does not say how to reach the server; give its command or its address after the file"
+			else "give the command that starts the server, or its address, after the file")
 	end
 	local text, count
 	local asked, problem = pcall(function()
-		requireFrom("taro add mcp")("@taro/mcp")["with-client"](start, function(client: any)
+		requireFrom("taro add mcp")("@taro/mcp")["with-client"](if start.url then { url = start.url, headers = headers } else start, function(client: any)
 			local tools = client["list-tools"]()
 			count = #tools
 			text = Mcp.generate({

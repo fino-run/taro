@@ -5,6 +5,7 @@
 (local serde (require :@lune/serde))
 (local s (require :@taro/schema))
 (local http (require :@taro/http))
+(local json (require :@taro/json))
 
 ; The address that the paths of an API follow, and headers to send with each request, such as
 ; authorization.
@@ -14,14 +15,13 @@
 ; How to make the request of an endpoint: the arguments that go in the query, those that are joined to
 ; one value and with what, those that are tables of fields, and those that are headers. The rest is
 ; the body, or `:body` alone where `whole` is true. `body` is :json, :form, or the type of a text, and
-; `arrays` names the places in a JSON body that have an array, such as files/*/lines.
+; `arrays` names the places in a JSON body that have an array, such as files/*/lines. `choices` has the
+; schemas of places where an empty table can be either, by the same names. `optional` is whether to
+; send no body where the arguments have nothing for it.
 (export-type Endpoint
   {:name string :method string :path string :query (| [string] nil) :joined (| {[string] string} nil)
-   :deep (| [string] nil) :headers (| [string] nil) :body string? :whole boolean? :arrays (| [string] nil)})
-
-; Stands for an empty array until the body is text: Lune writes an empty table as {}.
-(local empty-array "\0[]\0")
-(local empty-array-text (serde.encode :json empty-array))
+   :deep (| [string] nil) :headers (| [string] nil) :body string? :content-type string? :whole boolean?
+   :optional boolean? :arrays (| [string] nil) :choices (| {[string] any} nil)})
 
 (fn client<A> [options: (| A Options)] -> (of s.Exact Options A Client)
   "The API at an address, for the functions of the modules that `taro add api` writes."
@@ -69,22 +69,30 @@
         (table.insert found (pair name value))))
   (if (= 0 (# found)) "" (.. "?" (table.concat found "&"))))
 
-; value with a mark for each empty table at one of the places.
-(fn marked [value: any places: [[string]] depth: number] -> any
+; A place in a body: the keys that lead there, and the schema of a choice.
+(type-alias Place {:steps [string] :schema any})
+
+; value with a mark for each empty table that is an array.
+(fn marked [value: any places: [Place] depth: number] -> any
+  (local here: any (accumulate [found nil _ place (ipairs places) &until found] (if (= (# place.steps) depth) place nil)))
   (if (or (~= (type value) "table") (= 0 (# places))) value
-      (and (= nil (next value)) (accumulate [here false _ place (ipairs places) &until here] (= (# place) depth))) empty-array
+      (and here here.schema) (json.marked here.schema.node value)
+      (and here (= nil (next value))) json.empty-array
       (collect [key item (pairs value)]
         (values key (marked item
                             (icollect [_ place (ipairs places)]
-                              (let [step (. place (+ depth 1))] (if (or (= step "*") (= step (tostring key))) place nil)))
+                              (let [step (. place.steps (+ depth 1))] (if (or (= step "*") (= step (tostring key))) place nil)))
                             (+ depth 1))))))
 
 (fn json-text [endpoint: Endpoint value: any] -> string
-  (local places (icollect [_ path (ipairs (or endpoint.arrays []))]
-                  (if (= path "") (:: [] [string])
-                      (icollect [_ step (ipairs (string.split path "/"))]
-                        (pick-values 1 (string.gsub (pick-values 1 (string.gsub step "~1" "/")) "~0" "~"))))))
-  (table.concat (string.split (serde.encode :json (marked value places 0)) empty-array-text) "[]"))
+  (fn place-of [path: string schema: any] -> Place
+    {: schema :steps (if (= path "") []
+                         (icollect [_ step (ipairs (string.split path "/"))]
+                           (pick-values 1 (string.gsub (pick-values 1 (string.gsub step "~1" "/")) "~0" "~"))))})
+  (local places: [Place] (icollect [_ path (ipairs (or endpoint.arrays []))] (place-of path nil)))
+  (each [path schema (pairs (:: (or endpoint.choices {}) {[string] any}))]
+    (table.insert places 1 (place-of path schema)))
+  (json.text (marked value places 0)))
 
 ; What the server says about an error: a message of its JSON, or the start of its text.
 (fn reason [body: string] -> string
@@ -116,10 +124,10 @@ server answers, nil where the answer is empty. Raises an error for a status that
   (each [_ name (ipairs (or endpoint.headers []))]
     (tset rest name nil)
     (when (~= nil (. args name)) (tset headers (string.lower name) (text-of (. args name)))))
-  (local content: any (if endpoint.whole args.body rest))
+  (local content: any (if endpoint.whole args.body (and endpoint.optional (= nil (next rest))) nil rest))
   (var body: string? nil)
   (when (and endpoint.body (~= nil content))
-    (set headers.content-type (if (= endpoint.body "json") "application/json"
+    (set headers.content-type (if (= endpoint.body "json") (or endpoint.content-type "application/json")
                                   (= endpoint.body "form") "application/x-www-form-urlencoded"
                                   (tostring endpoint.body)))
     (set body (if (= endpoint.body "json") (json-text endpoint content)

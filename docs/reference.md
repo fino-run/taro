@@ -728,11 +728,11 @@ main.taro:7:1: TypeError: unknown field :lables; did you mean :labels?
 
 - **Modules** are the description's tags, such as `code-scanning.taro`. An endpoint without a tag is in the module of the first part of its path that is not a version. Luau 0.749 checks a module of 200 functions, and gives up on one of 400.
 - **Functions** have the names of the description, `operationId`, without the module's name in front: `issues/create` is `issues.create`. The path and method that FastAPI adds to a name are left out: `read_item_items__id__get` is `read_item`. An endpoint without a name gets that of its method and path, as in `get-users-by-id`.
-- **Arguments** are one table, for the path, the query, the headers and the fields of a JSON body or a form. A field that only the server sets, `readOnly`, is not among them. The body is a field of its own, `:body`, where it is not a table with named fields, or where one of its names is also in the path or the query.
+- **Arguments** are one table, for the path, the query, the headers and the fields of a JSON body or a form. A field that only the server sets, `readOnly`, is not among them. The body is a field of its own, `:body`, where it is not a table with named fields, where one of its names is also in the path or the query, or where the body can be left out and has a field that cannot.
 - **Results** have the type that the description gives. They are not checked when the program runs, since descriptions are often wrong in small ways: a field that is typed `string` can be `nil`. An answer without a body is `nil`, and one that is not JSON is its text.
 - **Types** can be named by other modules, such as `issues.Issue`, and `issues.CreateArgs` for the arguments of `issues.create`.
 - **Errors:** an answer with a status that is not 200 to 299, or no answer, raises an error, such as `issues.create: 404 Not Found: No such repository`.
-- **An empty table** is sent as `[]` where the description asks for an array, and as `{}` elsewhere. A field that is `nil` is left out, so `null` cannot be sent.
+- **An empty table** is sent as `[]` where the description asks for an array, and as `{}` elsewhere, also where it allows both. Between several schemas the rest of the value decides, as for [MCP servers](#mcp-servers). A field that is `nil` is left out, so `null` cannot be sent.
 
 The modules hold no address and no keys. `(api.client options)` takes them:
 

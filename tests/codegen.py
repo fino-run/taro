@@ -2199,6 +2199,32 @@ class CodegenTests(unittest.TestCase):
         self.assertIn(f"{main.as_posix()}:2:20: TypeError: Expected this to be '{{string}}', but got '{{number}}'",
                       result.stderr)
 
+    def test_type_packs(self):
+        # T... in a type parameter list stands for any number of values (#258).
+        source = textwrap.dedent("""
+            (fn twice<T...> [use: (-> [number] T...)] -> T... (use 2))
+            (twice (fn [n: number] (print n)))
+            (twice #(print $))
+            (fn f [] -> number (twice #(+ $ 1)))
+            (local (a b) (twice #(values $ "x")))
+            (print (+ a 1) (string.upper b) (f))
+            (fn wrap<A...,R...> [g: (-> [A...] R...)] -> (-> [A...] R...) (fn [...: A...] -> R... (g ...)))
+            (print (+ 1 ((wrap (fn [x: number y: string] (+ x (# y)))) 1 "abc")))
+            (fn first<T,U...> [x: T use: (-> [T] U...)] -> (values T U...) (values x (use x)))
+            (local (t u) (first 1 tostring))
+            (print (+ t 1) (string.upper u))
+            (type-alias Job<T...> (-> [T...] nil))
+            (fn when-two<T...> [n: number use: (-> [] T...)] -> T... (case n 2 (use)))
+            (print (when-two 2 (fn [] 5)))
+        """)
+        target = self.directory / "main.taro"
+        target.write_text(source)
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
+                         ["2", "2", "3", "X", "3", "5", "2", "1", "5"])
+        target.write_text(source + "(local bad: string (twice #(+ $ 1)))\n(print bad)\n")
+        self.assertEqual([m.split("TypeError: ")[1] for m in self.check(target)], ["Expected this to be 'string', but got 'number'"])
+
     def test_schemas(self):
         # defschema's type is what the type-alias would be, in this file and in others (#226).
         (self.directory / "shop.taro").write_text(textwrap.dedent("""

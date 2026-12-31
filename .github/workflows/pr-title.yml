@@ -38,6 +38,7 @@ jobs:
             fmt
             cli
             repl
+            test
             lib
             vscode
             agents

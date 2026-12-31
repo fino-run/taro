@@ -1,10 +1,10 @@
 # Working on Taro
 
-These rules apply to every change, whether a person or an agent makes it. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the layout and the longer procedures. The issue, pull request, writing and review rules match those of [fino](https://github.com/joshrotenberg/fino/blob/main/AGENTS.md).
+These rules apply to every change, whether a person or an agent makes it. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the layout and the longer procedures. The issue, pull request, writing and review rules follow [fino's](https://github.com/joshrotenberg/fino/blob/main/AGENTS.md). Where the two differ, this file applies here.
 
 ## What Taro is
 
-Taro is a general-purpose typed Lisp that compiles to strict Luau. The goal is a fast, flexible Lisp for everyday scripts and programs. It ships on Lune today, and [fino](https://github.com/joshrotenberg/fino) is its target runner. Roblox is not a focus. Judge a proposal by whether it makes a small program shorter, clearer or more dependable.
+Taro is a general-purpose typed Lisp that compiles to strict Luau. The goal is a fast, flexible Lisp for everyday scripts and programs. It ships on Lune today, and a move to [fino](https://github.com/joshrotenberg/fino) is planned ([#215](https://github.com/fino-run/taro/issues/215)). Roblox is not a focus. Judge a proposal by whether it makes a small program shorter, clearer or more dependable.
 
 [docs/reference.md](docs/reference.md) describes the whole language, and the tests compile its examples. Read it before writing Taro, and do not guess syntax from Fennel, Clojure or Luau. The live roadmap is [docs/roadmap.md](docs/roadmap.md).
 

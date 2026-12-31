@@ -24,6 +24,7 @@ check accept "fix(compiler): keep values in tail position"
 check accept "feat(macros)!: drop the old import syntax"
 check accept "refactor(cli)!: rename the CLI flags"
 check accept "docs(docs): fix a link"
+check accept "feat(test): run one file"
 check accept "# a comment line first" "chore(ci): bump Lune"
 check accept "Merge branch 'main' into feature"
 check accept 'Revert "feat: add pick-values"'

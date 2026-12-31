@@ -64,6 +64,9 @@ for _, name in {
 } do
 	luauGlobals[name] = true
 end
+-- The globals that generated code uses by name. A local with one of these names gets another in
+-- Luau, so that it cannot capture that code.
+local generatedGlobals: {[string]: boolean} = { type = true, table = true, error = true, math = true }
 -- What to write instead of a form from another Lisp, for an unknown name that is one.
 local unknownHints: {[string]: string} = {
 	defn = "define a function with (fn name [params] ...)",
@@ -426,7 +429,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	-- A name as a Luau identifier that it cannot share with another name.
 	local function encodedName(name: string): string
-		if isIdentifier(name) and name:sub(1, 7) ~= "__taro_" and name ~= "type" and name ~= "table" then
+		if isIdentifier(name) and name:sub(1, 7) ~= "__taro_" and not generatedGlobals[name] then
 			return name
 		end
 		return "__taro_" .. name:gsub(".", function(ch)
@@ -590,8 +593,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, "a macro template binds " .. name .. "; write " .. name
 				.. "# for a fresh name, or (sym :" .. name .. ") to bind it on purpose")
 		end
-		-- Reserve this namespace for encoded identifiers and discarded values. Names of globals
-		-- that generated code calls are encoded too, so a local cannot capture them.
+		-- Reserve this namespace for encoded identifiers and discarded values.
 		local target = name
 		if node.gensym then
 			target = name -- gensym makes a unique identifier

@@ -628,6 +628,15 @@
                                      (.. (typeText key 0) " " (typeText field.read 0))))]
               (table.sort tags)
               (if (> (# tags) 0) (.. "{" (table.concat tags " ") "}") "a table"))))
+      (and (t:is :function) (< depth 2))
+      (let [takes (t:parameters) gives (t:returns)]
+        (fn pack [members: [type] tail: type?] -> string
+          (local parts: [string] (icollect [_ part (ipairs members)] (typeText part (+ depth 1))))
+          (when (and tail (not (tail:is :any))) (table.insert parts (.. "..." (typeText tail (+ depth 1)))))
+          (table.concat parts " "))
+        (local given (pack (or gives.head []) gives.tail))
+        (.. "(-> [" (pack (or takes.head []) takes.tail) "] "
+            (if (and (= 1 (# (or gives.head []))) (not gives.tail)) given (.. "(values" (if (= given "") "" " ") given ")")) ")"))
       t.tag))
 
 ; The number of letters to add, leave out, change or swap to make b from a.
@@ -669,7 +678,7 @@
 
 ; What is wrong with a value of type given where want is asked for, as texts; none when it fits.
 ; `work` limits the comparison of types that contain themselves.
-(type-fn differences [given want path: string work: {:left number}] -> [string]
+(type-fn differences [given want path: string work: {:left number :wide boolean}] -> [string]
   (fn vague [t: any] -> boolean
     (or (t:is :any) (t:is :unknown) (t:is :never) (t:is :generic) (t:is :negation) (t:is :intersection)))
   (fn wrong [] -> [string]
@@ -679,6 +688,23 @@
     (.. (if (= path "") "" (.. path " ")) ":" (tostring name)))
   (fn all-of [found: [string] more: [string]]
     (each [_ text (ipairs more)] (when (not (table.find found text)) (table.insert found text))))
+  ; Whether a function takes what want's callers give and gives what they use. A type that is not
+  ; known fits, as in the rest. A table that a function takes or gives may have more fields than the
+  ; other side knows.
+  (fn callable [] -> boolean
+    (local (takes asked) (values (given:parameters) (want:parameters)))
+    (local (gives used) (values (given:returns) (want:returns)))
+    (fn at [pack: {:head (| [type] nil) :tail type?} i: number] -> type
+      (or (. (or pack.head []) i) pack.tail (types.singleton nil)))
+    (local wide work.wide)
+    (set work.wide true)
+    (var ok (or (<= (# (or gives.head [])) (# (or used.head []))) (~= used.tail nil)))
+    (for [i 1 (math.max (# (or takes.head [])) (if takes.tail (# (or asked.head [])) 0))]
+      (when (> (# (differences (at asked i) (at takes i) path work)) 0) (set ok false)))
+    (for [i 1 (math.max (# (or used.head [])) (if used.tail (# (or gives.head [])) 0))]
+      (when (> (# (differences (at gives i) (at used i) path work)) 0) (set ok false)))
+    (set work.wide wide)
+    ok)
   (set work.left (- work.left 1))
   ; Not (= given want), which in Luau 0.749 does not compare the names of the fields.
   (if (or (vague given) (vague want) (< work.left 0) (and (given:issubtypeof want) (want:issubtypeof given))) []
@@ -697,7 +723,8 @@
             (wrong)))
       (and (given:is :singleton) (want:is :singleton)) (if (= (given:value) (want:value)) [] (wrong))
       (given:is :singleton) (if (= want.tag (type (given:value))) [] (wrong))
-      (not (and (given:is :table) (want:is :table))) (if (= given.tag want.tag) [] (wrong))
+      (and (given:is :function) (want:is :function)) (if (or (given:issubtypeof want) (callable)) [] (wrong))
+      (not (and (given:is :table) (want:is :table))) (if (given:issubtypeof want) [] (wrong))
       (let [found: [string] [] wanted (want:indexer) all (given:indexer)
             fields (given:properties) names: [string] []]
         (var guessed: {[string] boolean} {})
@@ -710,13 +737,16 @@
                 (if (> (# (differences all.index wanted.index path work)) 0) (all-of found (wrong))
                     (all-of found (differences all.readresult wanted.readresult path work))))
               (each [key field (pairs fields)]
-                (if (> (# (differences key wanted.index path work)) 0) (all-of found (wrong))
+                (local field-type (want:readproperty key))
+                (if field-type (when field.read (all-of found (differences field.read field-type (below key) work)))
+                    (> (# (differences key wanted.index path work)) 0) (all-of found (wrong))
                     field.read (all-of found (differences field.read wanted.readresult (below key) work)))))
             (do
               (when all (all-of found (wrong)))
               (each [key field (pairs fields)]
                 (local field-type (want:readproperty key))
                 (if field-type (when field.read (all-of found (differences field.read field-type (below key) work)))
+                    (not work.wide)
                     (let [free: [string] (icollect [_ name (ipairs names)]
                                            (when (not (given:readproperty (types.singleton name))) name))
                           near (closest (tostring (key:value)) free)]
@@ -726,7 +756,7 @@
                                         (if near (.. "; did you mean :" near "?")
                                             (= (# names) 0) "; it takes no fields"
                                             (.. "; the fields are :" (table.concat names " :"))))))))))
-        (when (not all)
+        (when (or wanted (not all))
           (each [_ name (ipairs names)]
             (local key (types.singleton name))
             (local field-type (:: (want:readproperty key) any))
@@ -737,10 +767,11 @@
         found)))
 
 ; result, where a value of type given has the fields of want and no others. For a function that
-; takes a table of options: (fn f<A> [o: (| Options A)] -> (of Exact Options A string) ...). A is
-; then the type of the argument itself, with its keywords.
+; takes a table of options: (fn f<A> [o: (| A Options)] -> (of Exact Options A string) ...). A is
+; then the type of the argument itself, with its keywords. A is first because Luau 0.749 runs the type
+; function for (| Options A) too, but drops its error where the argument fits Options.
 (export-type-fn Exact [want given result]
-  (local found (differences given want "" {:left 5000}))
+  (local found (differences given want "" {:left 5000 :wide false}))
   (when (> (# found) 0)
     (error (table.concat found "; ") 0))
   result)

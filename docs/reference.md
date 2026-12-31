@@ -602,7 +602,7 @@ A misspelled optional field passes `check`, since Luau accepts a table with more
 (local s (require :@taro/schema))
 (type-alias Options {:path string :limit number? :order (| :up :down nil)})
 
-(fn files<A> [given: (| Options A)] -> (of s.Exact Options A [string])
+(fn files<A> [given: (| A Options)] -> (of s.Exact Options A [string])
   (local options: Options (:: given any))
   (:: [options.path] any))
 
@@ -615,7 +615,7 @@ A misspelled optional field passes `check`, since Luau accepts a table with more
 | `(files {:path "src" :order :left})` | `field :order is (\| :up :down nil), got :left` |
 | `(files {:limit 5})` | `missing field :path, string` |
 
-`(| Options A)` accepts any argument and gives `A` its type, with the keywords and the tables inside it. `(of s.Exact Options A Result)` compares the two, reports what differs at the call, and is `Result` where nothing does. The body casts its argument and its result, since `A` is not known there. A value of type `any` passes.
+`(| A Options)` accepts any argument and gives `A` its type, with the keywords and the tables inside it. `A` comes first: Luau 0.749 drops some of the reports for `(| Options A)`. `(of s.Exact Options A Result)` compares the two, reports what differs at the call, and is `Result` where nothing does. The body casts its argument and its result, since `A` is not known there. A value of type `any` passes.
 
 Where the items of an array have different fields, Luau can leave a field that only one of them has out of the array's type, so a misspelled field there may not be reported.
 

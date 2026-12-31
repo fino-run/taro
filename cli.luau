@@ -726,8 +726,9 @@ if command == "build" then
 		local code, map = compile(path)
 		local at = map.arguments
 		if at then
-			table.insert(warnings, ("%s:%d:%d: warning: ... is empty when Lune runs the built file; use (script-args) from @taro/script\n")
-				:format(path, at.line, at.column))
+			-- A build of one file cannot include the library.
+			table.insert(warnings, ("%s:%d:%d: warning: ... is empty when Lune runs the built file; use (script-args) from @taro/script%s\n")
+				:format(path, at.line, at.column, if isDirectory then "" else " and build the file's directory"))
 		end
 		return code
 	end

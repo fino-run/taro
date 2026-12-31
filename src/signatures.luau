@@ -66,6 +66,12 @@ local function ofModule(forms: {Node}): {[string]: Signature}
 			if signature and name then
 				own[name] = signature
 			end
+		elseif form.kind == "list" and form.items[2] and form.items[1].kind == "symbol" then
+			-- A later (local name ...) or (set M.name ...) replaces the function.
+			local op, target = form.items[1].value, form.items[2]
+			if op == "local" or op == "var" or op == "set" then
+				own[target.value:gsub(":$", "")] = nil
+			end
 		end
 	end
 	local exported: {[string]: Signature} = {}

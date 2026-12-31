@@ -336,9 +336,9 @@ class CodegenTests(unittest.TestCase):
         library = """
             (fn pick<T> [pred: (-> [T] any) xs: [T]] -> [T]
               (icollect [_ x (ipairs xs)] (when (pred x) x)))
-            (fn over<K,V,U> [f: (-> [K V] U) t: {[K] V}] -> [U]
-              (icollect [k v (pairs t)] (f k v)))
-            {: pick :each-pair over}
+            (fn over<T,U> [f: (-> [T number] U) xs: [T]] -> [U]
+              (icollect [i x (ipairs xs)] (f x i)))
+            {: pick :map-with-index over}
         """
         source = """
             (local lib (require "./lib"))
@@ -352,7 +352,7 @@ class CodegenTests(unittest.TestCase):
             (fn load [] -> [Item] items)
             (print (fold #(+ $1 $2.price) 0 items) (fold #(.. $1 $2.name) "" (load)))
             (print (# (lib.pick #(> $.price 3) items)) (# (pick #(> $.price 9) items)))
-            (print (. (lib.each-pair #(.. $1 ":" (+ $2 1)) {:a 1}) 1))
+            (print (. (lib.map-with-index #(.. $1 ":" (+ $2 1)) ["a"]) 1))
             (print (. (M.twice #(+ $ 1) (# items)) 2))
             (print (fold (fn [a x: Item] (+ a x.price)) 0 (lib.pick #(= $.name "ink") items)))
             (print (fold (fn [a [x y]] (+ a (* x y))) 0 [[1 2] [3 4]]))
@@ -360,6 +360,14 @@ class CodegenTests(unittest.TestCase):
             (print (# (lib.pick #(< $.price 3) some)))
             (local grown (icollect [_ item (ipairs items)] item))
             (print (# (lib.pick #$.name grown)))
+            ; Nothing changes where a type would be a guess: an accumulator that changes its type,
+            ; items that differ, and a call that gives more values than the function's array.
+            (print (fold #(if (> $2.price 3) $2.name $1) false items) (fold #(tostring $1) 0 items))
+            (print (fold (fn [a x] (or a x.name)) nil items))
+            (print (# (lib.pick #$.done [{:x 1 :done true} {:x 2}])))
+            (fn both<T> [f: (-> [T] any) xs: [T] n: number?] (print (# xs) (tostring n) (f (. xs 1))))
+            (fn load-both [] -> (values [string] number) (values ["a"] 7))
+            (both #(= $ "a") (load-both))
             (fn any-of [xs] (lib.pick #$ xs))
             (print (# (any-of [1 false 2])))
         """
@@ -370,7 +378,7 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", str(ROOT / "cli.luau"), "check", folder.name, check=False)
         self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ""))
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(Path(folder.name, "main.taro"))).stdout.split(),
-                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "2"])
+                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "ink", "0", "pen", "1", "1", "7", "true", "2"])
         wrong = Path(folder.name, "wrong.taro")
         wrong.write_text("""(local lib (require "./lib"))
 (local items: [{:price number}] [{:price 2}])

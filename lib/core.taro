@@ -53,22 +53,31 @@
       (set result false)))
   result)
 
-(fn group-by<T,K> [f: (-> [T] K) xs: [T]] -> {[K] [T]}
-  "A table mapping each value of (f x) to an array of the items that gave it, in order."
+(fn group-by<T,K> [f: (-> [T] K?) xs: [T]] -> {[K] [T]}
+  "A table mapping each value of (f x) to an array of the items that gave it, in order, leaving
+out the items for which it is nil."
   (local groups: {[K] [T]} {})
   (each [_ x (ipairs xs)]
     (local key (f x))
-    (local group (. groups key))
-    (if group
-        (table.insert group x)
-        (tset groups key [x])))
+    (when (~= nil key)
+      (local group (. groups key))
+      (if group
+          (table.insert group x)
+          (= key key)
+          (tset groups key [x])
+          (error "group-by: NaN cannot be a key" 0))))
   groups)
 
 (fn frequencies<T> [xs: [T]] -> {[T] number}
   "A table mapping each distinct item of xs to the number of times it occurs."
   (local counts: {[T] number} {})
   (each [_ x (ipairs xs)]
-    (tset counts x (+ (or (. counts x) 0) 1)))
+    (local n (. counts x))
+    (if n
+        (tset counts x (+ n 1))
+        (= x x)
+        (tset counts x 1)
+        (error "frequencies: NaN cannot be a key" 0)))
   counts)
 
 (fn partition<T> [n: number xs: [T]] -> [[T]]
@@ -91,12 +100,14 @@
   (icollect [_ entry (ipairs decorated)] entry.item))
 
 (fn distinct<T> [xs: [T]] -> [T]
-  "An array of the items of xs without repeats, each where it first occurs."
+  "An array of the items of xs without repeats, each where it first occurs. Every NaN is kept,
+since NaN does not equal itself."
   (local seen: {[T] boolean} {})
   (local result: [T] [])
   (each [_ x (ipairs xs)]
     (when (not (. seen x))
-      (tset seen x true)
+      (when (= x x)
+        (tset seen x true))
       (table.insert result x)))
   result)
 
@@ -125,23 +136,29 @@
     (set value (if (= (type value) "table") (. value key) nil)))
   (if (= nil value) default value))
 
-(fn assoc-in [t: (| {[any] any} nil) path: [any] value: any] -> {[any] any}
-  "A copy of t with value at path. Copies each table along the path; makes one where none is."
-  (assert (> (# path) 0) "assoc-in expects a path with at least one key")
+; assoc-in for the function called name, which its errors start with.
+(fn put-in [name: string t: (| {[any] any} nil) path: [any] value: any] -> {[any] any}
+  (assert (> (# path) 0) (.. name " expects a path with at least one key"))
   (fn put [inner: any depth: number] -> {[any] any}
     (when (and (~= nil inner) (~= (type inner) "table"))
-      (error (.. "assoc-in: the value at key " (tostring (. path (- depth 1))) " is not a table") 0))
+      (error (.. name ": the value at key " (tostring (. path (- depth 1))) " is not a table") 0))
     (local result: {[any] any} (if inner (table.clone inner) {}))
     (local key (. path depth))
+    (when (or (= nil key) (~= key key))
+      (error (.. name ": " (if (= nil key) "nil" "NaN") " cannot be a key") 0))
     (tset result key (if (= depth (# path))
                          value
                          (put (. result key) (+ depth 1))))
     result)
   (put t 1))
 
+(fn assoc-in [t: (| {[any] any} nil) path: [any] value: any] -> {[any] any}
+  "A copy of t with value at path. Copies each table along the path; makes one where none is."
+  (put-in "assoc-in" t path value))
+
 (fn update-in [t: (| {[any] any} nil) path: [any] f: (-> [any] any)] -> {[any] any}
   "A copy of t, as assoc-in makes, with the value at path replaced by (f value)."
-  (assoc-in t path (f (get-in t path))))
+  (put-in "update-in" t path (f (get-in t path))))
 
 (fn count [x: (| {[any] any} string nil)] -> number
   "The number of entries in a table, of bytes in a string, or 0 for nil."
@@ -198,7 +215,12 @@
 
 (fn to-set<T> [xs: [T]] -> {[T] true}
   "A set of the items of xs."
-  (collect [_ x (ipairs xs)] (values x true)))
+  (local result: {[T] true} {})
+  (each [_ x (ipairs xs)]
+    (when (~= x x)
+      (error "set: NaN cannot be a key" 0))
+    (tset result x true))
+  result)
 
 (fn union<T> [a: {[T] true} b: {[T] true}] -> {[T] true}
   "A set of the members of a and of b."

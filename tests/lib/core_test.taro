@@ -2,6 +2,11 @@
 (import-macros :@taro/test)
 (local c (require :@taro/core))
 
+(fn fails-with [message: string f: (-> [...any] any) ...: any]
+  (local (ok err) (pcall f ...))
+  (assert-not ok)
+  (assert-eq message err))
+
 (deftest arrays
   (assert-eq [2 4 6] (c.map (fn [x: number] (* x 2)) [1 2 3]))
   (assert-eq [] (c.map (fn [x: number] x) []))
@@ -22,6 +27,23 @@
   (assert-eq [[1 2] [3 4]] (c.partition 2 [1 2 3 4 5]))
   (assert-eq [] (c.partition 3 [1 2]))
   (assert-eq [1 2 3] (c.distinct [1 2 1 3 2])))
+
+(deftest nil-and-nan-keys
+  (testing "group-by leaves out items without a key"
+    (assert-eq {:odd [1 3]}
+               (c.group-by (fn [x: number] -> string? (when (= 1 (% x 2)) :odd)) [1 2 3]))
+    (assert-eq {false [1]} (c.group-by (fn [x: number] false) [1])))
+  (testing "distinct keeps every NaN"
+    (local xs (c.distinct [.nan 1 .nan 1]))
+    (assert-eq 3 (# xs))
+    (assert-eq 1 (. xs 2)))
+  (fails-with "group-by: NaN cannot be a key" c.group-by (fn [x: number] .nan) [1])
+  (fails-with "frequencies: NaN cannot be a key" c.frequencies [1 .nan])
+  (fails-with "set: NaN cannot be a key" c.set [1 .nan])
+  (fails-with "assoc-in: NaN cannot be a key" c.assoc-in {} [:a .nan] 1)
+  (fails-with "assoc-in: nil cannot be a key" c.assoc-in {} [nil :a] 1)
+  (fails-with "update-in: NaN cannot be a key" c.update-in {} [.nan] c.identity)
+  (fails-with "update-in: the value at key a is not a table" c.update-in {:a 1} [:a :b] c.identity))
 
 (deftest sorting
   (assert-eq [:a :bb :ccc] (c.sort-by (fn [s: string] (# s)) [:ccc :a :bb]))

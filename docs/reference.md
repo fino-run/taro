@@ -23,6 +23,7 @@ Taro reports syntax and form errors as `file:line:column: message`, with byte co
 | `requires` | Names a module may use without binding them, such as `{ fs = "@lune/fs" }`: a module that uses `fs` starts with `local fs = require("@lune/fs")`. A table such as `{ module = "@taro/script", field = "sh!" }` binds one field of a module |
 | `macros` | Macro modules imported before the file's first form, such as `{ "@taro/task" }`; not passed on to the modules the file imports macros from |
 | `globals` | Globals the host provides beyond Luau's, such as `{ "game", "workspace" }`. Any other name that is not bound is a compile error; see [Names](#names) |
+| `check` | Emit code for `luau-analyze`, not to run: `case` and `match` also contain types that compare their tags with the type of the value, as `taro check` reports them. See [Pattern matching](#pattern-matching) |
 
 ## Command line
 
@@ -42,7 +43,7 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro run file.taro args...` | The same as `taro file.taro args...` |
 | `taro build src -o out` | Compile each `.taro` file under `src` to the same path under `out`, with a `.luau` extension. Copies `.luau` and `.lua` files, so `out` runs on its own. Skips hidden entries and `out`. Writes nothing if any file fails to compile |
 | `taro build file.taro -o file.luau` | Compile one file |
-| `taro check paths...` | Type-check each file, and every `.taro` file under each directory, with [`luau-analyze`](https://github.com/luau-lang/luau) |
+| `taro check paths...` | Type-check each file, and every `.taro` file under each directory, with [`luau-analyze`](https://github.com/luau-lang/luau), and compare the tags in `case` patterns with the type of the value; see [Pattern matching](#pattern-matching) |
 | `taro fmt paths...` | Format each file, and every `.taro` file under each directory, in place |
 | `taro fmt --check paths...` | List the files that formatting would change, with exit code 1 if there are any |
 | `taro fmt -` | Format standard input to standard output |
@@ -715,7 +716,7 @@ A list pattern such as `(a b)` sees several values only when the subject is a ca
 
 The whole form compiles to `if` statements with no closures. Consecutive clauses that start with the same tests, such as `type(shape) == "table"`, share them in one outer `if`, so each test runs once; when none of those clauses matches, the clauses after them are tried. A clause that tests a field against a literal and binds other fields, such as `{:kind :circle : r}`, tests the literal in one `if` and that the bound fields are not `nil` in an `if` inside it, so Luau narrows a union by the tag first. Where such a clause can fail outside tail position, each clause is its own `if`, and a local records that one matched. A guard refers to pattern names by the paths they were matched at, so a failing guard moves on to the next clause. It also means that a guard that changes the subject, such as a `var` it `set`s or a field of the matched table, sees the new value in the names after the change, and so does the clause body. A clause whose pattern always matches, such as `_` or `?err`, becomes the final `else`. A pattern name that the body does not use is not bound to a local.
 
-Luau refines types through the generated tests, so matching `{:kind :circle}` on a union of tables with singleton `kind` fields narrows the type (see `examples/shapes.taro`). Luau does not check that the clauses cover every member of the union. So in a function whose declared result type rules out `nil`, such as `-> number`, a `case` or `match` in tail position that no clause matches raises the error `no case matched` instead of returning `nil`, and the function checks under strict `luau-analyze`:
+Luau refines types through the generated tests, so matching `{:kind :circle}` on a union of tables with singleton `kind` fields narrows the type (see `examples/shapes.taro`). Compiling does not check that the clauses cover every member of the union; `taro check` does, as described below. So in a function whose declared result type rules out `nil`, such as `-> number`, a `case` or `match` in tail position that no clause matches raises the error `no case matched` instead of returning `nil`, and the function checks under strict `luau-analyze`:
 
 ```clojure
 (type-alias Shape (| {:kind :circle :r number} {:kind :rect :w number :h number}))
@@ -726,6 +727,26 @@ Luau refines types through the generated tests, so matching `{:kind :circle}` on
 ```
 
 With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`.
+
+`taro check` compares the tags in the patterns with the type of the value. A tag is a keyword, a string, `true` or `false`, as the pattern itself or as a field of a record pattern. With `:rct` in place of `:rect` above, it reports:
+
+```text
+shapes.taro:3:3: TypeError: case does not handle {:kind :rect}
+shapes.taro:5:12: TypeError: no value here is :rct; the type has :circle :rect
+```
+
+| Report | When |
+| --- | --- |
+| `no value here is :rct` | The type at that place has only literals, such as `(\| :a :b)` or the `:kind` fields of a union of records, and none is the tag. `nil` in the type does not matter |
+| `case does not handle {:kind :rect}` | The value of the `case` is used, no clause is `_` or a name, and no clause matches every value with the tag. The type is a union of literals, or of records that one field tells apart by its literals. A `nil` in the union is not reported |
+
+A clause with a guard, a list pattern, `(= x)`, a number or a compared name may not match every value with its tag, so it does not count as handling it; clauses that test another field of the record count when they have all its literals. Fields bound to names count, also when they can be `nil`. End the `case` with `_ nil` to say that the rest gives `nil`.
+
+The value counts as used where it is assigned, passed to a call or returned from a function, unless `nil` has a use there: as an operand of `or`, `and`, `not`, `=` or `not=`, a condition, the value another `case` matches, the body of `icollect`, `collect` or `fcollect`, a step of `-?>`, or the result of a function literal without a declared result type that is passed to a call. The last form of a module, a function declared `-> nil` or `-> (values)`, and a `case` whose clauses are all forms such as `set` and `each` do not use it either.
+
+Nothing is reported where the type may leave out values that the program has: for a name bound to the value of a `var` that `set` changes to a literal or another name, for a `case` inside a clause of a `case` on the same value, and in a function that also compares a field of the value, as in `(= s.kind :rect)`. The same goes for tags that a macro template writes, for `catch` clauses of `case-try`, and for tags inside `[...]` patterns.
+
+`taro check` also gives the fields bound beside an `or` of tags, as in `{:op (or :add :mul) : args}`, the types they have under those tags.
 
 An `or` whose alternatives bind no names compiles to one test, `(x == "a" or x == "b")`. When they bind names, which come from a different place in each alternative, the clause compiles to one `elseif` branch per alternative, each repeating the guards and body:
 

@@ -27,6 +27,7 @@ git config core.hooksPath .githooks
 | `src/types.luau` | Type syntax to [Luau](https://luau.org) type annotations |
 | `src/macros.luau` | Forms and helper functions for macro code at compile time |
 | `src/format.luau` | Formatter for `taro fmt` |
+| `src/tags.luau` | What `check` adds to `case`: a type function that compares tags with the type of the value |
 | `src/taro.luau` | Compiler: nodes to a Luau module |
 | `src/repl.luau` | REPL commands, such as `,doc` |
 | `src/protocol.luau` | `taro repl --json`: requests and replies for editors |

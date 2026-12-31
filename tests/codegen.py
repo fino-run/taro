@@ -617,6 +617,12 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{main.as_posix()}:4:", result.stderr)
 
+        # A type on a fresh name is checked where the function is called.
+        main.write_text('(macro add [by] `(fn [n#: number] (+ n# ,by)))\n(print ((add 1) 2))\n(print ((add 1) "a"))\n')
+        result = run("lune", "run", "cli.luau", "check", main, check=False)
+        self.assertIn(f"{main.as_posix()}:3:", result.stderr)
+        self.assertNotIn(f"{main.as_posix()}:2:", result.stderr)
+
     def test_examples(self):
         life = "........\n..#.....\n...#....\n.###....\n" + "........\n" * 4
         rpn = (

@@ -211,9 +211,10 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 	end
 
 	-- `x#` in a template: one fresh name per evaluation of the template, resolved by `qq`.
-	local function auto(base: string): any
+	-- `colon` is ":" for `x#:`, the same name before its type.
+	local function auto(base: string, colon: string): any
 		local node = at("symbol", base)
-		node.auto = true
+		node.auto = colon
 		return node
 	end
 
@@ -222,7 +223,7 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		local function walk(node: any)
 			if node.auto then
 				names[node.value] = names[node.value] or gensym(node.value).value
-				node.value = names[node.value]
+				node.value = names[node.value] .. node.auto
 				node.gensym = true
 				node.auto = nil
 			end

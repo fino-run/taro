@@ -2521,7 +2521,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Luau code that builds the form `node` in a macro body. In a quasiquote, ,x inserts the
-	-- value of x, ,@xs inserts each item of the array xs, and name# is a fresh name.
+	-- value of x, ,@xs inserts each item of the array xs, and name# is a fresh name, which
+	-- name#: gives a type.
 	local function template(node: Node, env: Env, quasi: boolean): string
 		local function build(at: Node): string
 			if quasi and isForm(at, "unquote") then
@@ -2534,8 +2535,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			elseif quasi and isForm(at, "quasiquote") then
 				return fail(at, "nested quasiquote is not supported")
 			elseif at.kind == "symbol" then
-				if quasi and #at.value > 1 and at.value:sub(-1) == "#" then
-					return "__taro_m_auto(" .. quote(at.value:sub(1, -2)) .. ")"
+				local base, colon = at.value:match("^(.+)#(:?)$")
+				if quasi and base and colon then
+					return "__taro_m_auto(" .. quote(base) .. ", " .. quote(colon) .. ")"
 				end
 				return "__taro_m_sym(" .. quote(at.value) .. ", true)"
 			elseif at.kind == "number" or at.kind == "string" then

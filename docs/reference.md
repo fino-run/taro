@@ -787,7 +787,7 @@ end
 | `` `form `` | Quasiquote: build `form` as data. Only in a macro body |
 | `,x` | Unquote: insert the value of `x`, a form, number, string, boolean or `nil` |
 | `,@xs` | Insert each item of the array `xs`. `,@...` inserts the macro's extra arguments. A `nil` in `xs` is skipped, so `,@[1 nil 3]` inserts `1` and `3` |
-| `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote |
+| `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote. Where it is bound it can take a type, as in `` `(fn [n#: number] (+ n# 1)) `` |
 | `'form` | Quote: build `form` as data, without unquoting |
 | `(import-macros :./file)` | Make the macros defined in `file.taro` available, relative to this file. Importing a file again, directly or through another macro module, is allowed; a different macro with a name already defined is an error |
 | `(import-macros {: unless :swap! swap} :./file)` | Import only the named macros, `swap!` under the name `swap`. A name the file does not define is an error |

@@ -751,7 +751,7 @@ main.taro:7:1: TypeError: unknown field :lables; did you mean :labels?
 - **Results** have the type that the description gives. They are not checked when the program runs, since descriptions are often wrong in small ways: a field that is typed `string` can be `nil`. An answer without a body is `nil`, and one that is not JSON is its text.
 - **Types** can be named by other modules, such as `issues.Issue`, and `issues.CreateArgs` for the arguments of `issues.create`.
 - **Errors:** an answer with a status that is not 200 to 299, or no answer, raises an error, such as `issues.create: 404 Not Found: No such repository`.
-- **An empty table** is sent as `[]` where the description asks for an array, and as `{}` elsewhere, also where it allows both. Between several schemas the rest of the value decides, as for [MCP servers](#mcp-servers). Where one of them has an array and another a map, `check` takes a map whose keys it does not know, such as a variable, for either. A field that is `nil` is left out, so `null` cannot be sent.
+- **An empty table** is sent as `[]` where the description asks for an array, and as `{}` elsewhere, also where it allows both. Between several schemas the rest of the value decides, as for [MCP servers](#mcp-servers). Where one of them has an array and another a map, `check` takes a map whose keys it does not know, such as a variable, for either. It can report a correct empty map as an array where that place is more than six levels down, or where two fields have the array and the map the opposite way round; give the table its type there, as in `(:: {} {[string] string})`. A field that is `nil` is left out, so `null` cannot be sent.
 
 The modules hold no address and no keys. `(api.client options)` takes them:
 

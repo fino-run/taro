@@ -2,6 +2,7 @@
 local Reader = require("./reader")
 local Types = require("./types")
 local Macros = require("./macros")
+local Tags = require("./tags")
 local Signatures = require("./signatures")
 type Node = Reader.Node
 -- `used` is set when code refers to the name, so case can skip binding unused pattern names.
@@ -48,6 +49,9 @@ export type Options = {
 	-- A statement, such as do __taro_step() end, to run at the start of each function and of each turn of a
 	-- loop, for a host that ends code which runs without end.
 	step: string?,
+	-- Emit code for the type checker alone, not to run: a case also compares its tags with the
+	-- type of its value. See tags.luau.
+	check: boolean?,
 }
 export type Required = string | { module: string, field: string }
 -- The globals that every Luau host provides, as luau-analyze knows them.
@@ -123,6 +127,8 @@ local inLoop: Binding = { target = "", mutable = false }
 local macroKey = "(macro)"
 -- Present while compiling the body of a function whose declared result type does not allow nil.
 local strictResultKey = "(strict result)"
+-- Present while compiling the body of a function, unless its declared result type is nil or empty.
+local resultKey = "(result)"
 
 local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
@@ -348,6 +354,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	for _, name in options and options.globals or {} do
 		globals[name] = true
 	end
+	-- With the `check` option: what the scan of the module found; the locals, by target, whose
+	-- type may leave out values they can hold; and those whose fields the code around compares.
+	local check = options ~= nil and options.check == true and not session
+	local scanned: Tags.Scan = { optional = {}, narrowed = {} }
+	local doubted: {[string]: boolean}, compared: {[string]: boolean} = {}, {}
+	local checks = 0
 	-- The names of `requires` that the module uses without binding them.
 	local required: {[string]: boolean} = {}
 	-- Macros visible in this file: defined here or imported.
@@ -447,6 +459,27 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return value
 	end
 
+	-- The items of a body, with the forms of each (splice form ...) from items[start] on in its
+	-- place.
+	local function spliced(items: {Node}, start: number): {Node}
+		local result: {Node}? = nil
+		for i = start, #items do
+			if isForm(items[i], "splice") then
+				local target = result or table.move(items, 1, i - 1, 1, {})
+				local inner = spliced(items[i].items, 2)
+				table.move(inner, 2, #inner, #target + 1, target)
+				result = target
+			elseif result then
+				table.insert(result, items[i])
+			end
+		end
+		return result or items
+	end
+
+	local function misplacedSplice(node: Node): never
+		return fail(node, "splice must be at the top level of a file or in a body, such as that of fn, let or do")
+	end
+
 	-- The names that `inferLiterals` has added to the function being compiled. Luau allows a
 	-- function 200 locals, so past a limit the literals stay without types.
 	local inferenceNames = 0
@@ -542,7 +575,38 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			target = "__taro_repl." .. target
 		end
 		env[name] = { target = target, mutable = mutable }
+		if mutable and scanned.narrowed[name] then
+			doubted[target] = true
+		end
 		return target
+	end
+
+	-- Add the locals whose fields `node` compares to `compared`, for the code in it.
+	local function compare(node: Node)
+		local found: {Node} = {}
+		Tags.compared(node, found)
+		compared = table.clone(compared)
+		for _, item in found do
+			local name = item.value:match("^[^.]+") or ""
+			compared[if item.hash then "__taro_arg" .. name:sub(2) else moduleName(name)] = true
+		end
+	end
+
+	-- Whether the type of a Luau expression may leave out values that it can have. Luau narrows
+	-- a var to the type of the value last assigned, also at the start of a loop that assigns
+	-- another later, and a field to the value it was compared with, also after a call.
+	local function doubtful(code: string): boolean
+		local root = ""
+		for path in code:gsub("\1[^\2]*\2", ""):gsub("%b[]", ".k"):gmatch("%.?[%a_][%w_]*") do
+			local inField = path:sub(1, 1) == "."
+			if not inField then
+				root = path
+			end
+			if (if inField then compared else doubted)[root] then
+				return true
+			end
+		end
+		return false
 	end
 
 	-- Whether `target` is a REPL field rather than a local name.
@@ -768,12 +832,18 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(pattern, "duplicate binding " .. pattern.value)
 			end
 			seen[target] = true
+			if check and annotation == "" and doubtful(value) then
+				doubted[target] = true
+			end
 			table.insert(lines, if isField(target) then target .. " = " .. value else "local " .. target .. annotation .. " = " .. value)
 			return
 		elseif pattern.kind ~= "vector" and pattern.kind ~= "map" then
 			fail(pattern, "expected a binding name or a destructuring pattern")
 		end
 		local source = temporary()
+		if check and annotation == "" and doubtful(value) then
+			doubted[source] = true
+		end
 		table.insert(lines, "local " .. source .. annotation .. " = " .. value)
 		destructureFields(pattern, source, env, mutable, lines, seen)
 	end
@@ -1027,6 +1097,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		scope["..."] = nil
 		scope[loopKey] = nil
 		scope[strictResultKey] = nil
+		scope[resultKey] = inLoop
+		local outerDoubted, outerCompared = doubted, compared
+		if check then
+			doubted = table.clone(doubted)
+			compare(node)
+		end
 		if method then
 			scope.self = { target = "self", mutable = false }
 		end
@@ -1056,6 +1132,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					fail(param, "duplicate parameter " .. param.value)
 				end
 				seen[target] = true
+				doubted[target] = nil
 			end
 			if annotation ~= "" then
 				settle(param, scope)
@@ -1082,6 +1159,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not nilable then
 				scope[strictResultKey] = inLoop
 			end
+			if text == "nil" or text == "()" then
+				scope[resultKey] = nil
+			end
 			start += 2
 		end
 		items = spliced(items, start)
@@ -1102,6 +1182,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		inferenceNames = 0
 		local inner = stepped(withPrelude(prelude, body(items, start, scope, true)), scope)
 		inferenceNames = outerNames
+		doubted, compared = outerDoubted, outerCompared
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
 	end
 
@@ -1978,12 +2059,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local names: {string}, prelude: {string}, seen: {[string]: boolean} = {}, {}, {}
 		local fields: {string} = {}
+		local doubt = check and doubtful(value)
 		local i = 1
 		while i <= #list.items do
 			local entry, annotation, nextIndex = bindingEntry(list.items, i)
 			local target: string
 			if entry.kind == "vector" or entry.kind == "map" then
 				target = temporary()
+				doubted[target] = if doubt and annotation == "" then true else nil
 				destructureFields(entry, target, env, mutable, prelude, seen)
 			elseif token(entry, "_") then
 				target = "_"
@@ -1993,6 +2076,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					fail(entry, "duplicate binding " .. entry.value)
 				end
 				seen[target] = true
+				if doubt and annotation == "" then
+					doubted[target] = true
+				end
 				if isField(target) then
 					local local_ = temporary()
 					table.insert(fields, target .. " = " .. local_)
@@ -2106,8 +2192,15 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	type CaseBinding = { name: Node, path: string }
 	-- A test of a case clause. Pure tests have no effects, so clauses can share them.
 	-- `tag` marks a test of a field against a literal, such as e.kind == "num", and `presence`
-	-- one that a field bound to a name is not nil.
-	type Test = { code: string, pure: boolean, tag: boolean?, presence: boolean? }
+	-- one that a field bound to a name is not nil. `path` is what either tests. With the `check`
+	-- option, `either` is set for an `or` that compares a field of the table `owner` with several
+	-- literals.
+	type Test = {
+		code: string, pure: boolean, tag: boolean?, presence: boolean?, path: string?,
+		either: { owner: string, codes: {string} }?,
+	}
+	-- The table that the path of a field is in, for the paths in patterns.
+	local owners: {[string]: string} = {}
 
 	local function joinTests(tests: {Test}): string
 		local codes: {string} = {}
@@ -2118,16 +2211,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Several alternatives as one test that passes when any of them does.
-	local function anyTest(alternatives: {{Test}}): Test
+	local function anyTest(alternatives: {{Test}}, path: string): Test
 		local parts: {string} = {}
 		local pure = true
+		local codes: {string} = {}
 		for _, tests in alternatives do
+			if #tests == 1 and tests[1].tag then
+				table.insert(codes, tests[1].code)
+			end
 			table.insert(parts, if #tests == 0 then "true" elseif #tests == 1 then tests[1].code else "(" .. joinTests(tests) .. ")")
 			for _, test in tests do
 				pure = pure and test.pure
 			end
 		end
-		return { code = "(" .. table.concat(parts, " or ") .. ")", pure = pure }
+		local owner = owners[path]
+		return {
+			code = "(" .. table.concat(parts, " or ") .. ")", pure = pure,
+			either = if check and owner and #codes == #alternatives then { owner = owner, codes = codes } else nil,
+		}
 	end
 
 	-- The names a case pattern binds. In match, a name bound outside the pattern is a pin.
@@ -2237,11 +2338,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- Whether `path` is a field or an item of the matched value, not the value itself.
 		local inside = path:find("[.%[]") ~= nil
 		if pattern.kind == "number" or pattern.kind == "string" then
-			table.insert(tests, { code = path .. " == " .. emit(pattern, env), pure = true, tag = inside })
+			table.insert(tests, { code = path .. " == " .. emit(pattern, env), pure = true, tag = inside, path = path })
 		elseif pattern.kind == "symbol" then
 			local name = pattern.value
 			if (name:sub(1, 1) == ":" and #name > 1) or literals[name] then
-				table.insert(tests, { code = path .. " == " .. emit(pattern, env), pure = true, tag = inside })
+				table.insert(tests, { code = path .. " == " .. emit(pattern, env), pure = true, tag = inside, path = path })
 			elseif name ~= "_" then
 				local nilable = name:sub(1, 1) == "?" and #name > 1
 				local real = if nilable then name:sub(2) else name
@@ -2255,7 +2356,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				else
 					bind(id, {}, false) -- validates the name
 					if not nilable then
-						table.insert(tests, { code = path .. " ~= nil", pure = true, presence = inside })
+						table.insert(tests, { code = path .. " ~= nil", pure = true, presence = inside, path = path })
 					end
 					bound[real] = path
 					table.insert(binds, { name = id, path = path })
@@ -2305,6 +2406,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				else
 					value = path .. "[" .. emit(key, env) .. "]"
 				end
+				owners[value] = path
 				casePattern(child, value, env, pin, tests, binds, bound)
 			end
 		elseif isForm(pattern, "=") then
@@ -2326,7 +2428,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				table.insert(alternatives, alternative)
 			end
-			table.insert(tests, anyTest(alternatives))
+			table.insert(tests, anyTest(alternatives, path))
 		else
 			fail(pattern, "expected a case pattern")
 		end
@@ -2335,6 +2437,107 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- A list pattern such as (true value) matches several values, unless it is a pin or a guard.
 	local function multiPattern(pattern: Node): boolean
 		return pattern.kind == "list" and not isForm(pattern, "=") and not isForm(pattern, "where") and not isForm(pattern, "or")
+	end
+
+	-- Luau narrows a union by one literal, but not by an `or` of them, as in
+	-- (e.op == "add" or e.op == "mul") and e.args ~= nil. With the `check` option, the fields
+	-- that such a clause binds are read into locals first, for one literal at a time. Adds the
+	-- locals to `lines`; `saved` has their names by value, so that clauses share them.
+	local function saveFields(tests: {Test}, binds: {CaseBinding}, saved: {[string]: string}, lines: {string})
+		for i, either in tests do
+			local alternatives = either.either
+			if not alternatives then
+				continue
+			end
+			local before = ""
+			for j = 1, i - 1 do
+				if tests[j].pure and not tests[j].presence then
+					before ..= tests[j].code .. " and "
+				end
+			end
+			for _, test in tests do
+				local path = test.path
+				if not (test.presence and path and owners[path] == alternatives.owner) then
+					continue
+				end
+				local value = ""
+				for _, code in alternatives.codes do
+					value ..= "if " .. before .. code .. " then " .. path .. " else"
+				end
+				if not saved[value] then
+					saved[value] = temporary()
+					table.insert(lines, "local " .. saved[value] .. " = " .. value .. " nil")
+					doubted[saved[value]] = if doubtful(path) then true else nil
+				end
+				test.code, test.path = saved[value] .. " ~= nil", nil
+				for _, entry in binds do
+					if entry.path == path then
+						entry.path = saved[value]
+					end
+				end
+			end
+		end
+	end
+
+	-- With the `check` option: types that luau-analyze reports when a tag in a pattern is no
+	-- value of the type, or when a case whose value is used has no clause for a tag.
+	local function caseChecks(node: Node, env: Env, tail: Tail, pin: boolean, values: {string}, binding: Binding?): string?
+		local function position(at: Node): string
+			return ("%6d:%6d"):format(at.line, at.column)
+		end
+		local items = node.items
+		local fromMacro = items[1].quoted == true
+		local mutable = binding ~= nil and binding.target == values[1] and binding.mutable
+		local function unsure(value: string): boolean
+			return compared[value] or (doubted[value] and not mutable)
+		end
+		local uses: {{string}}, clauses: {Tags.Clause} = {}, {}
+		local seen: {[string]: boolean} = {}
+		local effects = true
+		for i = 3, #items, 2 do
+			local pattern, guarded = items[i], false
+			if isForm(pattern, "where") then
+				pattern, guarded = pattern.items[2], #pattern.items > 2
+			end
+			table.insert(clauses, { pattern = pattern, guarded = guarded })
+			effects = effects and Tags.effect(items[i + 1])
+			for j, part in if multiPattern(pattern) then pattern.items else { pattern } do
+				-- The catch clauses of case-try are for the values of every step.
+				local skipped = (node.attempt and i > 3) or (not mutable and unsure(values[j]))
+				for _, tag in if skipped then {} else Tags.tagsIn(part) do
+					local at = position(tag.node)
+					if not (tag.node.quoted or seen[at] or (fromMacro and tag.node.kind == "string")) then
+						seen[at] = true
+						uses[j] = uses[j] or {}
+						table.insert(uses[j], '["' .. at .. '"]: ' .. tag.type)
+					end
+				end
+			end
+		end
+		local used = tail ~= false and (tail ~= true or env[resultKey] ~= nil) and not (scanned.optional[node]
+			or node.attempt or fromMacro or effects or unsure(values[1]))
+		local clausesType = if used and #values == 1 then Tags.clausesType(clauses, function(name)
+			return pin and env[name] ~= nil
+		end) else nil
+		local lines: {string} = {}
+		local function add(value: string, tags: {string}, clausesText: string)
+			checks += 1
+			table.insert(lines, ('type __taro_check%d = %s<typeof(%s), {%s}, %s, "%s">'):format(checks, Tags.functionName,
+				value, table.concat(tags, ", "), clausesText, position(node)))
+		end
+		for j, value in values do
+			local tags = uses[j]
+			if tags and mutable then
+				-- In a function, a var has the types of all its values.
+				add(value, tags, "{}")
+				lines = { block("local function __taro_check" .. checks .. "()", lines[1]) }
+				tags = nil
+			end
+			if tags or (j == 1 and clausesType) then
+				add(value, tags or {}, clausesType or "{}")
+			end
+		end
+		return if #lines > 0 then table.concat(lines, "\n") else nil
 	end
 
 	local function caseStatement(node: Node, env: Env, tail: Tail, pin: boolean): string
@@ -2382,6 +2585,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local setup: {string} = {}
 		local values: {string} = {}
+		local subjectCode = ""
 		local subject = items[2]
 		local binding = if subject.kind == "symbol" then env[subject.value] else nil
 		if count == 1 and binding and binding.target ~= "..." then
@@ -2393,7 +2597,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local value = if count > 1 then multiValue(subject, env) else emit(subject, env)
 			table.insert(setup, "local " .. table.concat(values, ", ") .. " = " .. (if value == "" then "nil" else value))
+			if check and doubtful(value) then
+				for _, target in values do
+					doubted[target] = true
+				end
+			end
+			subjectCode = value
 		end
+		local typeChecks = if check then caseChecks(node, env, tail, pin, values, binding) else nil
 
 		-- A top-level pattern may match several values, or be an or of such patterns.
 		local function clauseTests(pattern: Node, tests: {Test}, binds: {CaseBinding}, bound: {[string]: string})
@@ -2404,7 +2615,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					clauseTests(pattern.items[i], alternative, {}, table.clone(bound))
 					table.insert(alternatives, alternative)
 				end
-				table.insert(tests, anyTest(alternatives))
+				table.insert(tests, anyTest(alternatives, values[1]))
 			elseif multiPattern(pattern) then
 				for j, item in pattern.items do
 					casePattern(item, values[j], env, pin, tests, binds, bound)
@@ -2417,6 +2628,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- Each clause becomes an arm: its tests, then its body. An arm with no tests always
 		-- matches, so the clauses after it never run. A group holds arms that share tests.
 		type Arm = { tests: {Test}, code: string?, arms: {Arm}? }
+		local saved: {[string]: string}, fields: {string} = {}, {}
 		local arms: {Arm} = {}
 		local exhaustive = false
 		for _, clause in clauses do
@@ -2424,6 +2636,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- Tests run only when the clauses before fail, so they cannot hoist statements.
 			unhoisted(function()
 				clauseTests(clause.pattern, tests, binds, bound)
+				saveFields(tests, binds, saved, fields)
 				-- Guards see pattern names as the paths they were matched at.
 				local guardEnv = table.clone(env)
 				for _, entry in binds do
@@ -2434,11 +2647,25 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				return ""
 			end)
+			local outerCompared = compared
+			if check then
+				-- In the clause, the value and a name for all of it have been compared.
+				compared = table.clone(compared)
+				for word in (values[1] .. " " .. subjectCode):gsub("\1[^\2]*\2", ""):gmatch("[%a_][%w_]*") do
+					compared[word] = true
+				end
+			end
 			-- Only the names that the body uses become locals, so strict Luau sees none unused.
 			local branchEnv = table.clone(env)
 			local locals: {{ target: string, binding: Binding, path: string }} = {}
 			for _, entry in binds do
 				local target = bind(entry.name, branchEnv, false)
+				if check and doubtful(entry.path) then
+					doubted[target] = true
+				end
+				if check and entry.path == values[1] then
+					compared[target] = true
+				end
 				table.insert(locals, { target = target, binding = branchEnv[entry.name.value], path = entry.path })
 			end
 			local inner = branchBody(clause.body, branchEnv, tail)
@@ -2448,6 +2675,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					table.insert(prelude, "local " .. entry.target .. " = " .. entry.path)
 				end
 			end
+			compared = outerCompared
 			table.insert(arms, { tests = tests, code = withPrelude(prelude, inner) })
 			if #tests == 0 then
 				exhaustive = true
@@ -2532,6 +2760,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 
 		local lines: {string} = table.clone(setup)
+		if typeChecks then
+			table.insert(lines, typeChecks)
+		end
+		table.move(fields, 1, #fields, #lines + 1, lines)
 		local scoped = #setup > 0
 		-- Emit arms as an if chain; `miss` is a statement to run when none matches. A group
 		-- whose arms all fail falls through to the arms after it. In a tail case every arm
@@ -2839,10 +3071,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local iterator = rawExpression(spec.items[count], env)
 		local scope = table.clone(env)
 		local names: {string}, seen: {[string]: boolean}, prelude: {string} = {}, {}, {}
+		local doubt = check and doubtful(iterator)
 		for _, entry in entries do
 			local target: string
 			if entry.name.kind == "vector" or entry.name.kind == "map" then
 				target = temporary()
+				doubted[target] = if doubt and entry.annotation == "" then true else nil
 				destructureFields(entry.name, target, scope, false, prelude, seen)
 			else
 				target = bind(entry.name, scope, false)
@@ -2850,6 +3084,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					fail(entry.name, "duplicate binding " .. entry.name.value)
 				end
 				seen[target] = true
+				if doubt and entry.annotation == "" then
+					doubted[target] = true
+				end
 			end
 			if known or entry.annotation ~= "" then
 				settle(entry.name, scope)
@@ -4099,6 +4336,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local case = table.clone(node)
 			case.items = items
+			case.attempt = true
 			return case
 		end
 		return build(2, steps[1])
@@ -4254,6 +4492,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 	end
 	local header = if native then "--!strict\n--!native\n" else "--!strict\n"
+	if check then
+		scanned = Tags.scan(expanded)
+		for _, node in expanded do
+			if not isForm(node, "fn") and not isForm(node, "type-fn") and not isForm(node, "export-type-fn") then
+				compare(node)
+			end
+		end
+	end
 	local code = body(expanded, 1, top, true)
 	if repl then
 		for name, binding in top do
@@ -4273,6 +4519,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			then "require(" .. quote(origin) .. ")"
 			else "require(" .. quote(origin.module) .. ")[" .. quote(origin.field) .. "]"
 		header ..= "local " .. moduleName(name) .. " = " .. expression .. "\n"
+	end
+	if check then
+		header ..= Tags.declarations(code)
 	end
 	-- After a require line, a statement that starts with ( keeps its ; so that it is not read as a call.
 	return header .. (if #names > 0 then code else opening(code)) .. "\n", arguments

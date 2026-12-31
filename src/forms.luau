@@ -63,6 +63,10 @@ form("doto", "(doto value step ...)", "Calls each step with the value as its fir
 form("::", "(:: value type)", "A type cast.")
 form("type-alias", "(type-alias Name type)", "Names a type.")
 form("export-type", "(export-type Name type)", "Names a type that modules requiring this one can use.")
+form("type-fn", "(type-fn Name [param ...] body ...)",
+	"A function on types, which luau-analyze runs to compute a type.")
+form("export-type-fn", "(export-type-fn Name [param ...] body ...)",
+	"A function on types that modules requiring this one can use.")
 form("native", "(native)", "First in a file: requests native code for the whole module.")
 
 -- Macros

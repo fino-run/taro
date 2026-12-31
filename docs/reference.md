@@ -615,7 +615,7 @@ A misspelled optional field passes `check`, since Luau accepts a table with more
 | `(files {:path "src" :order :left})` | `field :order is (\| :up :down nil), got :left` |
 | `(files {:limit 5})` | `missing field :path, string` |
 
-`(| A Options)` accepts any argument and gives `A` its type, with the keywords and the tables inside it. `A` comes first: Luau 0.749 drops some of the reports for `(| Options A)`. `(of s.Exact Options A Result)` compares the two, reports what differs at the call, and is `Result` where nothing does. The body casts its argument and its result, since `A` is not known there. A value of type `any` passes.
+`(| A Options)` accepts any argument and gives `A` its type, with the keywords and the tables inside it. `A` comes first: Luau 0.749 drops some of the reports for `(| Options A)`. `(of s.Exact Options A Result)` compares the two, reports what differs at the call, and is `Result` where nothing does. The body casts its argument and its result, since `A` is not known there. A value of type `any` passes. A call with an `any` that a test has narrowed, as in `{:path (or config.path "src")}`, is not checked: Luau 0.749 cannot give the type of such a value to a type function.
 
 Where the items of an array have different fields, Luau can leave a field that only one of them has out of the array's type, so a misspelled field there may not be reported.
 

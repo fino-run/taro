@@ -201,19 +201,26 @@
 (export-type-fn AssocIn [t path value] (storeAt "assoc-in" t path value 1))
 (export-type-fn UpdateIn [t path value] (storeAt "update-in" t path value 1))
 
-; The types of the items of (keys t) and (vals t).
-(export-type-fn Keys [t]
+; The types of the keys and of the values of a table.
+(type-fn keyType [t]
   (local all (if (t:is :table) (t:indexer) nil))
   (if (not (t:is :table)) types.any
       all all.index
       types.string))
-(export-type-fn Vals [t]
+(type-fn valueType [t]
   (if (not (t:is :table)) types.any
       (let [parts: [type] [] all (t:indexer)]
         (when all (table.insert parts all.readresult))
         (each [_ field (pairs (t:properties))]
           (when field.read (table.insert parts field.read)))
         (if (= (# parts) 0) types.any (oneOf parts)))))
+(type-fn arrayOf [item]
+  (types.newtable nil {:index types.number :readresult item :writeresult item}))
+
+; The types of (keys t) and (vals t). They are of the whole array, since Luau does not look into
+; [(of F T)] for the type of an item.
+(export-type-fn Keys [t] (arrayOf (keyType t)))
+(export-type-fn Vals [t] (arrayOf (valueType t)))
 
 ; Arrays
 
@@ -325,13 +332,13 @@ since NaN does not equal itself."
 
 ; Tables
 
-(fn keys<T> [t: T] -> [(of Keys T)]
+(fn keys<T> [t: T] -> (of Keys T)
   "An array of the keys of t, in the order that pairs gives them."
-  (icollect [key (pairs (:: t any))] key))
+  (:: (icollect [key (pairs (:: t any))] key) any))
 
-(fn vals<T> [t: T] -> [(of Vals T)]
+(fn vals<T> [t: T] -> (of Vals T)
   "An array of the values of t, in the order that pairs gives them."
-  (icollect [_ value (pairs (:: t any))] value))
+  (:: (icollect [_ value (pairs (:: t any))] value) any))
 
 (fn merge<A,B,C,D,E> [a: A? b: B? c: C? d: D? ...: E] -> (of MergeRest (of Merge (of Merge (of Merge A B) C) D) E)
   "A table with the entries of each table given. A later table's value for a key wins."

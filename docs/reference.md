@@ -814,7 +814,7 @@ A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is 
 | `{: x}` | A map form whose `items` are the symbols `:` and `x` |
 | `#(+ $ 1)`, `'x`, `` `x ``, `,x`, `,@x` | Lists headed by `hashfn`, `quote`, `quasiquote`, `unquote` and `unquote-splicing` |
 
-There is no `keyword?` helper: a keyword is a symbol whose name is `:` and at least one more character. To test for one keyword, compare `value` with its text, colon included. To put a Luau array in a template, splice it into a vector, `[,@xs]`; `,xs` is an error, because an array is not a form.
+There is no `keyword?` helper: a keyword is a symbol whose name is `:` and at least one more character. To test for one keyword, compare `value` with its text, colon included. To put a Luau array in a template, splice it into a vector, `[,@xs]`, or into a table when it alternates keys and values, `{,@items}`; `,xs` is an error, because an array is not a form.
 
 ```clojure
 (macros

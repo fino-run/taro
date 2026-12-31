@@ -60,7 +60,7 @@ A file can start with a `#!` line, which the compiler and the formatter skip, so
 (print "hello" ...)
 ```
 
-After `chmod +x hello`, `./hello a b` prints `hello a b`. Script arguments arrive in `...`; Lune's `process.args` holds `taro`'s own arguments, starting with the script's path.
+After `chmod +x hello`, `./hello a b` prints `hello a b`. Script arguments arrive in `...`, and [`(script-args)`](#scripts) gives them as an array; Lune's `process.args` holds `taro`'s own arguments, starting with the script's path. In a file that `taro build` made, `...` is empty, so a script that is also built reads `(script-args)`. `build` warns about each module that uses `...` outside a function. To include `@taro/script`, build the script's directory, not the file alone.
 
 Running a file loads the program with Lune's `@lune/luau`. A relative `require` loads a `.taro` module, compiled on first use, or a `.luau` or `.lua` module, resolved as `check` resolves them. Each module loads once. Other requires, such as `@lune/fs`, go to Lune. A runtime error reports the `.taro` line of the statement that raised it, and the exit code is 1. An error message that the program catches with `pcall` or `xpcall` names that line too, such as `main.taro:4:14: attempt to concatenate string with nil`, under `taro file.taro`, `-e`, `test` and `task`; an error value that is not a string is passed on unchanged. Code that `build` writes runs without the `.taro` positions, so there its messages hold lines of the generated Luau.
 
@@ -233,7 +233,7 @@ This fails with `pair: expected [1 2], got [1 3]`.
 
 ### Scripts
 
-`@taro/script` runs other programs:
+`@taro/script` runs other programs and reads the script's arguments:
 
 ```clojure
 (local {: sh : sh!} (require :@taro/script))
@@ -246,15 +246,16 @@ This fails with `pair: expected [1 2], got [1 3]`.
 | --- | --- |
 | `(sh program arg ... options)` | Run `program` with the arguments and give its output, without a final line break. If it exits with a code other than 0, raise an error such as `git push exited with code 1: ...`, holding the program's error output |
 | `(sh! program arg ... options)` | Run `program` as `sh` does, with its output and error output going straight to the terminal; give `nil` |
+| `(script-args)` | Give the arguments after the script's name as an array of strings, the same under `taro file.taro` as when Lune runs the file that `taro build` made. Under `taro task`, the arguments after the task's name, in its dependencies too |
 | `(set-echo on)` | Set whether `sh!` writes each command to standard error before running it, as `$ git push origin main`. Off, except under `taro task` |
 
 The arguments are passed as they are, with no shell; run `(sh "sh" "-c" "...")` for one. The optional table at the end sets `:cwd`, the directory to run in, `:env`, a table of environment variables to add, and `:stdin`, text for the program's standard input. Lune 0.10 cannot pass that text to a program on Windows, so there `:stdin` raises an error instead of running the program with no input. A program that cannot start raises an error such as `sh: cannot run gti: No such file or directory`.
 
-`(parse-args args spec)` splits command-line arguments, such as `[...]` in a script, into options and the other arguments, as [babashka.cli](https://github.com/babashka/cli) does:
+`(parse-args args spec)` splits command-line arguments, such as `(script-args)`, into options and the other arguments, as [babashka.cli](https://github.com/babashka/cli) does:
 
 ```clojure
-(local {: parse-args} (require :@taro/script))
-(local {: opts : args} (parse-args [...] {:alias {:v :verbose} :flags [:verbose] :coerce {:count :number}}))
+(local {: script-args : parse-args} (require :@taro/script))
+(local {: opts : args} (parse-args (script-args) {:alias {:v :verbose} :flags [:verbose] :coerce {:count :number}}))
 (when opts.verbose
   (print "counting" (or opts.count 1) "of" (table.concat args " ")))
 ```
@@ -960,7 +961,7 @@ Each row gives the Taro to write, the Luau it compiles to, the guess it replaces
 
 A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form; see **Source as forms** in [Macros](#macros).
 
-A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made, so run scripts with `taro` ([#125](https://github.com/fino-run/taro/issues/125)).
+A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made. [`(script-args)`](#scripts) works in both.
 
 ### From Luau
 

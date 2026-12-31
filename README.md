@@ -70,7 +70,7 @@ taro -c examples/words.taro -o words.luau     # compile to a file
 luau --codegen words.luau
 ```
 
-Running a file compiles `.taro` modules on first `require`, and passes the arguments after the file to the program as `...`. `check` needs `luau-analyze` on the path.
+Running a file compiles `.taro` modules on first `require`, and passes the arguments after the file to the program as `...`; `(script-args)` from `@taro/script` gives them after `taro build` too. `check` needs `luau-analyze` on the path.
 
 `check` runs `luau-analyze` on the compiled module and reports each diagnostic at its `.taro` line and column:
 

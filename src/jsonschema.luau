@@ -268,6 +268,35 @@ local function converter(root: any, options: Options): Converter
 		return { type = "object", properties = properties, required = required, additionalProperties = additional }
 	end
 
+	-- The choices in the order for a type: one with a map in a field where another has an array comes
+	-- first, since Luau gives an empty table there the type of the first, and `Exact` in lib/schema.taro
+	-- can tell only one with the type of a map from a table with something in it.
+	local function mapsFirst(choices: {any}): {any}
+		local maps: {{[string]: boolean}}, arrays: {[string]: boolean} = {}, {}
+		for i, choice in choices do
+			maps[i] = {}
+			local whole: any = resolve(choice)
+			whole = if type(whole) == "table" and not whole.anyOf and not whole.oneOf then merged({ allOf = { whole } }, 0) else nil
+			for name, given in if whole then whole.properties else {} :: {[string]: any} do
+				local field: any = resolve(given)
+				if type(field) == "table" and (field.type == "array" or field.items ~= nil) then
+					arrays[name] = true
+				elseif type(field) == "table" and field.type == "object" and next(field.properties or {}) == nil then
+					maps[i][name] = true
+				end
+			end
+		end
+		local first: {any}, rest: {any} = {}, {}
+		for i, choice in choices do
+			local mixed = false
+			for name in maps[i] do
+				mixed = mixed or arrays[name] == true
+			end
+			table.insert(if mixed then first else rest, choice)
+		end
+		return table.move(rest, 1, #rest, #first + 1, first)
+	end
+
 	-- `field` is whether the schema is that of a field, whose description is kept.
 	visit = function(schema: any, field: boolean?): Shape
 		if type(schema) ~= "table" then
@@ -288,7 +317,7 @@ local function converter(root: any, options: Options): Converter
 			found = literals({ schema.const })
 		elseif type(choices) == "table" and type(schema.properties) ~= "table" then
 			local members: {Shape} = {}
-			for _, choice in choices do
+			for _, choice in if types then mapsFirst(choices) else choices do
 				table.insert(members, visit(choice))
 			end
 			found = union(members)

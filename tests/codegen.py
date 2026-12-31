@@ -3708,7 +3708,7 @@ class CodegenTests(unittest.TestCase):
             "/api/things?page=2": ["<?page=3>; rel=next"], "/api/things?page=3": ['</last>; rel="next"'],
             "/api/things?q=far": ['<https://example.com/things>; rel="next"'], "/api/things?q=same": ['<?q=same>; rel="next"'],
             "/api/things?q=round": ['</two>; rel="next"'], "/two": ['</api/things?q=round>; rel="next"'],
-            "/api/things?q=text": [r'</wrong>; title="tag; rel=next, </wrong>; \"a\"; rel=next"; rel="prev" x, <../right/./a/..?b=../c#d>; rel="next"; rel="prev"'],
+            "/api/things?q=text": [r'</wrong>; title="\"tag\"; rel=next, </wrong>; \\"; rel="prev" x, </wrong>; title="\\"; rel="", <../right/./a/..?b=../c#d>; rel="next"; rel="prev"'],
             "/right/?b=../c": ['<second?page=2>; rel="next"'],
             "/api/things?q=odd": ['<//example.com/things>; rel="next"'], "/api/things/wrapped": ['<?page=2>; rel="nextish"'],
         })

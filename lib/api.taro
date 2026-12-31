@@ -63,6 +63,8 @@
     (local (from to text) (string.find header pattern at))
     (when from (set at (+ (:: to number) 1)))
     (if from (:: text any) nil))
+  ; Of quoted text, where a backslash is before a character that stands for itself.
+  (fn piece [] -> string? (or (take "^([^\"\\]+)") (take "^\\(.)")))
   (while (and more (= nil found))
     (local target (take "^[%s,]*<([^>]*)>"))
     (var relation: string? nil)
@@ -72,11 +74,10 @@
       (when (take "^(%s*=%s*)")
         (if (take "^(\")")
             (do
-              ; A backslash is before a character that stands for itself.
-              (var part (take "^([^\"\\]+)"))
+              (var part (piece))
               (while part
                 (set value (.. value part))
-                (set part (or (take "^([^\"\\]+)") (take "^\\(.)"))))
+                (set part (piece)))
               (take "^(\")"))
             (set value (or (take "^([^%s;,]*)") ""))))
       ; Only the first relation counts.

@@ -55,6 +55,8 @@ return print(total)
 rokit add fino-run/taro
 ```
 
+The standalone executable does not include `luau-analyze`; for `taro check`, install [Luau](https://github.com/luau-lang/luau/releases) and put the analyzer on your PATH.
+
 Or run from a checkout: install Luau and [Lune](https://github.com/lune-org/lune) (`rokit install` installs the versions pinned in `rokit.toml`) and use `lune run cli.luau` in place of `taro`.
 
 ```sh

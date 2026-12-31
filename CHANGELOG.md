@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.2.0](https://github.com/fino-run/taro/compare/v0.1.0...v0.2.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **compiler:** spread a call's values in the last argument or array item ([#131](https://github.com/fino-run/taro/issues/131))
+* **cli:** run files by default, -c to compile, REPL with no arguments ([#115](https://github.com/fino-run/taro/issues/115))
+
+### Features
+
+* **cli:** -i and -o, and parse-args for scripts ([#117](https://github.com/fino-run/taro/issues/117)) ([88a24b9](https://github.com/fino-run/taro/commit/88a24b9289ad82ebc5404a34a026c639e83f3d22))
+* **cli:** [@taro](https://github.com/taro) libraries and taro test ([#113](https://github.com/fino-run/taro/issues/113)) ([66e0344](https://github.com/fino-run/taro/commit/66e0344070dd04fbfc6836851172a2b9dabf527f))
+* **cli:** Lune's libraries without a require, and sh in @taro/script ([#116](https://github.com/fino-run/taro/issues/116)) ([7744566](https://github.com/fino-run/taro/commit/774456606f84b2dd7ae086646f12b1b9351f7af0))
+* **cli:** run files by default, -c to compile, REPL with no arguments ([#115](https://github.com/fino-run/taro/issues/115)) ([5b660f9](https://github.com/fino-run/taro/commit/5b660f94e42ff8577ad2ea7db702dea9f12c2fd8))
+* **cli:** scripting basics: shebang, taro -e, check with Lune types ([#99](https://github.com/fino-run/taro/issues/99)) ([5bf758b](https://github.com/fino-run/taro/commit/5bf758b0590ec127b5662428e2dd3be9ba85187d))
+* **cli:** several paths for fmt and check ([#119](https://github.com/fino-run/taro/issues/119)) ([908dd5c](https://github.com/fino-run/taro/commit/908dd5cdeaecbbd3a13f30cf70712982528db39b))
+* **cli:** taro task names each task and sh! command on stderr ([#140](https://github.com/fino-run/taro/issues/140)) ([ff71ad7](https://github.com/fino-run/taro/commit/ff71ad7124e0638c41f840735d6b556cd3b79de7))
+* **cli:** task runner (tasks.taro, taro task, taro tasks) ([#118](https://github.com/fino-run/taro/issues/118)) ([72684df](https://github.com/fino-run/taro/commit/72684df9d3046f5f2ef60e5380e7b6e2440ab51e))
+* **compiler:** accept non-identifier field names in (fn t.name ...) ([#146](https://github.com/fino-run/taro/issues/146)) ([c7ce75c](https://github.com/fino-run/taro/commit/c7ce75cc1454c3c3e8017860f9435b1e5a1a685a))
+* **compiler:** declare a typed var with no value ([#151](https://github.com/fino-run/taro/issues/151)) ([21b45b7](https://github.com/fino-run/taro/commit/21b45b7a1e9f4cb0304bb4e3d63796f2ea1e02c3))
+* **compiler:** report an unbound name at compile time ([#138](https://github.com/fino-run/taro/issues/138)) ([4c99906](https://github.com/fino-run/taro/commit/4c99906d96269c0ed0d3da5ad8b868bca0ec3272))
+* **compiler:** spread a call's values in the last argument or array item ([#131](https://github.com/fino-run/taro/issues/131)) ([39e859a](https://github.com/fino-run/taro/commit/39e859a8572c4a259f477a9037962c30db6dedcc))
+* **lib:** core library, required as @taro/core ([#114](https://github.com/fino-run/taro/issues/114)) ([561dae6](https://github.com/fino-run/taro/commit/561dae6d4ff01ada78831c1d7cb8cb2c74e1bb0c))
+* **types:** suggest Taro syntax when a type uses Luau spelling ([#130](https://github.com/fino-run/taro/issues/130)) ([87d7dd0](https://github.com/fino-run/taro/commit/87d7dd0a1594da55783e22a498312022479988b6))
+
+
+### Bug Fixes
+
+* **cli:** errors caught by pcall and xpcall name .taro lines ([#134](https://github.com/fino-run/taro/issues/134)) ([219b943](https://github.com/fino-run/taro/commit/219b9438b0a3e271bdb65e24a3ba3378017c5f3a))
+* **cli:** map check diagnostics for required modules, and report each once ([#133](https://github.com/fino-run/taro/issues/133)) ([5bf61f9](https://github.com/fino-run/taro/commit/5bf61f953fa8514e2b3e9852c002b6b657f64702))
+* **cli:** report missing luau-analyze without a stack trace ([#155](https://github.com/fino-run/taro/issues/155)) ([cc8d1e8](https://github.com/fino-run/taro/commit/cc8d1e89a5c87b985a881035967517025a6fa734))
+* **cli:** runtime errors in a @taro/ library name the .taro line ([#157](https://github.com/fino-run/taro/issues/157)) ([bd94e97](https://github.com/fino-run/taro/commit/bd94e97e2642f2500fae6d53f83a3a67c17fc288)), closes [#149](https://github.com/fino-run/taro/issues/149)
+* **compiler:** nest a case clause's presence tests under its tag test ([#132](https://github.com/fino-run/taro/issues/132)) ([e81a57c](https://github.com/fino-run/taro/commit/e81a57caa375d5e57cdb83f834d8f1ee3100b19a))
+* **lib:** assert-match sees every value of a call ([#153](https://github.com/fino-run/taro/issues/153)) ([bf5863f](https://github.com/fino-run/taro/commit/bf5863fc8ef136d84ae4e5f537df248c8d7f0b7d))
+* **macros:** give a form built by hand the macro call's position ([#147](https://github.com/fino-run/taro/issues/147)) ([ce631ca](https://github.com/fino-run/taro/commit/ce631ca2202b9f7f084ab416d007c8b259bfaeff))
+* **types:** report a ? after a closing bracket and show (| T nil) ([#143](https://github.com/fino-run/taro/issues/143)) ([c8a1ea7](https://github.com/fino-run/taro/commit/c8a1ea7b467f63f08bcaf468beba9a03eb548325))
+
 ## 0.1.0 (2026-12-09)
 
 

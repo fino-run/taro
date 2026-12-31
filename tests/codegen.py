@@ -1,6 +1,8 @@
 """End-to-end checks against the Luau analyzer and native backend."""
 
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -991,6 +993,24 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr,
                          f"{script.as_posix()}:2:21: TypeError: Expected this to be 'number', but got 'string'\n")
+        self.assertFalse((self.directory / ".taro-check").exists())
+
+    def test_check_missing_analyzer(self):
+        source = self.directory / "a.taro"
+        source.write_bytes(b"(print 1)\n")
+        # Keep Lune available without luau-analyze, even when the tools are
+        # installed next to each other.
+        lune = Path(shutil.which("lune"))
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir()
+        isolated_lune = shutil.copy2(lune, bin_dir / lune.name)
+        env = {name: value for name, value in os.environ.items() if name.upper() != "PATH"}
+        env["PATH"] = str(bin_dir)
+        result = subprocess.run([isolated_lune, "run", str(ROOT / "cli.luau"), "check", source],
+                                cwd=self.directory, env=env, text=True, capture_output=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (2, "", "taro check could not run luau-analyze; put it on PATH "
+                                 "(install Luau or run `rokit install` in a checkout)\n"))
         self.assertFalse((self.directory / ".taro-check").exists())
 
     def test_current_directory(self):

@@ -781,6 +781,23 @@ check("(case [1 1] [x x] :same _ :different)", "same")
 check("(case [1 2] [x x] :same _ :different)", "different")
 check("(case [1 2 3] [a & rest] (+ a (# rest)))", 3)
 check("(case [1 2] [a &as all] (# all))", 2)
+-- The rest of the array is built once, for a name that keeps it, and not to test it (#203).
+for source, copies in {
+	["(fn f [xs] (case xs [x & more] (+ x (# more)) _ 0)) (f [1 2 3])"] = 1,
+	["(fn f [xs] (case xs [x & [y z]] (+ x y z) _ 0)) (f [1 2 3])"] = 0,
+	["(fn f [xs] (case xs [x & [y & more]] (+ x y (# more)) _ 0)) (f [1 2 3])"] = 1,
+	["(fn f [xs] (case xs [x & more] x _ 0)) (f [1 2 3])"] = 0,
+} do
+	local _, found = taro.compile(source):gsub("table%.unpack", "")
+	assert(found == copies, ("%s: expected %d copies, got %d"):format(source, copies, found))
+end
+check("(case [1 2 3 4] [a & [b & c &as d] &as e] (.. a b (# c) (# d) (# e)))", "12234")
+check("(case [1 2] [a & [b c]] :three [a & [b]] :two)", "two")
+check("(case [1] [a & []] :one)", "one")
+check("(case [2 2] [a & [a]] :same _ :different)", "same")
+check("(case [1 2] [a & {1 b}] b)", 2)
+check("(case [] [& rest] (# rest))", 0)
+rejects("(case [1] [a & [& b c]] 1)", "case.taro:1:17: & expects one rest pattern at the end")
 check("(case {:kind :circle :r 2} {:kind :rect} :rect {:kind :circle : r} r)", 2)
 check("(case {:p {:x 1}} {:p {:x x}} x)", 1)
 check("(case 5 (where n (> n 3)) :big n :small)", "big")

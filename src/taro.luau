@@ -2255,6 +2255,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	}
 	-- The table that the path of a field is in, for the paths in patterns.
 	local owners: {[string]: string} = {}
+	-- The paths in patterns that build the rest of an array, which is never nil.
+	local rests: {[string]: boolean} = {}
 
 	local function joinTests(tests: {Test}): string
 		local codes: {string} = {}
@@ -2409,7 +2411,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					test(path .. " == " .. env[real].target)
 				else
 					bind(id, {}, false) -- validates the name
-					if not nilable then
+					if not nilable and not rests[path] then
 						table.insert(tests, { code = path .. " ~= nil", pure = true, presence = inside, path = path })
 					end
 					bound[real] = path
@@ -2418,27 +2420,41 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		elseif pattern.kind == "vector" then
 			requireTable()
-			local items = pattern.items
-			local position, i = 1, 1
-			while i <= #items do
-				local item = items[i]
-				if token(item, "&as") or token(item, "&") then
-					local target = items[i + 1]
-					if token(item, "&as") and (not target or items[i + 2]) then
-						fail(item, "&as expects one name at the end of a pattern")
-					elseif not target or (items[i + 2] and not token(items[i + 2], "&as")) then
-						fail(item, "& expects one rest pattern at the end")
+			-- Match `items` against the array from `position` on, where `whole` is the value of
+			-- the pattern that they are in.
+			local function matchItems(items: {Node}, position: number, whole: string)
+				local i = 1
+				while i <= #items do
+					local item = items[i]
+					if token(item, "&as") or token(item, "&") then
+						local target = items[i + 1]
+						if token(item, "&as") and (not target or items[i + 2]) then
+							fail(item, "&as expects one name at the end of a pattern")
+						elseif not target or (items[i + 2] and not token(items[i + 2], "&as")) then
+							fail(item, "& expects one rest pattern at the end")
+						end
+						if token(item, "&as") then
+							casePattern(target, whole, env, pin, tests, binds, bound)
+						else
+							-- Parenthesized, because a nested pattern indexes the rest table.
+							local rest = "({table.unpack(" .. path .. ", " .. position .. ")})"
+							rests[rest] = true
+							if target.kind == "vector" then
+								-- An array pattern reads its items in place, with no table of the rest.
+								matchItems(target.items, position, rest)
+							else
+								casePattern(target, rest, env, pin, tests, binds, bound)
+							end
+						end
+						i += 2
+					else
+						casePattern(item, path .. "[" .. position .. "]", env, pin, tests, binds, bound)
+						position += 1
+						i += 1
 					end
-					-- Parenthesized, because a nested pattern indexes the rest table.
-					local value = if token(item, "&as") then path else "({table.unpack(" .. path .. ", " .. position .. ")})"
-					casePattern(target, value, env, pin, tests, binds, bound)
-					i += 2
-				else
-					casePattern(item, path .. "[" .. position .. "]", env, pin, tests, binds, bound)
-					position += 1
-					i += 1
 				end
 			end
+			matchItems(pattern.items, 1, path)
 		elseif pattern.kind == "map" then
 			requireTable()
 			local items = pattern.items

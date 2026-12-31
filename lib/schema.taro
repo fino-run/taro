@@ -27,7 +27,9 @@
       (if (and (sym? t) (t.value:match ".%?$")) (values (sym (t.value:sub 1 -2)) true)
           (headed? t "|")
           (let [(found optional) (members t)]
-            (values (if (= (# found) 1) (. found 1) `(| ,@found)) optional))
+            (if (and optional (= (# found) 0)) (values (sym "nil") false)
+                (= (# found) 1) (let [(only nilable) (present (. found 1))] (values only (or optional nilable)))
+                (values `(| ,@found) optional)))
           (values t false)))
     (fn where-options [t]
       (local map (. t.items 3))
@@ -54,17 +56,18 @@
       (assert-compile false (.. "not a schema: " (view t)) t))
 
     ; The Taro type of a schema.
-    (fn M.type [t]
-      (local (inner optional) (present t))
-      (if optional `(| ,(M.type inner) nil)
+    (fn M.type [form]
+      (local (t optional) (present form))
+      (if optional `(| ,(M.type t) nil)
           (sym? t) (if (= t.value "int") (sym "number") t)
+          (= t.kind "number") (sym "number")
           (literal? t) t
           (vector? t) (do (assert-compile (= (# t.items) 1) "an array schema has one item schema" t)
                           `[,(M.type (. t.items 1))])
           (and (map? t) (key-entry? t)) `{,@[`[,(M.type (. t.items 1 :items 1))] (M.type (. t.items 2))]}
           (map? t) (let [(names schemas) (fields t) items []]
                      (each [i name (ipairs names)]
-                       (table.insert items (sym (.. ":" name)))
+                       (table.insert items name)
                        (table.insert items (M.type (. schemas i))))
                      `{,@items})
           (headed? t "|") (let [(found _) (members t) items []]
@@ -82,10 +85,10 @@
 
     ; What describes a schema when the program runs, as alternating keys and values. `described`
     ; collects the options.
-    (fn M.entries [t]
-      (local (inner optional) (present t))
+    (fn M.entries [form]
+      (local (t optional) (present form))
       (fn node [x] `{,@(M.entries x)})
-      (if optional (let [found (M.entries inner)]
+      (if optional (let [found (M.entries t)]
                      (table.insert found (sym ":optional"))
                      (table.insert found (sym "true"))
                      found)
@@ -118,14 +121,14 @@
 
     ; An expression that tells whether the value named v fits a schema. `context` has the names
     ; of the helpers, and collects values to compute once.
-    (fn M.test [t v context]
-      (local (inner optional) (present t))
-      (fn once [name form]
+    (fn M.test [form v context]
+      (local (t optional) (present form))
+      (fn once [name code]
         (local at (gensym name))
         (table.insert context.values at)
-        (table.insert context.values form)
+        (table.insert context.values code)
         at)
-      (if optional `(or (= nil ,v) ,(M.test inner v context))
+      (if optional `(or (= nil ,v) ,(M.test t v context))
           (sym? t)
           (case t.value
             "any" (sym "true")
@@ -400,4 +403,208 @@
     (error (.. "not a valid " schema.name "\n" (report (problems schema value))) 2))
   value)
 
-{: valid? : check : problems : report : declare : define}
+; Decoding
+
+(fn deep-copy [value: any] -> any
+  (if (~= (type value) "table") value
+      (collect [key item (pairs value)] (values key (deep-copy item)))))
+
+(fn fits? [node: Node value: any] -> boolean
+  (local found: [Problem] [])
+  (inspect node value [] found)
+  (= (# found) 0))
+
+; value with the defaults of the fields it leaves out. It copies the tables that it goes through.
+(fn filled [node: Node value: any] -> any
+  (if (and (= nil value) (~= nil node.default)) (filled node (deep-copy node.default))
+      (= node.kind "ref") (if node.schema (filled (. (:: node.schema any) :node) value) value)
+      (~= (type value) "table") value
+      (case node.kind
+        "array" (let [result: any (table.clone value)]
+                  (each [i item (ipairs value)] (tset result i (filled (:: node.item any) item)))
+                  result)
+        "map" (let [result: any (table.clone value)]
+                (each [key item (pairs value)] (tset result key (filled (:: node.item any) item)))
+                result)
+        "record" (let [result: any (table.clone value)]
+                   (each [_ field (ipairs (or node.fields []))]
+                     (tset result field.name (filled field.node (. value field.name))))
+                   result)
+        "union" (let [options: [Node] (:: node.options any)
+                      (option _) (chosen options value)]
+                  (if option (filled option value)
+                      ; Without a tag, the first option that the value fits with its defaults.
+                      (or (accumulate [found: any nil _ one (ipairs options) &until found]
+                            (let [result (filled one value)] (if (fits? one result) result nil)))
+                          value)))
+        _ value)))
+
+(fn decode<T> [schema: (of Schema T) value: any] -> (values T? (| [Problem] nil))
+  "value as the schema's type, with the defaults of the fields it leaves out, or nil and the problems."
+  (local result (filled schema.node value))
+  (if (schema.fits result) (values result nil)
+      (values nil (problems schema result))))
+
+; JSON Schema
+
+(fn allows-nil? [node: Node] -> boolean
+  (local at (resolved node))
+  (or (= node.optional true) (= at.optional true) (= at.kind "any") (= at.kind "nil")))
+
+(fn json-schema<T> [schema: (of Schema T)] -> {[string] any}
+  "JSON Schema 2020-12 for a schema, as a table. The schemas it refers to are in $defs."
+  (local references: {[any] string} {})
+  (local definitions: {[string] any} {})
+  (tset references schema "#")
+
+  (fn write [node: Node] -> any
+    (local result: {[string] any} {})
+    (fn named [low: string high: string]
+      (tset result low node.min)
+      (tset result high node.max))
+    (case node.kind
+      "any" nil
+      "nil" (set result.type "null")
+      "literal" (set result.const node.value)
+      (or "boolean" "number" "integer") (do (set result.type node.kind) (named "minimum" "maximum"))
+      "string" (do (set result.type "string") (named "minLength" "maxLength"))
+      "array" (do (set result.type "array")
+                  (set result.items (write (:: node.item any)))
+                  (named "minItems" "maxItems"))
+      "ref" (let [other: any node.schema]
+              (when (not (. references other))
+                (var name other.name)
+                (var n 1)
+                (while (. definitions name)
+                  (set n (+ n 1))
+                  (set name (.. other.name (tostring n))))
+                (tset references other (.. "#/$defs/" name))
+                ; Taken, before the schemas that this one refers to are written.
+                (tset definitions name true)
+                (tset definitions name (write other.node)))
+              (tset result "$ref" (. references other)))
+      "map" (let [key: Node (resolved (:: node.key any))
+                  keys (write (:: node.key any))]
+              (when (or (= key.kind "number") (= key.kind "integer") (= key.kind "boolean"))
+                (error (.. schema.name ": a table whose keys are not strings has no JSON Schema") 0))
+              (set result.type "object")
+              (when (or (= key.kind "literal") (= key.kind "union") key.min key.max)
+                (set result.propertyNames keys))
+              (set result.additionalProperties (write (:: node.item any))))
+      "record" (let [fields (or node.fields [])
+                     properties: {[string] any} {}
+                     required: [string] []]
+                 (each [_ field (ipairs fields)]
+                   (tset properties field.name (write field.node))
+                   (when (and (= nil field.node.default) (not (allows-nil? field.node)))
+                     (table.insert required field.name)))
+                 (set result.type "object")
+                 (when (> (# fields) 0) (set result.properties properties))
+                 (when (> (# required) 0) (set result.required required))
+                 (when node.closed (set result.additionalProperties false)))
+      _ (let [options: [Node] (:: node.options any)
+              literals: [any] (icollect [_ option (ipairs options)] (if (= option.kind "literal") option.value nil))]
+          (if (= (# literals) (# options)) (set result.enum literals)
+              (set result.anyOf (icollect [_ option (ipairs options)] (write option))))))
+    (set result.description node.doc)
+    (set result.default node.default)
+    (set result.examples node.examples)
+    ; An empty table would become [] in JSON; `true` also allows every value.
+    (if (= nil (next result)) true result))
+
+  (local result: any (write schema.node))
+  (local root: {[string] any} (if (= result true) {} result))
+  (tset root "$schema" "https://json-schema.org/draft/2020-12/schema")
+  (set root.title schema.name)
+  (when (next definitions) (tset root "$defs" definitions))
+  root)
+
+; Random values
+
+(fn generate<T> [schema: (of Schema T) seed: number] -> T
+  "A random value that fits the schema, the same for the same seed. A larger seed is no larger value."
+  (var state (bit32.bxor (bit32.band seed 0xffffffff) 0x9e3779b9))
+  ; A number from 0 up to 1, by xorshift.
+  (fn random [] -> number
+    (set state (if (= state 0) 0x9e3779b9 state))
+    (set state (bit32.bxor state (bit32.lshift state 13)))
+    (set state (bit32.bxor state (bit32.rshift state 17)))
+    (set state (bit32.bxor state (bit32.lshift state 5)))
+    (/ state 0x100000000))
+  (fn between [low: number high: number] -> number (+ low (math.floor (* (random) (+ (- high low) 1)))))
+  (fn pick [items: [any]] -> any (. items (between 1 (# items))))
+  (local letters ["a" "b" "e" "x" "z" "A" "Q" "0" "7" " " "-" "_" "." "\"" "\n" "é" "日"])
+
+  (fn size [node: Node spread: number deep: boolean] -> number
+    (local low (or node.min (if node.max (math.max 0 (- node.max spread)) 0)))
+    (if deep low (between low (or node.max (+ low spread)))))
+
+  ; Whether some value of the node is not nil.
+  (fn present? [node: Node] -> boolean
+    (local at (resolved node))
+    (if (~= at.kind "union") (~= at.kind "nil")
+        (accumulate [found false _ option (ipairs (:: at.options any)) &until found]
+          (present? option))))
+
+  ; `free` is a value without regard to :pattern and :test. `needed` is one that is not nil, for
+  ; an array, which has no holes.
+  (fn make [node: Node depth: number free: boolean needed: boolean] -> any
+    (local deep (> depth 5))
+    (when (> depth 60)
+      (error (.. "generate: " schema.name " needs itself without end") 0))
+    (if (and node.optional (not needed) (or deep (< (random) 0.25))) nil
+        (and node.examples (> (# (:: node.examples any)) 0)) (deep-copy (pick (:: node.examples any)))
+        (and (not free) (or node.pattern node.test))
+        (let [fitting (faccumulate [found: any nil _ 1 200 &until (~= nil found)]
+                        (let [value (make node depth true needed)] (if (fits? node value) value nil)))]
+          (when (= nil fitting)
+            (error (.. "generate: no random value of " schema.name " passes the "
+                       (if node.pattern (.. ":pattern " (show node.pattern)) ":test") "; give the option :examples") 0))
+          fitting)
+        (case node.kind
+          "string" (table.concat (fcollect [_ 1 (size node 8 false)] (pick letters)))
+          "boolean" (< (random) 0.5)
+          "literal" node.value
+          "nil" nil
+          "any" (pick [0 "a" true])
+          (or "number" "integer")
+          (let [low (or node.min (if node.max (- node.max 1000) -1000))
+                high (or node.max (+ low 2000))
+                int (= node.kind "integer")
+                first (if int (math.ceil low) low)
+                last (if int (math.floor high) high)
+                die (random)]
+            ; The limits and 0 find more mistakes than other numbers.
+            (if (< die 0.1) first
+                (< die 0.2) last
+                (and (< die 0.3) (<= low 0) (>= high 0)) 0
+                (or int (< die 0.6)) (math.clamp (between (math.ceil low) (math.floor high)) first last)
+                (+ low (* (random) (- high low)))))
+          "ref" (make (. (:: node.schema any) :node) depth false needed)
+          "array" (let [count (size node 3 deep)
+                        items (fcollect [_ 1 count] (make (:: node.item any) (+ depth 1) false true))]
+                    (when (< (# items) (or node.min 0))
+                      (error (.. "generate: " schema.name " needs an array with items, and an item can only be nil") 0))
+                    items)
+          "map" (let [result: any {}]
+                  (for [_ 1 (if deep 0 (between 0 3))]
+                    (local key (make (:: node.key any) (+ depth 1) false true))
+                    (when (and (= key key) (~= nil key))
+                      (tset result key (make (:: node.item any) (+ depth 1) false false))))
+                  result)
+          "record" (let [result: any {}]
+                     (each [_ field (ipairs (or node.fields []))]
+                       (tset result field.name (make field.node (+ depth 1) false false)))
+                     result)
+          _ (let [every: [Node] (:: node.options any)
+                  some (if needed (icollect [_ option (ipairs every)] (if (present? option) option nil)) [])
+                  options (if (> (# some) 0) some every)
+                  ; Far down, a member that holds no other values ends the value.
+                  flat (icollect [_ option (ipairs options)]
+                         (let [kind (. (resolved option) :kind)]
+                           (if (or (= kind "record") (= kind "array") (= kind "map") (= kind "union")) nil option)))]
+              (make (pick (if (and deep (> (# flat) 0)) flat options)) (+ depth 1) false needed)))))
+
+  (make schema.node 0 false false))
+
+{: valid? : check : problems : report : decode : json-schema : generate : declare : define}

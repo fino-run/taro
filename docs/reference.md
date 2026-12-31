@@ -463,6 +463,9 @@ A function literal passed to `map`, `filter`, `reduce`, `sort-by` and the others
 | `(s.check Order x)` | `x`, typed as an `Order`. An error that lists every problem where it does not fit |
 | `(s.problems Order x)` | An array of `{:path [:items 2 :qty] :message "expected an integer of at least 1, got 0"}`, empty where `x` fits |
 | `(s.report problems)` | The problems as text, one to a line |
+| `(s.decode Order x)` | `x` with the defaults of the fields it leaves out, typed as an `Order`, or `nil` and the problems. `x` itself does not change |
+| `(s.json-schema Order)` | The schema as [JSON Schema](https://json-schema.org) 2020-12, in a table |
+| `(s.generate Order seed)` | A random value that fits, the same for the same `seed`, a number |
 
 ```text
 id: expected an integer of at least 1, got 0
@@ -470,9 +473,10 @@ status: expected :open, :paid or :shipped, got "shiped"
 items.2.sku: missing; expected a string
 ```
 
-A schema is a type in Taro's [syntax](#types-and-native-code), except for functions, `(of ...)` and `(& ...)`. Two things are added:
+A schema is a type in Taro's [syntax](#types-and-native-code), except for functions, `(of ...)` and `(& ...)`. Three things are added:
 
 - `int` is a number without a fraction. Its type is `number`.
+- A number stands for itself, as in `(| 1 2 3)`. Its type is `number`.
 - `(where schema {...})` adds what a type cannot say:
 
 | Option | Applies to | Meaning |
@@ -481,11 +485,37 @@ A schema is a type in Taro's [syntax](#types-and-native-code), except for functi
 | `:pattern` | `string` | A Luau pattern that matches in the string. Anchor it with `^` and `$` to match all of it |
 | `:closed` | A record | `true` allows no fields but those listed. Otherwise other fields are allowed and kept |
 | `:test` | Any | A function that gives a truthy value for a valid one. It runs only for a value that fits the rest |
-| `:doc` | Any | What the value is. Where `:test` fails, the message is `expected` with this text |
+| `:doc` | Any | What the value is, for JSON Schema's `description`. Where `:test` fails, the message is `expected` with this text |
+| `:default` | Any | What `decode` gives a field that is left out. The field is still in the type, and `valid?` still needs it |
+| `:examples` | Any | An array of valid values, for JSON Schema. `generate` chooses from them |
 
 A field can be left out when its schema allows `nil`, as `string?` does. NaN is not a valid `number`. An array has the keys 1 to n and no other. For a union of records with a field that tells them apart, as `:kind` in `(| {:kind :key :code int} {:kind :click :x number})`, the problems are those of the record that the field names.
 
 A schema can name itself and the schemas before it, also those of other modules, as `shop.Item`. Schemas that refer to each other go in one form: `(defschema Husband {:wife Wife?} Wife {:husband Husband?})`. To use a schema in another file, return its value from the module; its type comes with it.
+
+`decode` is for what a JSON decoder gives. With `case`, its two results are two branches:
+
+```clojure
+(import-macros {: defschema} :@taro/schema)
+(local s (require :@taro/schema))
+(local serde: any (require :@lune/serde))
+
+(defschema Search
+  {:query (where string {:min 1 :doc "Words to look for"})
+   :limit (where int {:min 1 :max 50 :default 10})})
+
+(fn answer [text: string] -> string
+  (case (s.decode Search (serde.decode :json text))
+    (nil problems) (.. "Bad arguments:\n" (s.report problems))
+    search (.. search.query " " (tostring search.limit))))
+
+(print (answer "{\"query\": \"taro\"}"))
+(print (serde.encode :json (s.json-schema Search)))
+```
+
+`json-schema` writes the schema itself at the top, as an MCP tool's `inputSchema` needs it, and the schemas it refers to under `$defs`. A Luau `:pattern` and a `:test` have no form there, so give them a `:doc`. A field with a `:default` is not required. An empty table in Luau is an empty array and an empty object, so `valid?` takes `{}` for both.
+
+`generate` tries 200 random values where there is a `:pattern` or a `:test`, and raises an error that asks for `:examples` when none fits.
 
 `valid?` runs code that `defschema` generates for the schema, about as fast as a test written by hand. The problems are found by a second, slower walk, and only where a value does not fit.
 

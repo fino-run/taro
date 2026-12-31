@@ -49,29 +49,73 @@
     (tset headers (string.lower name) value))
   (:: {:url (string.gsub given.url "/+$" "") : headers} any))
 
-; What `all` knows of the pages of a list: the address of the next one, and how many requests the
-; client of the list has made for this one.
-(type-alias Paging {:next string? :asked number})
+; What `all` knows of the pages of a list: the address of the last one, the link that it had to the
+; next, how many requests the client of the list has made for this one, and the addresses so far.
+(type-alias Paging {:from string :next string? :asked number :seen {[string] boolean}})
 (local pagings (:: (setmetatable {} {:__mode "k"}) {[Client] Paging}))
 
-; The address of the next page: the one that the answer to a request links to as `next`.
-(fn next-page [url: string link: string] -> string?
-  (local found: string?
-    (accumulate [found nil target params (string.gmatch link "<([^>]*)>([^<]*)") &until found]
-      (let [rel (string.match (string.lower (tostring params)) ";%s*rel%s*=%s*\"?([^\";,]*)")]
-        (if (and rel (string.find (.. " " rel " ") "%snext%s")) target nil))))
-  (local (site path) (string.match url "^(%a+://[^/?#]+)([^?#]*)"))
-  (local next: string?
-    (if (= found nil) nil
-        (string.find found "^%a+://") found
-        (string.find found "^/[^/]") (.. (tostring site) found)
-        (string.find found "^%?") (.. (tostring site) (tostring path) found)
-        (error (.. "cannot follow the link to the next page, " found) 0)))
-  ; The headers can hold a key, so they go to no other address.
-  (when (and next (~= (string.lower (tostring (string.match next "^%a+://[^/?#]+"))) (string.lower (tostring site))))
-    (error (.. "the next page is at another address, " next) 0))
-  (when (= next url) (error "the next page is the same one" 0))
-  next)
+; The target of the link in a `link` header with the relation `next`: <target>; rel="next"; title="a, b".
+(fn next-link [header: string] -> string?
+  (var at 1)
+  (var found: string? nil)
+  (var more true)
+  (fn take [pattern: string] -> string?
+    (local (from to text) (string.find header pattern at))
+    (when from (set at (+ (:: to number) 1)))
+    (if from (:: text any) nil))
+  (while (and more (= nil found))
+    (local target (take "^[%s,]*<([^>]*)>"))
+    (var relation: string? nil)
+    (var name (take "^%s*;%s*([^%s=;,]*)"))
+    (while name
+      (var value "")
+      (when (take "^(%s*=%s*)")
+        (if (take "^(\")")
+            (do
+              ; A backslash is before a character that stands for itself.
+              (var part (take "^([^\"\\]+)"))
+              (while part
+                (set value (.. value part))
+                (set part (or (take "^([^\"\\]+)") (take "^\\(.)"))))
+              (take "^(\")"))
+            (set value (or (take "^([^%s;,]*)") ""))))
+      ; Only the first relation counts.
+      (when (and (= (string.lower name) "rel") (= nil relation)) (set relation (string.lower value)))
+      (set name (take "^%s*;%s*([^%s=;,]*)")))
+    (take "^([^,]*)")
+    (when (string.find (.. " " (or relation "") " ") "%snext%s") (set found target))
+    (set more (~= nil target)))
+  found)
+
+; The address of a link in the answer from another address.
+(fn resolve [base: string link: string] -> string
+  (local target (string.gsub link "#.*$" ""))
+  (local (scheme host path) (string.match base "^(%a[%w+.-]*:)(//[^/?#]*)([^?#]*)"))
+  (local site (.. (tostring scheme) (tostring host)))
+  (if (string.find target "^%a[%w+.-]*:") target
+      (string.find target "^//") (.. (tostring scheme) target)
+      (= target "") base
+      (string.find target "^%?") (.. site (tostring path) target)
+      (let [(way query) (string.match target "^([^?]*)(.*)$")
+            whole (if (string.find target "^/") (tostring way) (.. (or (string.match (tostring path) "^.*/") "/") (tostring way)))
+            parts: [string] []
+            names (string.split whole "/")]
+        ; . is the directory that it is in and .. the one above.
+        (each [i name (ipairs names)]
+          (if (= name "..") (when (> (# parts) 1) (table.remove parts))
+              (~= name ".") (table.insert parts name))
+          (when (and (= i (# names)) (or (= name "..") (= name "."))) (table.insert parts "")))
+        (.. site (table.concat parts "/") (tostring query)))))
+
+; The address of the next page. The headers can hold a key, so they go to no other address.
+(fn next-page [paging: Paging] -> string
+  (local url (resolve paging.from (tostring paging.next)))
+  (fn site [url: string] -> string (string.lower (tostring (string.match url "^[^:]*://[^/?#]*"))))
+  (when (~= (site url) (site paging.from))
+    (error (.. "the next page is at another address, " url) 0))
+  (when (. paging.seen url)
+    (error (.. "the next page is one that came before, " url) 0))
+  url)
 
 (fn all<T> [client: Client list: (-> [Client] [T]) options: (| {:limit number?} nil)] -> [T]
   "The items of a list that an API gives in pages, from every page or up to a limit. `list` makes the
@@ -79,7 +123,7 @@ request with the client that it gets and gives the items of one page. Each next 
 that the `link` header of the one before has for it."
   (local limit (or (?. options :limit) math.huge))
   (local found: [T] [])
-  (local paging: Paging {:next nil :asked 0})
+  (local paging: Paging {:from "" :next nil :asked 0 :seen {}})
   (local inner (table.clone client))
   (tset pagings inner paging)
   (var more (> limit 0))
@@ -250,7 +294,14 @@ server answers, nil where the answer is empty. Raises an error for a status that
   (local server endpoint.server)
   (local address (if (and server (= server.of api.url)) server.url api.url))
   (local paging (. pagings api))
-  (local url (or (?. paging :next) (.. address path (query-of endpoint args))))
+  (var url (.. address path (query-of endpoint args)))
+  (when paging
+    (when paging.next
+      (local (ok next) (pcall next-page paging))
+      (when (not ok) (fail (tostring next)))
+      (set url (tostring next)))
+    (set paging.from url)
+    (tset paging.seen url true))
   (local (sent answer) (pcall http.request {: url :method endpoint.method : headers : body}))
   (when (not sent)
     (fail (. (string.split (tostring answer) "\n") 1)))
@@ -258,9 +309,7 @@ server answers, nil where the answer is empty. Raises an error for a status that
     (local why (reason answer.body))
     (fail (.. (tostring answer.status) " " answer.message (if (= why "") "" (.. ": " why)))))
   (when paging
-    (local (ok next) (pcall next-page url (or answer.headers.link "")))
-    (when (not ok) (fail (tostring next)))
-    (set paging.next next)
+    (set paging.next (next-link (or answer.headers.link "")))
     (set paging.asked (+ paging.asked 1)))
   (local kind (string.lower (or answer.headers.content-type "")))
   (if (= answer.body "") nil

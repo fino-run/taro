@@ -778,7 +778,7 @@ A file is read into memory as a whole, and so is an answer.
 (local runs (api.all github #(. (actions.list-workflow-runs-for-repo $ {:owner "fino-run" :repo "taro"}) :workflow_runs) {:limit 50}))
 ```
 
-It asks for one page after the other and gives all items as one array, or the first `:limit` of them. The next page is at the address in the `link` header of the answer, with `rel="next"`, as at GitHub and GitLab; one at another host is an error, since the headers of the client can hold a key. An answer without the header is the last page, so for an API that says it another way, such as a cursor in the body, `api.all` gives the first page only; write a loop for it.
+It asks for one page after the other and gives all items as one array, or the first `:limit` of them. The next page is at the address in the `link` header of the answer, with `rel="next"`, as at GitHub and GitLab; one at another host is an error, since the headers of the client can hold a key. So is a page that came before. An answer without the header is the last page, so for an API that says it another way, such as a cursor in the body, `api.all` gives the first page only; write a loop for it.
 
 At an `https` address, Lune follows a redirect and sends it the same headers, also to another host. At an `http` one a redirect is an error, and a proxy is not used.
 

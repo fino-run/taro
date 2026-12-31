@@ -594,6 +594,31 @@ A schema can name itself and the schemas before it, also those of other modules,
 
 `valid?` runs code that `defschema` generates for the schema, about as fast as a test written by hand. The problems are found by a second, slower walk, and only where a value does not fit.
 
+#### Arguments with no other fields
+
+A misspelled optional field passes `check`, since Luau accepts a table with more fields than the type has. `Exact`, a [type function](#functions-on-types) of `@taro/schema`, reports it, for a function that takes a table of options:
+
+```clojure
+(local s (require :@taro/schema))
+(type-alias Options {:path string :limit number? :order (| :up :down nil)})
+
+(fn files<A> [given: (| A Options)] -> (of s.Exact Options A [string])
+  (local options: Options (:: given any))
+  (:: [options.path] any))
+
+(print (# (files {:path "src" :order :down})))
+```
+
+| Call | Report |
+| --- | --- |
+| `(files {:path "src" :limt 5})` | `unknown field :limt; did you mean :limit?` |
+| `(files {:path "src" :order :left})` | `field :order is (\| :up :down nil), got :left` |
+| `(files {:limit 5})` | `missing field :path, string` |
+
+`(| A Options)` accepts any argument and gives `A` its type, with the keywords and the tables inside it. `A` comes first: Luau 0.749 drops some of the reports for `(| Options A)`. `(of s.Exact Options A Result)` compares the two, reports what differs at the call, and is `Result` where nothing does. The body casts its argument and its result, since `A` is not known there. A value of type `any` passes.
+
+Where the items of an array have different fields, Luau can leave a field that only one of them has out of the array's type, so a misspelled field there may not be reported.
+
 ## Language
 
 | Source | Meaning |

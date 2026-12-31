@@ -524,9 +524,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local at = items[index]
 		local op = items[index + 1]
 		-- `& name` at the end of a pattern, or before &as, is a rest pattern, not an intersection.
-		-- The name can have a type, as in `& name: [number]`.
+		-- The name can have a type, as in `& name: [number]`, and be a pattern, as in `& [a]: [number]`.
 		local tail = items[index + 2]
-		local after = items[if tail and tail.kind == "symbol" and tail.value:sub(-1) == ":" then index + 4 else index + 3]
+		local after = items[index + 3]
+		if tail and tail.kind == "symbol" and tail.value:sub(-1) == ":" then
+			after = items[index + 4]
+		elseif tail and tail.kind ~= "symbol" and after and after.kind == "symbol" and after.value == ":" then
+			after = items[index + 5]
+		end
 		local rest = pattern and op and op.kind == "symbol" and op.value == "&"
 			and (after == nil or (after.kind == "symbol" and after.value == "&as"))
 		if at.kind == "symbol" and at.value:find("<", 1, true) and not at.value:find(">", 1, true) then

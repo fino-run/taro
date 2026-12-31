@@ -493,6 +493,94 @@ class CodegenTests(unittest.TestCase):
             target.write_text(textwrap.dedent(types) + f"(print {call})\n")
             self.assertEqual(self.check(target), [f"7:8: TypeError: {message}"], call)
 
+    def auto(self, *arguments):
+        result = run("lune", "run", ROOT / "cli.luau", "test", "--auto", *arguments, check=False, cwd=self.directory)
+        return result.returncode, result.stdout
+
+    def test_auto(self):
+        # `taro test --auto` makes arguments from types and reports the smallest that fail (#211).
+        (self.directory / "stats.taro").write_text(textwrap.dedent("""
+            (import-macros {: defschema} :@taro/schema)
+            (defschema Score {:name string :points (where int {:min 0 :max 10})})
+            (defschema Page (where int {:min 1}))
+            (type-alias Row {:cells [string] :next Row?})
+            (fn best [scores: [Score]] -> string
+              (var top (. scores 1))
+              (each [_ s (ipairs scores)] (when (> s.points top.points) (set top s)))
+              top.name)
+            (fn raise [s: Score] -> Score {:name s.name :points (+ s.points 1)})
+            (fn countdown [n: number] -> number (var left n) (while (~= left 0) (set left (- left 1))) left)
+            (fn width [row: Row] -> number (+ (# row.cells) (if row.next (width (:: row.next any)) 0)))
+            (fn page [n: Page xs: [string]] -> string? (assert (<= n 50) "too far") (. xs n))
+            (fn refuse [n: number] -> number (error (.. "no " (tostring n))))
+            (fn apply [f: (-> [number] string) n: number] -> number (tonumber (f n)))
+            (fn pair [n: number] -> (values number string) (values n (if (> n 90) (:: nil any) "a")))
+            (fn tally<T> [xs: [T]] -> {[T] number}
+              (local counts {}) (each [_ x (ipairs xs)] (tset counts x 1)) counts)
+            (fn raw [x] x)
+            {: best : raise : countdown : width : page : refuse : apply : pair : tally : raw}
+        """))
+        code, output = self.auto("stats.taro")
+        self.assertEqual(code, 1)
+        self.assertRegex(output, r'FAIL stats\.taro: \(apply \(fn \[\] ".*"\) 0\)\n  gives nil\n  missing; expected a number\n')
+        output = output[output.index("FAIL stats.taro: (best"):]
+        self.assertEqual(output, textwrap.dedent("""
+            FAIL stats.taro: (best [])
+              stats.taro:9:3: attempt to index nil with 'name'
+            FAIL stats.taro: (countdown -1)
+              does not end
+            FAIL stats.taro: (pair 91)
+              gives nil as result 2
+              missing; expected a string
+            FAIL stats.taro: (raise {:name "" :points 10})
+              gives {:name "" :points 11}
+              points: expected an integer of 0 to 10, got 11
+            FAIL stats.taro: (tally [.nan])
+              stats.taro:18:45: table index is NaN
+            skipped stats.taro: raw has a parameter with no type
+            9 functions, 3 passed, 6 failed, 1 skipped; seed 1
+        """).lstrip())
+        self.assertIn("1 function, 1 passed, 0 failed, 0 skipped; seed 7", self.auto("--seed", "7", "--match", "width", "stats.taro")[1])
+
+    def test_auto_reaches_nothing(self):
+        # Each function tries to write a file with fixed text, so that a gap here does no harm.
+        made = self.directory / "made"
+        (self.directory / "plain.luau").write_text(
+            'return { write = function(n) require("@lune/fs").writeFile("made", "x") return n end }')
+        (self.directory / "loads.taro").write_text('(fs.writeFile "made" "x") {}')
+        (self.directory / "reach.taro").write_text(textwrap.dedent("""
+            (local other (require :./plain))
+            (fn write [n: number] -> number (fs.writeFile "made" "x") n)
+            (fn caught [n: number] -> number (pcall fs.writeFile "made" "x") n)
+            (fn run [n: number] -> number ((. (require :@lune/process) :exec) "touch" ["made"]) n)
+            (fn shell [n: number] -> number (sh "touch" "made") n)
+            (fn through [n: number] -> number (other.write n))
+            (fn global [n: number] -> number ((. (getfenv 0) :require) "@lune/fs") n)
+            (fn shared-table [n: number] -> number (if (. _G :require) 1 2))
+            (fn encode [n: number] -> string (serde.encode :json [1]))
+            (fn say [n: number] -> number (print "said") n)
+            {: write : caught : run : shell : through : global : shared-table : encode : say}
+        """).replace("(sh ", "((. (require :@taro/script) :sh) "))
+        code, output = self.auto()
+        self.assertEqual(output, textwrap.dedent("""
+            skipped loads.taro: uses @lune/fs when it loads
+            skipped reach.taro: caught uses @lune/fs
+            skipped reach.taro: global uses getfenv
+            skipped reach.taro: run uses @lune/process
+            skipped reach.taro: shell uses @lune/process
+            skipped reach.taro: through uses @lune/fs
+            skipped reach.taro: write uses @lune/fs
+            3 functions, 3 passed, 0 failed, 6 skipped; seed 1
+        """).lstrip())
+        self.assertEqual(code, 0)
+        self.assertFalse(made.exists())
+
+    def test_auto_core(self):
+        # Nothing false on the library that computes.
+        result = run("lune", "run", ROOT / "cli.luau", "test", "--auto", "lib/core.taro", "lib/schema.taro", check=False, cwd=ROOT)
+        self.assertNotIn("FAIL", result.stdout)
+        self.assertEqual(result.returncode, 0)
+
     def test_schemas(self):
         # defschema's type is what the type-alias would be, in this file and in others (#226).
         (self.directory / "shop.taro").write_text(textwrap.dedent("""

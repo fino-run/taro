@@ -1,0 +1,179 @@
+; The tests that `taro test --auto` makes. For each function that a module gives, it makes
+; arguments from the declared types, calls the function, and looks for an error that the function
+; does not raise itself, a call that does not end and a result that is not of the declared type.
+; src/auto.luau reads the types; cli.luau runs the calls, with no way to reach a file, a program
+; or the network.
+(local s (require :@taro/schema))
+(local {: view} (require :@taro/test))
+
+(type-alias Case {:name string :parameters [s.Node] :rest (| s.Node nil) :results (| [s.Node] nil)})
+; An argument. `text` is how a report shows a function.
+(type-alias Argument {:value any :node s.Node :text string?})
+; What a call did: its results, or what went wrong. "raised" is an error that the function's own
+; code raises, which is how it refuses an argument.
+(type-alias Outcome {:kind (| :gave :raised :failed :endless :touched) :results [any] :message string})
+(type-alias Failure {:kind string :message string})
+(type-alias Report {:call string? :message string? :skipped string?})
+
+(fn schema-of [node: s.Node] -> any
+  {:name "the argument" : node :fits (fn [_: any] -> boolean false)})
+
+(fn copy [value: any] -> any
+  (if (~= (type value) "table") value
+      (collect [key item (pairs value)] (values key (copy item)))))
+
+; Arguments
+
+(fn hash [text: string] -> number
+  (accumulate [n 7 i _ (utf8.codes text)] (% (+ (* n 31) (string.byte text i)) 1000003)))
+
+; A function that gives values of its results' types, the same for the same arguments.
+(fn random-function [node: any seed: number] -> any
+  (fn [...: any] -> (values ...any)
+    (local at (+ seed (hash (view [...]))))
+    (local given: [any] [])
+    (each [i result (ipairs node.results)]
+      (tset given i (s.generate (schema-of result) at)))
+    (table.unpack given 1 (# node.results))))
+
+(fn constant-function [value: any] -> any
+  (fn [...: any] -> any (copy value)))
+
+(fn argument [node: s.Node seed: number] -> Argument
+  (if (~= node.kind "function") {: node :value (s.generate (schema-of node) seed)}
+      (and node.optional (= (% seed 4) 0)) {: node :value nil}
+      {: node :value (random-function node seed) :text "(fn [...] ...)"}))
+
+(fn arguments [tested: Case seed: number] -> [Argument]
+  (local made (icollect [i node (ipairs tested.parameters)] (argument node (+ (* seed 101) i))))
+  (when tested.rest
+    (for [i 1 (% seed 4)]
+      (table.insert made (argument (:: tested.rest any) (+ (* seed 101) 50 i)))))
+  made)
+
+(fn shown [value: any] -> string
+  (if (~= value value) ".nan" (view value)))
+
+(fn call-text [name: string given: [Argument]] -> string
+  (.. "(" (table.concat [name (table.unpack (icollect [_ one (ipairs given)] (or one.text (shown one.value))))] " ") ")"))
+
+; Smaller arguments
+
+; How much there is to read in a value. A whole number is smaller than a fraction.
+(fn size [value: any] -> number
+  (case (type value)
+    "number" (if (~= value value) 10000
+                 (+ (math.min (math.abs value) 1000) (if (< value 0) 0.5 0) (if (= (% value 1) 0) 0 2000)))
+    "string" (accumulate [n 0 _ code (utf8.codes value)] (+ n (if (= code 97) 10 11)))
+    "boolean" (if value 1 0)
+    "table" (accumulate [n 5 _ item (pairs value)] (+ n 5 (size item)))
+    _ 0))
+
+(fn smaller [value: any] -> [any]
+  (local found: [any] [])
+  (case (type value)
+    "number" (each [_ n (ipairs [0 1 (math.modf value) (math.modf (/ value 2)) (- value 1) (+ value 1) (- value)])]
+               (table.insert found n))
+    "string" (let [letters: [string] (icollect [_ code (utf8.codes value)] (utf8.char code)) n (# letters)]
+               (fn part [from: number to: number] (table.concat letters "" from to))
+               (table.insert found "")
+               (table.insert found (part 1 (// n 2)))
+               (table.insert found (part (+ (// n 2) 1) n))
+               (for [i 1 n]
+                 (table.insert found (.. (part 1 (- i 1)) (part (+ i 1) n)))
+                 (table.insert found (.. (part 1 (- i 1)) "a" (part (+ i 1) n)))))
+    "table" (do
+              (local n (# value))
+              (when (> n 1)
+                (table.insert found (table.move value 1 (// n 2) 1 []))
+                (table.insert found (table.move value (+ (// n 2) 1) n 1 [])))
+              (each [key (pairs value)]
+                (local less (table.clone value))
+                (if (and (= (type key) "number") (> n 0)) (table.remove less key) (tset less key nil))
+                (table.insert found less))
+              (each [key item (pairs value)]
+                (each [_ one (ipairs (smaller item))]
+                  (local less (table.clone value))
+                  (tset less key one)
+                  (table.insert found less))))
+    _ nil)
+  found)
+
+; An argument that is a function giving one value. The first seed gives NaN where it can be.
+(fn constant [node: any seed: number] -> Argument
+  (local result (. node.results 1))
+  (local value (if (= nil result) nil
+                   (and (= seed 1) result.nan) .nan
+                   (s.generate (schema-of result) seed)))
+  {: node :value (constant-function value) :text (.. "(fn [] " (shown value) ")")})
+
+; Arguments with less to read that fit the same type.
+(fn simpler [one: Argument] -> [Argument]
+  (local found: [Argument] [])
+  (local node: any one.node)
+  (if (and node.optional (~= nil one.value)) (table.insert found {: node :value nil}) nil)
+  (if (~= node.kind "function")
+      (each [_ value (ipairs (smaller one.value))]
+        (when (and (< (size value) (size one.value)) (= (# (s.problems (schema-of node) value)) 0))
+          (table.insert found {: node : value})))
+      (= one.text "(fn [...] ...)")
+      (for [seed 1 8]
+        (table.insert found (constant node seed)))
+      nil)
+  found)
+
+; Calls
+
+(fn what-failed [tested: Case outcome: Outcome] -> (| Failure nil)
+  (case outcome.kind
+    :failed {:kind "failed" :message outcome.message}
+    :endless {:kind "endless" :message "does not end"}
+    :gave (accumulate [found: (| Failure nil) nil i node (ipairs (or tested.results [])) &until found]
+            (let [value (. outcome.results i)
+                  problems (s.problems (schema-of node) value)]
+              (if (= (# problems) 0) nil
+                  {:kind "result"
+                   :message (.. "gives " (shown value) (if (> (# (or tested.results [])) 1) (.. " as result " (tostring i)) "")
+                                "\n  " (s.report problems))})))
+    _ nil))
+
+(fn test-function [tested: Case call: (-> [[any] number] Outcome) first-seed: number runs: number] -> Report
+  "Calls the function `runs` times. The report has the smallest call found that fails, or why there was none."
+  ; Functions can change their arguments, so each call has its own copy.
+  (fn try [given: [Argument]] -> (values Outcome (| Failure nil))
+    (local passed: [any] [])
+    (each [i one (ipairs given)]
+      (tset passed i (copy one.value)))
+    (local outcome (call passed (# given)))
+    (values outcome (what-failed tested outcome)))
+  (local report: Report {})
+  (for [seed first-seed (- (+ first-seed runs) 1) &until (or report.call report.skipped)]
+    (local (ok made) (pcall arguments tested seed))
+    (if (not ok) (set report.skipped (string.gsub (tostring made) "^generate: " ""))
+        (do
+          (var given: [Argument] (:: made any))
+          (local (outcome failure) (try given))
+          (if (= outcome.kind :touched) (set report.skipped outcome.message)
+              failure
+              (do
+                (var worst: Failure failure)
+                ; A call that does not end takes a while to give up on.
+                (var left (if (= worst.kind "endless") 20 1000))
+                (var changed true)
+                (while (and changed (> left 0))
+                  (set changed false)
+                  (each [i one (ipairs given) &until changed]
+                    (each [_ less (ipairs (simpler one)) &until (or changed (<= left 0))]
+                      (local next-given (table.clone given))
+                      (tset next-given i less)
+                      (local (_ again) (try next-given))
+                      (set left (- left 1))
+                      (when (and again (= again.kind worst.kind))
+                        (set given next-given)
+                        (set worst again)
+                        (set changed true)))))
+                (set report.call (call-text tested.name given)) (set report.message worst.message))
+              nil))))
+  report)
+
+{: test-function}

@@ -55,6 +55,7 @@
   "Text for a value, in Taro's syntax: strings quoted, tables written out with sorted keys."
   (case (type value)
     "string" (string.format "%q" value)
+    "number" (if (~= value value) ".nan" (= (math.abs value) math.huge) (if (> value 0) ".inf" "-.inf") (tostring value))
     "table" (let [parts: [string] []]
               (if (array? value)
                   (do (each [_ item (ipairs value)]

@@ -9,6 +9,7 @@ local Format = require("./src/format")
 local Repl = require("./src/repl")
 local Protocol = require("./src/protocol")
 local Paths = require("./src/paths")
+local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
 local Scaffold = require("./src/scaffold")
 
@@ -37,6 +38,9 @@ Usage:
   taro fmt -                                    Format standard input to standard output
   taro test [--native] [--match <text>] [paths...]
                                                 Run the tests in *_test.taro files under paths
+  taro test --auto [--seed <n>] [--match <text>] [paths...]
+                                                Call the functions of modules under paths with random
+                                                arguments of their types, and report what breaks
   taro tasks                                    List the tasks of tasks.taro, found in the current
                                                 directory or a parent
   taro task [--native] [--quiet] <name> [args...]
@@ -86,6 +90,9 @@ local testPaths: {string} = {}
 -- The files and directories that fmt and check take.
 local paths: {string} = {}
 local testMatch: string? = nil
+-- taro test --auto: tests made from the types of functions, and the seed of their arguments.
+local auto = false
+local firstSeed = 1
 -- taro new --lib: a library in place of an application.
 local newLibrary = false
 -- taro task --quiet: no task: and $ lines on standard error.
@@ -133,6 +140,11 @@ while i <= #args do
 		writeLines = true
 	elseif arg == "--match" and command == "test" and args[i + 1] and not testMatch then
 		testMatch = args[i + 1]
+		i += 1
+	elseif arg == "--auto" and command == "test" and not auto then
+		auto = true
+	elseif arg == "--seed" and command == "test" and tonumber(args[i + 1] or "") then
+		firstSeed = tonumber(args[i + 1]) :: number
 		i += 1
 	elseif command == "test" and arg:sub(1, 1) ~= "-" then
 		table.insert(testPaths, arg)
@@ -344,6 +356,7 @@ local function compile(path: string): (string, any, string)
 		requires = if tasks then taskRequires else luneLibraries,
 		macros = if tasks then { "@taro/task" } else nil,
 		globals = inputNames,
+		step = if auto then "do __taro_step() end" else nil,
 	})
 	return code, map, source
 end
@@ -502,6 +515,66 @@ if json then
 	hostModules["@lune/process"] = programs
 end
 
+-- For `taro test --auto`, which calls functions with random arguments: what loaded code has in place
+-- of everything that reaches a file, a program, the network or the terminal.
+local Trial = {
+	-- The module that the call needed and could not have.
+	touched = nil :: string?,
+	-- What the code raised with error or assert.
+	raised = nil :: any,
+	-- The steps that the call may still take, or nil outside a call.
+	left = nil :: number?,
+	-- The schemas that each file defined, by name.
+	schemas = {} :: {[string]: {[string]: any}},
+}
+-- Modules of Lune that only compute.
+local harmless: {[string]: boolean} = { ["@lune/serde"] = true, ["@lune/regex"] = true, ["@lune/datetime"] = true }
+function Trial.refuse(name: string): (...any) -> never
+	return function(): never
+		Trial.touched = name
+		return error("uses " .. name, 0)
+	end
+end
+function Trial.module(name: string): any
+	local known: {[string]: any} = {}
+	if name == "@lune/process" then
+		known = { args = {}, env = {}, os = process.os, arch = process.arch, cwd = process.cwd }
+	end
+	return setmetatable(known, { __index = function()
+		return Trial.refuse(name)
+	end })
+end
+Trial.names = {
+	__taro_step = function()
+		local left = Trial.left
+		if left then
+			Trial.left = left - 1
+			if left <= 0 then
+				error("does not end", 0)
+			end
+		end
+	end,
+	error = function(message: any, level: number?): never
+		Trial.raised = message
+		-- One level more, for this function.
+		return error(message, if level == 0 then 0 else (level or 1) + 1)
+	end,
+	assert = function(...: any): ...any
+		if not (...) then
+			local message = select(2, ...)
+			Trial.raised = if message == nil then "assertion failed!" else message
+		end
+		return assert(...)
+	end,
+	print = function() end,
+	warn = function() end,
+	getfenv = Trial.refuse("getfenv"),
+	setfenv = Trial.refuse("setfenv"),
+	loadstring = Trial.refuse("loadstring"),
+	_G = {},
+	shared = {},
+} :: {[string]: any}
+
 -- What a module gives when it runs. (script-args) gives the program's arguments, where Lune's
 -- process.args holds taro's own.
 local function loadModule(path: string, chunk: string?): any
@@ -515,7 +588,9 @@ end
 local function requireFrom(from: string): (string) -> any
 	return function(required: string): any
 		local path = modulePath(from, required)
-		if path == false then
+		if path == false and auto and not harmless[required:lower()] then
+			return Trial.module(required:lower())
+		elseif path == false then
 			-- Lune ignores case in the names of its modules.
 			return hostModules[required:lower()] or require(required)
 		end
@@ -536,6 +611,17 @@ local function requireFrom(from: string): (string) -> any
 				error(result, 0)
 			end
 			keep(path, result)
+		end
+		if auto and path == "@taro/schema" then
+			-- defschema gives each schema's name to declare.
+			local library = table.clone(loaded[path])
+			local made: {[string]: any} = Trial.schemas[from] or {}
+			Trial.schemas[from] = made
+			library.declare = function(name: string): any
+				made[name] = loaded[path].declare(name)
+				return made[name]
+			end
+			return library
 		end
 		return loaded[path]
 	end
@@ -562,6 +648,11 @@ local function runtimeNames(names: {[string]: any}, from: string): {[string]: an
 	names.require = requireFrom(from)
 	if json then
 		names.print, names.warn = printers.print, printers.warn
+	end
+	if auto then
+		for name, value in Trial.names do
+			names[name] = value
+		end
 	end
 	names.pcall = locatingPcall
 	names.xpcall = locatingXpcall
@@ -960,6 +1051,86 @@ if command == "eval" or command == "stdin" then
 		stdio.write(table.concat(shownValues(results, 2), "\t") .. "\n")
 	end
 	process.exit(0)
+end
+
+if command == "test" and auto then
+	local library = requireFrom("test")("@taro/auto")
+	local files = attempt(function()
+		return taroFiles(if #testPaths > 0 then testPaths else { "." })
+	end)
+	local ran, failed, skipped, broken = 0, 0, 0, 0
+	-- Text of an error for a report: its first line, at its place in the .taro file.
+	local function text(problem: any): string
+		return (locateError(tostring(problem), maps):match("^[^\n]*"))
+	end
+	for _, file in files do
+		if file:match("[_%-]test%.taro$") or file:match("[^/]+$") == "tasks.taro" then
+			continue
+		end
+		-- Nothing that another file did stays.
+		Trial.touched, Trial.schemas = nil, {}
+		table.clear(loaded)
+		local ok, module, cases, others = pcall(function(): (any, {Auto.Case}, {Auto.Skipped})
+			local module = loadModule(file)
+			local cases, others = Auto.casesOf(file, fs.readFile(file), {
+				read = readModule,
+				schema = function(path: string, name: string): any
+					return if Trial.schemas[path] then Trial.schemas[path][name] else nil
+				end,
+			})
+			return module, cases, others
+		end)
+		if not ok then
+			if Trial.touched then
+				stdio.write(("skipped %s: uses %s when it loads\n"):format(file, Trial.touched :: string))
+			else
+				broken += 1
+				stdio.write(("ERROR %s\n  %s\n"):format(file, text(module)))
+			end
+			continue
+		end
+		for _, case in cases do
+			if testMatch and not case.name:find(testMatch, 1, true) then
+				continue
+			end
+			local f = module[case.name]
+			local report = library["test-function"](case, function(given: {any}, count: number): any
+				Trial.touched, Trial.raised, Trial.left = nil, nil, 5000000
+				local results = table.pack(pcall(f, table.unpack(given, 1, count)))
+				local ended = Trial.left :: number > 0
+				Trial.left = nil
+				if Trial.touched then
+					return { kind = "touched", message = "uses " .. Trial.touched :: string, results = {} }
+				elseif not ended then
+					return { kind = "endless", message = "", results = {} }
+				elseif results[1] then
+					return { kind = "gave", message = "", results = table.move(results, 2, results.n, 1, {}) }
+				end
+				local problem = results[2]
+				local own = Trial.raised ~= nil and (problem == Trial.raised
+					or (type(problem) == "string" and problem:find(tostring(Trial.raised), 1, true) ~= nil))
+				return { kind = if own then "raised" else "failed", message = text(problem), results = {} }
+			end, firstSeed, 300)
+			if report.skipped then
+				table.insert(others, { name = case.name, reason = report.skipped })
+			else
+				ran += 1
+			end
+			if report.call then
+				failed += 1
+				stdio.write(("FAIL %s: %s\n  %s\n"):format(file, report.call, report.message))
+			end
+		end
+		for _, other in others do
+			if not testMatch or other.name:find(testMatch, 1, true) then
+				skipped += 1
+				stdio.write(("skipped %s: %s %s\n"):format(file, other.name, other.reason))
+			end
+		end
+	end
+	stdio.write(("%d function%s, %d passed, %d failed, %d skipped%s; seed %d\n"):format(ran, if ran == 1 then "" else "s",
+		ran - failed, failed, skipped, if broken > 0 then (", %d did not load"):format(broken) else "", firstSeed))
+	process.exit(if failed > 0 or broken > 0 or ran == 0 then 1 else 0)
 end
 
 if command == "test" then

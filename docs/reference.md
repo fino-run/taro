@@ -255,6 +255,31 @@ The assertions are also functions of the module, for use without macros. Each ra
 
 This fails with `pair: expected [1 2], got [1 3]`.
 
+#### Tests from types
+
+`taro test --auto src` needs no test files. For each function that a module gives, it makes 300 sets of random arguments from the declared types, calls the function, and looks for three things: an error that the function does not raise itself, a call that does not end, and a result that is not of the declared type. It prints the smallest call that it finds for each:
+
+```text
+FAIL src/stats.taro: (best [])
+  src/stats.taro:12:3: attempt to index nil with 'name'
+FAIL src/stats.taro: (countdown -1)
+  does not end
+FAIL src/stats.taro: (raise {:name "" :points 10})
+  gives {:name "" :points 11}
+  points: expected an integer of 0 to 10, got 11
+skipped src/stats.taro: save uses @lune/fs
+9 functions, 6 passed, 3 failed, 1 skipped; seed 1
+```
+
+Turn a call that it reports into a test, or make the types say what the function takes: with a [schema](#schemas), `(defschema Page (where int {:min 1}))` and `[n: Page]`, the arguments are whole numbers from 1. An error that the function raises with `error` or `assert` is not reported, since that is how a function refuses an argument.
+
+- **The arguments:** a `number` can be negative, a fraction or NaN. A type parameter such as `T` is a few whole numbers or NaN. A function that is an argument gives random values of its result's type.
+- **Skipped:** functions with a parameter that has no type or is `any`, that take a table holding functions, or whose types a type function works out.
+- **Nothing outside is touched:** the code runs without `@lune/fs`, `@lune/process`, `@lune/net` and every other module but `@lune/serde`, `@lune/regex` and `@lune/datetime`, and without `getfenv`. This holds for the modules it requires too, and for the code that runs when a module loads. A function that asks for more is skipped, and `print` prints nothing.
+- **Does not end** means more than 5,000,000 turns of loops and calls of functions, counted in Taro code. A loop in a `.luau` module is not counted.
+
+The arguments are the same in each run. `--seed 2` gives others, and `--match` takes functions whose names contain a text. The exit code is 1 if a call failed, a file did not load or no function was called.
+
 ### Scripts
 
 `@taro/script` runs other programs and reads the script's arguments:

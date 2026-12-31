@@ -45,6 +45,9 @@ export type Options = {
 	-- Globals the host provides beyond Luau's, such as game on Roblox. A module may use these
 	-- and Luau's globals without binding them; any other unbound name is a compile error.
 	globals: {string}?,
+	-- A statement, such as do __taro_step() end, to run at the start of each function and of each turn of a
+	-- loop, for a host that ends code which runs without end.
+	step: string?,
 }
 export type Required = string | { module: string, field: string }
 -- The globals that every Luau host provides, as luau-analyze knows them.
@@ -374,6 +377,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local function fail(node: Node, message: string): never
 		error(("%s:%d:%d: %s"):format(path, node.line, node.column, message), 0)
+	end
+
+	-- A body that first runs the host's step, except in a macro or a type function.
+	local function stepped(code: string, scope: Env): string
+		local step = options and options.step
+		return if step and not scope[macroKey] and scope.types ~= typeFunctions.types then step .. (if code == "" then "" else "\n" .. code) else code
 	end
 
 	-- `code` without the source position markers before it.
@@ -1091,7 +1100,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local prefix = if native then "@native " else ""
 		local outerNames = inferenceNames
 		inferenceNames = 0
-		local inner = withPrelude(prelude, body(items, start, scope, true))
+		local inner = stepped(withPrelude(prelude, body(items, start, scope, true)), scope)
 		inferenceNames = outerNames
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
 	end
@@ -2755,7 +2764,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			hoist = saved
 			table.insert(lines, "if " .. test .. " then\n\tbreak\nend")
 		end
-		return withPrelude(lines, if inner then inner(scope) else body(node.items, 3, scope, false))
+		return stepped(withPrelude(lines, if inner then inner(scope) else body(node.items, 3, scope, false)), scope)
 	end
 
 	local function forStatement(node: Node, env: Env, inner: ((Env) -> string)?): string

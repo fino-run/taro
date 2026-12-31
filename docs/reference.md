@@ -74,6 +74,24 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 (print (serde.encode :json {:args process.args}))
 ```
 
+A JSON `null` is read as `nil`, and Lune's `serde` has no value that stands for it:
+
+```clojure
+(local data (serde.decode :json "{\"a\":null,\"b\":[1,null,3],\"c\":[4,null]}"))
+(each [i x (ipairs data.b)]
+  (print i x))
+(print (serde.encode :json data))
+```
+
+```text
+1 1
+{"b":[1,null,3],"c":[4]}
+```
+
+- A field that is `null` and a field that is missing look the same: both are `nil`.
+- An array with a `null` has a gap. `ipairs`, and so `icollect` over it, stops there, and `#` can count the items up to the gap or all of them. `pairs` gives the other items, with their positions.
+- `encode` writes no field for `nil`. It writes `null` only for a gap between items that `#` counts, so a script that reads a file and writes it back drops its `null` fields and the `null`s at the end of an array. An array of `null`s alone comes back as `{}`.
+
 `-e` runs as `run` does, with relative requires resolved from the current directory. Errors read `-e:line:column`; nothing is printed when the code returns no values or only `nil`.
 
 `repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. A macro can be defined again, as a function can. Ctrl-D ends the session. An entry that starts with a comma is a command; see [REPL commands](#repl-commands). The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names. With `preview = true` in the table, an entry compiles as a module that can use the session's names, and changes nothing in the session.

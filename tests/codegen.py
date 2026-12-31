@@ -949,8 +949,9 @@ class CodegenTests(unittest.TestCase):
 
     def test_check_large_module(self):
         # Luau gives up on a module of this size with what check adds to it, but not without.
+        # Each function is in a block of its own, since Luau allows 200 locals in one.
         program = self.CASE_TYPES + "".join(
-            f"(fn f{i} [s: Shape] -> number (case s {{:kind :circle : r}} r {{:kind :rect : w}} w {{:kind :dot}} 0))\n(print f{i})\n"
+            f"(do (fn f{i} [s: Shape] -> number (case s {{:kind :circle : r}} r {{:kind :rect : w}} w {{:kind :dot}} 0))\n(print f{i}))\n"
             for i in range(500))
         self.assertEqual(self.check_lines(program), (0, []))
 
@@ -961,6 +962,41 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", ROOT / "cli.luau", "check", "key.taro", "large.taro", check=False, cwd=self.directory)
         self.assertEqual((result.returncode, result.stderr.splitlines()),
                          (1, ["key.taro:2:30: TypeError: case does not handle :b"]))
+
+    def test_luau_limits(self):
+        # Code that passes one of Luau's limits is an error at its Taro position, also in check,
+        # for which luau-analyze alone does not compile the code (#204).
+        def taro(*args, input=None):
+            return run("lune", "run", ROOT / "cli.luau", *args, check=False, cwd=self.directory, input=input)
+        locals_ = "too many locals in one function"
+        for name, program, expected in [
+            ("locals", "".join(f"(local a{i} (tostring {i}))\n" for i in range(201)), f"201:1: {locals_} (Luau's limit is 200)"),
+            ("forms", "(fn f [v: number]\n  [" + "\n".join("(case v 1 2 _ 3)" for _ in range(201)) + "])\n(print (# (f 1)))\n",
+             f"101:1: {locals_}, with those that forms such as case and let add inside an expression (Luau's limit is 200)"),
+            ("arguments", "(fn f [...: number] (select :# ...))\n\n(print (f " + "1 " * 300 + "))\n",
+             "3:1: too many values at once in one function, such as the arguments of a call (Luau's limit is 255)"),
+            ("outer", "(fn f []\n" + "".join(f"(local a{i} (tostring {i}))\n" for i in range(120)) + "(fn []\n"
+             + "".join(f"(local b{i} (tostring {i}))\n" for i in range(120))
+             + "(fn [] (.. " + " ".join(f"a{i} b{i}" for i in range(120)) + "))))\n(print (f))\n",
+             "too many names from outside in one function (Luau's limit is 200)"),
+        ]:
+            with self.subTest(name=name):
+                (self.directory / f"{name}.taro").write_text(program, newline="\n")
+                (self.directory / f"{name}_test.taro").write_text(f"(require :./{name})\n", newline="\n")
+                for args in ([f"{name}.taro"], ["check", f"{name}.taro"], ["check", f"{name}_test.taro"]):
+                    result = taro(*args)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), args)
+                    line = result.stderr.strip()
+                    self.assertTrue(line.startswith(f"{name}.taro:") and line.endswith(expected), (args, line))
+                self.assertIn(f"{name}.taro:", taro("test", f"{name}_test.taro").stdout)
+                result = taro("-", input=program)
+                self.assertEqual((result.returncode, len(result.stderr.strip().splitlines())), (1, 1))
+                self.assertTrue(result.stderr.startswith("stdin:"), result.stderr)
+        # The code that check analyzes has more locals than the code that runs, which is what counts.
+        program = self.CASE_TYPES + "(fn f [s: (| {:kind :a} {:kind :b :w number} {:kind :c :w number})]\n" + "".join(
+            f"(local a{i} (tostring {i}))\n(case s {{:kind (or :b :c) : w}} (print w a{i}))\n" for i in range(150)) + "nil)\n(f {:kind :a})\n"
+        returncode, lines = self.check_lines(program)
+        self.assertEqual((returncode, [line for line in lines if "Unused" not in line]), (0, []))
 
     def test_check_reports_a_type_error_that_names_the_check(self):
         self.assertEqual(self.check_lines("(local x: :__taro_case :other)\n(print x)\n"),

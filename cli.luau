@@ -394,6 +394,31 @@ local function locateError(message: string, maps: {[string]: any}): string
 	end))
 end
 
+-- Loads the Luau of a compiled file. Code that passes one of Luau's limits, such as 200 locals in a
+-- function, raises an error at the .taro position of the line that does, without Lune's stack trace.
+local function loadGenerated(code: string, options: {[string]: any}, maps: {[string]: any}): (...any) -> ...any
+	local fits, chunk = pcall(luau.load, code, options)
+	if fits then
+		return chunk
+	end
+	local message = (tostring(chunk):match("^[^\n]*") :: string):gsub("^syntax error: ", "")
+	local at, text = message:match('^(%[string ".-"%]:%d+: )(.*)$')
+	if not at then
+		error(message, 0)
+	end
+	local name = text:match("^Out of local registers when trying to allocate (.-):")
+	if name then
+		text = "too many locals in one function"
+			.. (if name:match("^__taro_tmp%d+$") then ", with those that forms such as case and let add inside an expression" else "")
+			.. " (Luau's limit is 200)"
+	elseif text:find("^Out of upvalue registers") then
+		text = "too many names from outside in one function (Luau's limit is 200)"
+	elseif text:find("^Out of registers") then
+		text = "too many values at once in one function, such as the arguments of a call (Luau's limit is 255)"
+	end
+	error(locateError(at, maps) .. text, 0)
+end
+
 -- A `require` for code loaded from `from`. Relative requires load .taro modules, compiled
 -- on first use, and .luau modules; `@taro/` requires load libraries; other paths, such as
 -- @lune/fs, use Lune's require.
@@ -706,7 +731,7 @@ local function loadCompiled(code: string, debugName: string, names: {[string]: a
 	if not uses("getfenv") and not uses("setfenv") then
 		local options = { debugName = debugName, codegenEnabled = not interpreted }
 		if #keys == 0 then
-			return luau.load(code, options)
+			return loadGenerated(code, options, maps)
 		end
 		-- After --!strict and --!native, which Luau reads only at the start, and on the line of
 		-- the first statement, so that the source map's lines hold.
@@ -723,7 +748,7 @@ local function loadCompiled(code: string, debugName: string, names: {[string]: a
 		end
 		-- The code has as many locals as a function can hold, or an error that it has without them.
 	end
-	return luau.load(code, { debugName = debugName, environment = names })
+	return loadGenerated(code, { debugName = debugName, environment = names }, maps)
 end
 
 -- The globals that -i gives the program: `lines`, the lines of standard input.
@@ -1056,7 +1081,9 @@ if command == "eval" or command == "stdin" then
 		})
 	end)
 	maps[name] = map
-	local chunk = loadCompiled(code, name, runtimeNames(inputGlobals(), name))
+	local chunk = attempt(function()
+		return loadCompiled(code, name, runtimeNames(inputGlobals(), name))
+	end)
 	local results = table.pack(pcall(chunk, table.unpack(programArgs)))
 	if not results[1] then
 		exitWith(locateError(tostring(results[2]), maps), 1)
@@ -1455,6 +1482,16 @@ end
 local modules: {{path: string, code: string, map: any}} = {}
 local seen: {[string]: boolean} = {}
 local edges: {Aliases.Edge} = {}
+-- luau-analyze does not compile the code, so it does not report Luau's limits. Raises an error
+-- where `path` passes one. The code for the type checker holds more locals than the code that runs.
+local function checkLimits(path: string, code: string, map: any)
+	local function load(text: string, positions: any)
+		loadGenerated(text, { debugName = ('=[string "%s"]'):format(path), codegenEnabled = false }, { [path] = positions })
+	end
+	if not pcall(load, code, map) then
+		load(compile(path))
+	end
+end
 attempt(function()
 	local queue = table.clone(seeds)
 	while #queue > 0 do
@@ -1466,6 +1503,9 @@ attempt(function()
 		local code, map
 		if isTaro(path) then
 			code, map = compile(path, not isLibrary(path))
+			if not isLibrary(path) then
+				checkLimits(path, code, map)
+			end
 		else
 			code = fs.readFile(path)
 		end

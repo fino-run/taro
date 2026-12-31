@@ -119,6 +119,31 @@ Libraries that ship with Taro are required as `@taro/<name>`, in `require` and `
 | `build src -o out` | Write the libraries the output requires to `out/.taro`, and an alias for them to `out/.luaurc`, so `out` runs on its own in Lune |
 | `build file.taro -o file.luau` | Report an error: build the file's directory instead |
 
+### Libraries from elsewhere
+
+A library that does not ship with Taro is a directory of modules that the project holds a copy of, such as a git submodule. An alias in `.luaurc`, [as in Luau](https://luau.org/require), names it:
+
+```json
+{"aliases": {"geo": "./vendor/geo/src"}}
+```
+
+```text
+(import-macros :@geo/macros)
+(local geo (require :@geo))
+(local shapes (require :@geo/shapes))
+```
+
+`@geo/shapes` is `vendor/geo/src/shapes.taro`, or a `.luau` file or an `init` module there, and `@geo` alone is the `init` module of the directory. An alias can also stand for one file, without its extension. The path is relative to the `.luaurc` that gives it, and the closest one above the requiring module that has the alias counts. Case does not matter in the name. `taro`, `lune` and `self` cannot be given another meaning.
+
+| Command | A library with an alias |
+| --- | --- |
+| `run`, `-e`, `repl`, `test`, `task` | Compiled and loaded on first use |
+| `check` | Checked with the code that uses it, with errors at the library's `.taro` positions |
+| `build src -o out` | The modules that `out` needs are copied to `out/.taro/aliases`, and `out/.luaurc` points there, so `out` runs on its own. An alias for a directory inside `src` points at its output. `build` reports an error rather than replace a `.luaurc` that it did not write |
+| `build file.taro -o file.luau` | Report an error: build the file's directory instead |
+
+A library's modules can require each other with relative paths within the directory that holds the library, here `vendor/geo`; `build` reports a path that leaves it. An alias stands for one directory of the output, so `build` also reports one that covers both `src` and a library outside it, such as an alias for the whole project. In Luau modules, `build` and `check` see a `require` of a literal name.
+
 ### Tests
 
 `taro test` loads each test file, which registers its tests with `deftest`, and then runs the tests in order. It prints each failure with its `.taro` position, then a summary, and exits with code 1 if a test failed, a file did not load, or no test ran. Test files import the macros from `@taro/test`:
@@ -789,7 +814,7 @@ end
 | `,@xs` | Insert each item of the array `xs`. `,@...` inserts the macro's extra arguments. A `nil` in `xs` is skipped, so `,@[1 nil 3]` inserts `1` and `3` |
 | `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote |
 | `'form` | Quote: build `form` as data, without unquoting |
-| `(import-macros :./file)` | Make the macros defined in `file.taro` available, relative to this file. Importing a file again, directly or through another macro module, is allowed; a different macro with a name already defined is an error |
+| `(import-macros :./file)` | Make the macros defined in `file.taro` available, relative to this file. An alias works too, as in `(import-macros :@geo/macros)`; see [Libraries from elsewhere](#libraries-from-elsewhere). Importing a file again, directly or through another macro module, is allowed; a different macro with a name already defined is an error |
 | `(import-macros {: unless :swap! swap} :./file)` | Import only the named macros, `swap!` under the name `swap`. A name the file does not define is an error |
 | `(import-macros c :./file)` | Bind the file's macros to `c`: `(c.unless ...)` expands `unless`, and `unless` alone stays free |
 | `(import-macros {: a} :./x c :./y)` | Several binding and path pairs |

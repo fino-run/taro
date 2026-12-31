@@ -2520,6 +2520,17 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				local values = value:split(", ")
 				value = table.concat(values, ", ", 1, math.min(wanted, #values))
 			end
+			-- Luau knows the item type of a table that a loop fills only once the function ends, so
+			-- the code after the loop would see unknown items. The cast gives it their type now;
+			-- it only says what the table holds and compiles to nothing. A local named like one of
+			-- its functions would capture the call, so there is no cast in that local's scope.
+			if tail ~= true and tail ~= false and op ~= "accumulate" and op ~= "faccumulate"
+				and not (env.rawset or op == "collect" and (env.next or env.assert)) then
+				local key = if op == "collect" then "assert((next(" .. value .. ")))" else "1"
+				local item = value .. "[" .. key .. "]"
+				value ..= " :: typeof(rawset(" .. value .. ", " .. key .. ", "
+					.. (if op == "collect" then "assert(" .. item .. ")" else item) .. "))"
+			end
 			return finish(code, value)
 		elseif op == "case" or op == "match" then
 			return caseStatement(node, env, tail, op == "match")

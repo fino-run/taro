@@ -605,7 +605,7 @@ local function range(xs: {number}): (number, number)
 end
 ```
 
-Each form compiles to a loop over temporaries, with no function calls, so Luau infers the result: `{number}` for an `icollect` of numbers, `{[string]: number}` for a `collect` of string keys and number values.
+Each form compiles to a loop over temporaries, with no function calls, so Luau infers the result: `{number}` for an `icollect` of numbers, `{[string]: number}` for a `collect` of string keys and number values. Luau alone infers that only once the function ends, so a form bound to a name also gets a cast to the finished table's type, `:: typeof(...)`, which generates no code.
 
 ```clojure
 (fn total [xs: [number]] -> number

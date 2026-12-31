@@ -299,6 +299,46 @@ class CodegenTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("string", result.stdout + result.stderr)
 
+    def test_collected_items(self):
+        # Code after a comprehension in the same function sees the items' type (#192).
+        target = self.compile("""
+            (type-alias User {:name string :age number})
+            (local users: [User] [{:name "Ada" :age 36} {:name "Bo" :age 9}])
+            (local adults (icollect [_ u (ipairs users)] (when (> u.age 17) u)))
+            (each [_ u (ipairs adults)] (print u.name))
+            (local by-name (collect [_ u (ipairs users)] (values u.name u)))
+            (each [name u (pairs by-name)] (when (= name "Bo") (print (+ u.age 1))))
+            (local squares (fcollect [i 1 3] (* i i)))
+            (print (+ (. squares 3) 1))
+            (local more [100])
+            (local all (icollect [_ n (ipairs squares) &into more] n))
+            (print (+ (. all 1) (. all 4)))
+            (local none (icollect [_ u (ipairs users)] (when (> u.age 99) u)))
+            (print (# none) (next (collect [_ u (ipairs none)] (values u.name u.age))))
+            (fn rows [] -> [[number]]
+              (icollect [_ u (ipairs users)]
+                (do (local ages (icollect [_ v (ipairs users)] (+ u.age v.age)))
+                    (when (> (. ages 1) 50) ages))))
+            (print (# (rows)))
+            (fn shadowed [next: number rawset: number] -> number
+              (local ages (collect [_ u (ipairs users)] (values u.name u.age)))
+              (+ next rawset (# (icollect [_ age (pairs ages)] age))))
+            (print (shadowed 1 2))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", "--codegen", target).stdout.split(),
+                         ["Ada", "10", "10", "109", "0", "nil", "1", "5"])
+        wrong = self.compile("""
+            (local xs [1 2 3])
+            (local doubled (icollect [_ x (ipairs xs)] (* x 2)))
+            (each [_ d (ipairs doubled)] (print (string.upper d)))
+            (local names (collect [_ x (ipairs xs)] (values (tostring x) x)))
+            (each [name _ (pairs names)] (print (+ name 1)))
+        """)
+        result = run("luau-analyze", wrong, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((result.stdout + result.stderr).count("TypeError"), 2)
+
     def test_threading(self):
         # Each -?> and ?. step is narrowed to a non-nil value, so strict analysis accepts it (#34, #35).
         target = self.compile("""

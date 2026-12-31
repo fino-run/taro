@@ -998,6 +998,33 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
+	-- With the `check` option: whether the last form prints in one of its branches. As the value of
+	-- a script, or of a function with no declared result, the branch that calls print would return
+	-- no value, beside others that return one, which Luau rejects. Such a form is a statement.
+	local function endsByPrinting(items: {Node}, start: number, env: Env): boolean
+		local function prints(node: Node?): boolean
+			if not node or node.kind ~= "list" or not node.items[1] then
+				return false
+			end
+			local op, parts = node.items[1].value, node.items
+			if (op == "print" or op == "warn") and not env[op] then
+				return true
+			elseif op == "do" or op == "let" or op == "when" then
+				return prints(parts[#parts])
+			elseif op == "if" or op == "case" or op == "match" then
+				for i = if op == "if" then 3 else 4, #parts, 2 do
+					if prints(parts[i]) then
+						return true
+					end
+				end
+				return op == "if" and #parts % 2 == 0 and prints(parts[#parts])
+			end
+			return false
+		end
+		local last = if #items >= start then items[#items] else nil
+		return check and last ~= nil and not isForm(last, "print") and not isForm(last, "warn") and prints(last)
+	end
+
 	local function fn(node: Node, env: Env, header: string, generics: string, named: boolean, method: boolean,
 		explicitSelf: boolean?): string
 		local items = node.items
@@ -1092,7 +1119,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local prefix = if native then "@native " else ""
 		local outerNames = inferenceNames
 		inferenceNames = 0
-		local inner = withPrelude(prelude, body(items, start, scope, true))
+		local inner = withPrelude(prelude, body(items, start, scope, resultType ~= "" or not endsByPrinting(items, start, scope)))
 		inferenceNames = outerNames
 		doubted, compared = outerDoubted, outerCompared
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
@@ -4230,27 +4257,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 	end
-	-- A script can end with a form that prints in its branches. As the module's value, a branch that
-	-- calls print would be a return of no value, beside others that return one, which Luau rejects.
-	local function prints(node: Node?): boolean
-		local op = if node and node.kind == "list" and node.items[1] then node.items[1].value else ""
-		local items = if node then node.items else {}
-		if (op == "print" or op == "warn") and not top[op] then
-			return true
-		elseif op == "do" or op == "let" or op == "when" then
-			return prints(items[#items])
-		elseif op == "if" or op == "case" or op == "match" then
-			for i = if op == "if" then 3 else 4, #items, 2 do
-				if prints(items[i]) then
-					return true
-				end
-			end
-			return op == "if" and #items % 2 == 0 and prints(items[#items])
-		end
-		return false
-	end
-	local last = expanded[#expanded]
-	local code = body(expanded, 1, top, not (check and prints(last) and not isForm(last, "print")))
+	local code = body(expanded, 1, top, not endsByPrinting(expanded, 1, top))
 	if repl then
 		for name, binding in top do
 			if isField(binding.target) then

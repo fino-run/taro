@@ -626,6 +626,8 @@ class CodegenTests(unittest.TestCase):
             '(if (two 1) (print "a") (let [x 1] (print x)))',
             '(when (two 2) (print "b") (print "c"))',
             '(case (two 2) nil 1 n (print n))',
+            '(fn show [k: number] (case (two k) (nil found) (print found) n (print n))) (show 1)',
+            '(fn show [n: number] -> (values) (print n)) (show 1)',
         ]:
             source.write_text('(fn two [n: number] -> (values number? (| string nil)) (if (> n 1) (values n nil) (values nil "x")))\n' + last)
             result = run("lune", "run", "cli.luau", "check", source, check=False)

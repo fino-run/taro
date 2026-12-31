@@ -19,21 +19,24 @@ check() {
 	fi
 }
 
-check accept "feat: add pick-values"
+check accept "docs(agents): add review rules"
 check accept "fix(compiler): keep values in tail position"
 check accept "feat(macros)!: drop the old import syntax"
-check accept "refactor!: rename the CLI flags"
+check accept "refactor(cli)!: rename the CLI flags"
 check accept "docs(docs): fix a link"
-check accept "# a comment line first" "chore: bump Lune"
+check accept "feat(test): run one file"
+check accept "# a comment line first" "chore(ci): bump Lune"
 check accept "Merge branch 'main' into feature"
 check accept 'Revert "feat: add pick-values"'
 check accept "fixup! feat: add pick-values"
 check reject "Add pick-values"
-check reject "feature: add pick-values"
+check reject "feat: no scope"
+check reject "refactor!: no scope, breaking"
+check reject "feature(compiler): add pick-values"
 check reject "feat(parser): unknown scope"
-check reject "feat:missing space"
-check reject "feat:  two spaces"
-check reject "Feat: capitalized type"
+check reject "feat(cli):missing space"
+check reject "feat(cli):  two spaces"
+check reject "Feat(cli): capitalized type"
 check reject "feat():empty scope"
 check reject ""
 

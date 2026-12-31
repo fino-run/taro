@@ -2,8 +2,8 @@ name: pr-title
 
 # Squash merges use the PR title as the commit message, and release-please reads those
 # messages to pick the next version and write CHANGELOG.md, so titles must follow
-# Conventional Commits: feat: ..., fix(compiler): ..., docs: ..., and feat!: for breaking
-# changes. The types and scopes must match .githooks/commit-msg; tests/commit-msg.sh checks.
+# Conventional Commits with a scope: feat(cli): ..., fix(compiler): ..., and feat(cli)!: for
+# breaking changes. The types and scopes must match .githooks/commit-msg; tests/commit-msg.sh checks.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -38,13 +38,15 @@ jobs:
             fmt
             cli
             repl
+            test
             lib
             vscode
+            agents
             docs
             bench
             ci
             release
-          requireScope: false
+          requireScope: true
           # release-please's own release PRs are titled "chore(main): release x.y.z".
           ignoreLabels: |
             autorelease: pending

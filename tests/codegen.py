@@ -2241,6 +2241,68 @@ class CodegenTests(unittest.TestCase):
             result = run("lune", "run", str(ROOT / "cli.luau"), str(target), check=False)
             self.assertIn(message, result.stdout + result.stderr)
 
+    def test_exact(self):
+        # Exact reports the fields of a table argument that its type does not have (#216).
+        source = textwrap.dedent("""
+            (local s (require :@taro/schema))
+            (local c (require :@taro/core))
+            (type-alias Edit {:old string :new-text string})
+            (type-alias Tree {:value number :kids [Tree]})
+            (type-alias Opts {:path string :limit number? :mode (| :a :b nil) :edits (| [Edit] nil) :tags (| [(| :x :y)] nil)
+                              :shape (| {:kind :dot :n number} {:kind :line :to string} nil) :env (| {[string] string} nil)
+                              :tree Tree?})
+            (fn call<A> [o: (| Opts A)] -> (of s.Exact Opts A string) (:: (. (:: o any) :path) any))
+            (fn maybe<A> [o: (| {:id number?} A nil)] -> (of s.Exact (| {:id number?} nil) A string) (:: "ok" any))
+            (local names: [string] ["a" "b"])
+            (local plain {:path "a" :limit 3})
+            (local tree: Tree {:value 1 :kids [{:value 2 :kids []}]})
+        """)
+        target = self.directory / "main.taro"
+        accepted = textwrap.dedent("""
+            (call {:path "a"})
+            (call {:path "a" :limit 5 :mode :a :edits [] :env {} :tags [:x :y]})
+            (call {:path "a" :edits [{:old "a" :new-text "b"} {:old "c" :new-text "d"}] :env {:HOME "/"}})
+            (call {:path "a" :shape {:kind :line :to "b"} :tree {:value 1 :kids [tree]}})
+            (call {:path "a" : tree})
+            (call plain)
+            (call (c.assoc plain :limit 4))
+            (call {:path "a" :edits (icollect [_ n (ipairs names)] {:old n :new-text n})})
+            (call {:path "a" :mode (if (> (# names) 1) :a :b)})
+            (print (# (c.map #(call {:path $}) names)) (string.upper (call plain)))
+            (maybe)
+            (maybe {})
+            (maybe {:id 1})
+            (each [_ x (ipairs (:: names [any]))] (call x) (call {:path x :limit x :edits x}))
+        """)
+        target.write_text(source + accepted)
+        self.assertEqual(self.check(target), [])
+        for call, message in [
+            ('(call {:path "a" :limt 5})', "unknown field :limt; did you mean :limit?"),
+            ('(call {:path "a" :Limit 5})', "unknown field :Limit; did you mean :limit?"),
+            ('(call {:pth "a"})', "unknown field :pth; did you mean :path?"),
+            ('(call {:path "a" :colour 1})',
+             "unknown field :colour; the fields are :edits :env :limit :mode :path :shape :tags :tree"),
+            ('(call {:limit 5})', "missing field :path, string"),
+            ('(call {:path "a" :limit "5"})', "field :limit is (| number nil), got string"),
+            ('(call {:path "a" :mode :c})', "field :mode is (| :a :b nil), got :c"),
+            ('(call {:path "a" :tags [:x :z]})', "field :tags is (| :x :y), got (| :x :z)"),
+            ('(call {:path "a" :edits [{:old "a" :newtext "b"}]})',
+             "in :edits: unknown field :newtext; did you mean :new-text?"),
+            ('(call {:path "a" :edits [{:old "a"}]})', "missing field :edits :new-text, string"),
+            ('(call {:path "a" :shape {:kind :dot :n 1 :to "b"}})', "in :shape: unknown field :to; the fields are :kind :n"),
+            ('(call {:path "a" :shape {:kind :arc :n 1}})',
+             "field :shape is (| {:kind :dot} {:kind :line} nil), got a table"),
+            ('(call {:path "a" :env {:HOME 1}})', "field :env :HOME is string, got number"),
+            ('(call {:path "a" :tree {:value 1 :kids [{:value 2 :kid []}]}})',
+             "in :tree :kids: unknown field :kid; did you mean :kids?"),
+            ('(call {})', "missing field :path, string"),
+            ('(call "a")', "expected a table, got string"),
+            ('(call names)', "expected a table, got [string]"),
+            ('(maybe {:di 1})', "unknown field :di; did you mean :id?"),
+        ]:
+            target.write_text(source + call + "\n(print plain names tree)\n")
+            self.assertEqual([m.split("TypeError: ")[1] for m in self.check(target)], [message], call)
+
     def test_test_command(self):
         def taro(*args):
             return subprocess.run(["lune", "run", str(ROOT / "cli.luau"), *args],

@@ -73,15 +73,40 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 
 `-e` runs as `run` does, with relative requires resolved from the current directory. Errors read `-e:line:column`; nothing is printed when the code returns no values or only `nil`.
 
-`repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. Ctrl-D ends the session. The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names.
+`repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. A macro can be defined again, as a function can. Ctrl-D ends the session. An entry that starts with a comma is a command; see [REPL commands](#repl-commands). The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names. With `preview = true` in the table, an entry compiles as a module that can use the session's names, and changes nothing in the session.
 
-`fmt` keeps comments and line breaks as written, except line breaks before a closing bracket. It indents each line by the forms open at its start: two spaces for the body of `fn`, `let`, `when`, `each`, `case`, `local` and other binding and body forms, aligned with the first argument for a call or `if` whose first argument is on the head's line, and one column inside `[` and `{`. It puts one space between tokens on a line, moves closing brackets at the start of a line to the end of the line before, and keeps at most one blank line in a row. Strings are kept verbatim. A file the reader rejects is reported and left unchanged.
+`fmt` keeps comments and line breaks as written, except line breaks before a closing bracket. It indents each line by the forms open at its start: two spaces for the body of `fn`, `let`, `when`, `each`, `case`, `local` and other binding and body forms, aligned with the first argument for a call or `if` whose first argument is on the head's line, and one column inside `[` and `{`. A form whose name starts with `def` or `with-` and has no `.` or `:`, such as a `deftool` macro, gets a two-space body too. `fmt` goes by the name alone: a function named `default-port` is indented the same way, and your own macros with other names align like calls. It puts one space between tokens on a line, moves closing brackets at the start of a line to the end of the line before, and keeps at most one blank line in a row. Strings are kept verbatim. A file the reader rejects is reported and left unchanged.
 
 `check` and `fmt` take any number of files and directories, such as `taro check src tests tasks.taro`, and work on each file once. A path that does not exist is an error, with exit code 1, before anything is changed or checked.
 
 For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary `.taro-check` directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory sits in the deepest directory that holds all of those modules, so `.luaurc` files there and above apply. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is `luau-analyze`'s. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory.
 
 A `@lune/...` require checks against the type definitions that `lune setup` writes to `~/.lune/.typedefs/<version>`, for the Lune version running `taro`. `check` runs `lune setup` if they are missing, copies them into `.taro-check/.lune`, and points a `.luaurc` alias there.
+
+### REPL commands
+
+| Command | Effect |
+| --- | --- |
+| `,doc name` | Show how to use a form, macro or function, and its docstring |
+| `,find name` | Show the position and first line of a function's or macro's definition |
+| `,complete prefix` | List the names that start with `prefix`: forms, macros, the session's names and globals. `t.na` lists the fields of `t`, and `s:up` the methods of `s` |
+| `,compile form` | Show the Luau that a form compiles to, without running it. The form can span lines |
+| `,reload module` | Load a module again, by its path, such as `./calc`, or the name it is bound to |
+| `,reset` | Forget the session's names, macros and loaded modules |
+| `,help` | List the commands |
+
+```text
+taro> (local c (require :@taro/core))
+nil
+taro> ,doc c.map
+(fn map<T,U> [f: (-> [T] U) xs: [T]] -> [U])
+  An array of (f x) for each x in xs.
+taro> ,compile (icollect [_ x (ipairs [1 2])] (* x x))
+local __taro_tmp1 = {}
+...
+```
+
+`,reload` changes the module's table in place, so every name bound to the table sees the new functions; a name bound to one of its functions keeps the old one. Where the table cannot be changed, because it is frozen or another module made it, `,reload` says to require the module again. If the file does not load, the module stays as it was. A function in the module that sets a field of the module's own table sets it in the new table, not in the one the names are bound to. The modules it requires are not loaded again. For a module of macros, run the `import-macros` again.
 
 ## Libraries
 
@@ -798,6 +823,48 @@ A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is 
 
 `macrodebug` gives a string, so print it or evaluate it in the REPL to see the expansion. It prints `(+ (- 5 1) 1)` here. Fennel's `(macrodebug form)` compiles to a `print` of the expansion instead; in Taro, write `(macrodebug form false)` for that. A second argument other than `true`, `false` or `nil` is a compile error.
 
+**Source as forms.** A macro sees source as these forms. `x.kind` and `(view x)` in a macro body show what any other source gives:
+
+| Source | Form |
+| --- | --- |
+| `name`, `x.y`, `obj:method`, `...` | One symbol with that text. `multi-sym?` splits `x.y` and `obj:method` |
+| `:name` | A symbol whose `value` is `":name"`, not a string form |
+| `"name"` | A string form whose `value` is `name` |
+| `true`, `false`, `nil` | A symbol, so a written `false` or `nil` is truthy in the macro body; compare `x.value`. A parameter with no argument is `nil` itself |
+| `1.5`, `1e3`, `0x10` | A number form whose `value` is the text, such as `"1e3"` |
+| `name: string` | Two forms, the symbol `name:` and the type form `string`, so `[a: number b]` has three items. Without the space, `a:number` is one symbol |
+| `number?` | One symbol, `number?` |
+| `[number]`, `(\| :a :b)` | As outside a type: a vector, and a list whose head is the symbol `\|` |
+| `{:x number}` | A map form whose `items` alternate keys and values |
+| `{: x}` | A map form whose `items` are the symbols `:` and `x` |
+| `#(+ $ 1)`, `'x`, `` `x ``, `,x`, `,@x` | Lists headed by `hashfn`, `quote`, `quasiquote`, `unquote` and `unquote-splicing` |
+
+There is no `keyword?` helper: a keyword is a symbol whose name is `:` and at least one more character. To test for one keyword, compare `value` with its text, colon included. To put a Luau array in a template, splice it into a vector, `[,@xs]`, or into a table when it alternates keys and values, `{,@items}`; `,xs` is an error, because an array is not a form.
+
+```clojure
+(macros
+  (let [keyword? (fn [x] (and (sym? x) (not= (x.value:match "^:.") nil)))]
+    {:tags (fn [...]
+             (let [names []]
+               (each [_ k (ipairs [...])]
+                 (assert-compile (keyword? k) "tags expects keywords" k)
+                 (table.insert names (k.value:sub 2)))
+               `[,@names]))
+     :choose (fn [test value other default]
+               (assert-compile (and (sym? other) (= other.value ":else")) "expected :else" other)
+               `(if ,test ,value ,default))}))
+
+(local labels (tags :draft :docs))
+(print (choose (> (# labels) 1) "many" :else "one"))
+```
+
+compiles to:
+
+```luau
+local labels = {"draft", "docs"}
+return print((if ((# labels) > 1) then "many" else "one"))
+```
+
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 
 **Positions.** Forms built by a macro, with a template, a helper or as a table, carry the position of the macro call, and arguments keep their own, so compile errors and `check` diagnostics point at the call or at the argument.
@@ -829,14 +896,7 @@ Each row gives the Taro to write, the Luau it compiles to, the guess it replaces
 
 `=` compares tables by identity, as in Fennel and Luau, so `(= [1] [1])` is `false`.
 
-A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form ([#112](https://github.com/fino-run/taro/issues/112)):
-
-```clojure
-(macro key-name [k]
-  (assert-compile (and (sym? k) (= (k.value:sub 1 1) ":")) "expected a keyword" k)
-  (k.value:sub 2))
-(print (key-name :clean))
-```
+A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form; see **Source as forms** in [Macros](#macros).
 
 A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made, so run scripts with `taro` ([#125](https://github.com/fino-run/taro/issues/125)).
 

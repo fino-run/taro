@@ -15,12 +15,20 @@ type Token = { kind: TokenKind, text: string, newlines: number }
 -- Forms whose body is indented two spaces from the opening bracket, whatever follows
 -- the head on its line. Other lists, including `if` and `do`, align their items with the
 -- first argument when it is on the head's line. `deftest` and `testing` are the macros of
--- the @taro/test library, and `task` the macro of @taro/task.
+-- the @taro/test library, and `task` the macro of @taro/task. `isBodyForm` adds heads by
+-- the shape of their name.
 local bodyForms: {[string]: boolean} = {}
 for name in ([[fn macro local var set tset let when while for each icollect collect fcollect
 	accumulate faccumulate case match case-try match-try catch doto comment type-alias export-type
 	deftest testing task]]):gmatch("%S+") do
 	bodyForms[name] = true
+end
+
+-- Whether a list with this head has a body. A name that starts with `def` or `with-` is
+-- taken for a macro that does, as in fnlfmt, since the formatter does not expand imports.
+-- A name with a `.` or `:` is a field or method, such as `defaults.get`.
+local function isBodyForm(head: string): boolean
+	return bodyForms[head] or head:match("^def[^.:]*$") ~= nil or head:match("^with%-[^.:]*$") ~= nil
 end
 
 local delimiter = "[%s%(%)%[%]{};\"'`,]"
@@ -116,7 +124,7 @@ local function format(source: string, filename: string): string
 			return 0
 		elseif frame.bracket ~= "(" or frame.items == 0 then
 			return frame.column + 1
-		elseif frame.head and bodyForms[frame.head] then
+		elseif frame.head and isBodyForm(frame.head) then
 			return frame.column + 2
 		elseif frame.argument then
 			return frame.argument

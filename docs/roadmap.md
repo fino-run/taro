@@ -4,7 +4,7 @@ Taro compiles to typed Luau, runs scripts and tasks, as [Babashka](https://babas
 
 This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues). Phases 3 and 5 do not depend on each other.
 
-## Where Taro stands (0.2.0)
+## Where Taro stands
 
 | Area | State |
 | --- | --- |
@@ -21,18 +21,17 @@ This page groups the planned work into phases and links each piece to its issue.
 | --- | --- |
 | 1. Scripting basics | Done: shebang lines ([#88](https://github.com/fino-run/taro/issues/88)), `taro -e` ([#89](https://github.com/fino-run/taro/issues/89)), `taro check` with `@lune/*` requires ([#90](https://github.com/fino-run/taro/issues/90)) |
 | 2. Tests and a core library | Done: `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)) |
-| 3. REPL and editors | Next |
+| 3. REPL and editors | In progress. Done: REPL commands ([#93](https://github.com/fino-run/taro/issues/93)) |
 | 4. Everyday scripting | Done: run files by default ([#102](https://github.com/fino-run/taro/issues/102)), scripting mode ([#95](https://github.com/fino-run/taro/issues/95)), task runner ([#96](https://github.com/fino-run/taro/issues/96)) |
-| 5. Projects and libraries | Next |
+| 5. Projects and libraries | In progress. Done: `taro fmt` indents `def*` and `with-*` bodies ([#109](https://github.com/fino-run/taro/issues/109)) |
 | 6. Roblox | Parked until the runtime is decided |
 
 ### 3. REPL and editors
 
-What lets an editor evaluate code. The protocol needs the commands.
+What lets an editor evaluate code.
 
 | Issue | Work |
 | --- | --- |
-| [#93](https://github.com/fino-run/taro/issues/93) | REPL commands, such as `,doc`, `,reload`, `,complete` and `,compile` |
 | [#94](https://github.com/fino-run/taro/issues/94) | A machine-readable REPL protocol, used by the VS Code extension |
 
 ### 5. Projects and libraries
@@ -43,7 +42,6 @@ What a project of several files needs, and a library that others use.
 | --- | --- |
 | [#103](https://github.com/fino-run/taro/issues/103) | `taro new`, to create an application or a library |
 | [#111](https://github.com/fino-run/taro/issues/111) | Libraries through `.luaurc` aliases to a local copy. Fetching packages comes after the runtime decision |
-| [#109](https://github.com/fino-run/taro/issues/109) | `taro fmt`: two-space bodies for `def*` and `with-*` macros |
 | [#125](https://github.com/fino-run/taro/issues/125) | One way to read a script's arguments, run or built |
 
 ### 6. Roblox

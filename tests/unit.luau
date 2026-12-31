@@ -123,6 +123,19 @@ check("(macro answer [] 42) (macro twice [x] `(* 2 ,x)) (twice (answer))", 84)
 check("(macro m [] (list (sym :+) 1 2.5)) (m)", 3.5)
 check("(macro with-it [v ...] `(let [,(sym :it) ,v] ,@...)) (with-it 4 (* it it))", 16)
 check("(macro first [{:items [a]}] a) (first [7 8])", 7)
+-- How source reaches a macro, as the table under "Source as forms" in docs/reference.md lists it.
+local kinds = "(macro k [...] (let [out []] (each [_ x (ipairs [...])] (table.insert out (.. x.kind \":\" x.value \":\" (tostring (# x.items))))) (table.concat out \" \"))) "
+check(kinds .. "(k name x.y obj:method ...)", "symbol:name:0 symbol:x.y:0 symbol:obj:method:0 symbol:...:0")
+check(kinds .. "(k :name \"name\" true false nil)", "symbol::name:0 string:name:0 symbol:true:0 symbol:false:0 symbol:nil:0")
+check(kinds .. "(k 1.5 1e3 0x10)", "number:1.5:0 number:1e3:0 number:0x10:0")
+check(kinds .. "(k name: string number? [a: number b] [a:number b] {:x number} {: x})", "symbol:name::0 symbol:string:0 symbol:number?:0 vector::3 vector::2 map::2 map::2")
+check("(macro m [...] (let [out []] (each [_ x (ipairs [...])] (table.insert out (view (. x.items 1)))) (table.concat out \" \"))) (m (| :a :b) #(+ $ 1) 'x `x ,x ,@x {: x} {:y number} [number])", "| hashfn quote quasiquote unquote unquote-splicing : :y number")
+check("(macro m [x y] (.. (tostring (= x nil)) \" \" (tostring (= y nil)))) (m nil)", "false true")
+check("(macro m [] (let [items [\"a\" 1 \"b\" 2]] `{,@items})) (. (m) :b)", 2)
+check("(macro m [x] (if x :truthy :falsy)) (m false)", "truthy")
+rejects("(macro m [] (let [xs [\"a\"]] `{:s ,xs})) (m)", "got table; insert the items of an array with ,@, as in [,@xs]")
+rejects("(macro m [] `{:s ,{:a 1}}) (m)", "macro m failed: expected a form, number, string, boolean or nil, got table")
+rejects("(macro m [] `[,(fn [] 1)]) (m)", "expected a form, number, string, boolean or nil, got function")
 check("(macro count [...] (select \"#\" ...)) (count a b c)", 3)
 check("(macro kind [x] (if (sym? x) :sym (list? x) :list (vector? x) :vector (map? x) :map :other)) (.. (kind a) (kind (b)) (kind [c]) (kind {}) (kind 1))", "symlistvectormapother")
 check("(local nested 1) (macro q [] `[1 \"s\" :k [nested]]) (# (q))", 4)
@@ -348,6 +361,13 @@ check('(macro twice [x] {:kind "list" :items [(sym "+") x x]}) (twice 2)', 4)
 check('(macro m [] {:kind :map :items ["a" 1]}) (. (m) :a)', 1)
 check('(macro m [] {:kind :list :items [{:kind :symbol :value "+"} 1 2]}) (m)', 3)
 check('(macro m [] {:kind :symbol :value "tostring"}) ((m) 5)', "5")
+-- The same tables inside a template or list
+check('(macro m [] `[,{:kind :string :value "a"}]) (. (m) 1)', "a")
+check('(macro m [] `[,{:kind :vector :items ["a" 2]}]) (. (m) 1 2)', 2)
+check('(macro m [x] `(+ ,{:kind :list :items [(sym "+") x 2]} (let [y# 1] y#))) (m 1)', 4)
+check('(macro m [] (list (sym "+") {:kind :number :value 1} 2)) (m)', 3)
+rejects('(macro m [] `[,{:kind :circle}]) (m)', "macro m returned a form of kind circle; expected list")
+rejects('(macro m [] `[,@{:kind :string :value "a"}]) (m)', "unquote-splicing expects an array of forms, got a form")
 rejects("(macro m [] {:kind :foo}) (m)", "1:27: macro m returned a form of kind foo; expected list, vector, map, symbol, string or number")
 rejects("(macro m [] {:kind :list :value true}) (m)", "macro m returned a form whose value is boolean; expected a string")
 rejects("(macro m [] {:kind :list :items 3}) (m)", "macro m returned a form whose items are number; expected a table")
@@ -392,6 +412,30 @@ do
 	assert(not taro.compile("(local a 1)"):find("__taro_repl", 1, true))
 	assert(taro.compile("(local my-x 1)", "repl", { repl = state }):find("__taro_repl.__taro_6d792d78 = 1", 1, true))
 	assert(taro.compile("(fn f [] (local my-y 1) my-y)", "repl", { repl = state }):find("local my_y = 1", 1, true))
+	entry("(macro twice [e] `(+ ,e ,e ,e)) (twice 1)", 3)
+	-- A preview compiles against the session as a module does, and leaves it as it was.
+	local function preview(source, expected)
+		local code = taro.compile(source, "repl", { repl = { bindings = state.bindings, macros = state.macros, preview = true } })
+		assert(code == "--!strict\n" .. expected .. "\n", ("%s: got %s"):format(source, code))
+	end
+	preview("(set n (+ n 1))", "n = (n + 1)\nreturn nil")
+	preview("(local new-x my-name) (.. new-x my_name)", "local new_x = __taro_6d792d6e616d65\nreturn (new_x .. my_name)")
+	preview("(macro once [e] e) (once (inc))", "return inc()")
+	assert(not state.bindings["new-x"] and not state.macros.once)
+end
+-- The REPL describes every form and operator, and nothing else
+do
+	local described = {}
+	for name, form in require("../src/forms") do
+		described[name] = true
+		assert(form.usage:find(name, 1, true) or form.usage:match("^[#'`,]"), name .. ": usage does not show the form")
+		assert(form.doc:match("%.$"), name .. ": the description is not a sentence")
+	end
+	for _, name in taro.formNames() do
+		assert(described[name], "src/forms.luau has no entry for " .. name)
+		described[name] = nil
+	end
+	assert(next(described) == nil, "src/forms.luau describes something that is not a form")
 end
 -- Methods and module functions
 check("(: \"taro\" :upper)", "TARO")

@@ -70,6 +70,8 @@ form("macro", "(macro name [param ...] body ...)", "Defines a macro: a function 
 form("macros", "(macros {:name (fn [param ...] body ...) ...})", "Defines several macros.")
 form("import-macros", "(import-macros :./file), (import-macros {: name} :./file), (import-macros m :./file)",
 	"Makes the macros of another file available: all of them, the ones named, or under a prefix.")
+form("splice", "(splice form ...)",
+	"Compiles its forms in its place, so that a macro can give several. Only at the top level or in a body.")
 form("macrodebug", "(macrodebug form)", "The expansion of form, as a string.")
 form("quote", "'form, (quote form)", "The form as data. Only in a macro.")
 form("quasiquote", "`form, (quasiquote form)", "Builds a form as data, with , and ,@ inserting values. Only in a macro.")

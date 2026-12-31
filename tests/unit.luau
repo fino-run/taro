@@ -240,6 +240,9 @@ do
 		local result = { pcall(taro.compile, source, "case.taro", options) }
 		assert(not result[1] and tostring(result[2]):find(message, 1, true), tostring(result[2]))
 	end
+	-- A splice can import macros, and a macro module can define them in one.
+	files["./pair.taro"] = "(splice (macro one [] 1) (macro both [a b] `(splice (local ,a (one)) (local ,b 2))))"
+	assert(run("(splice (import-macros :./pair) (both a b)) (+ a b)") == 3)
 	importRejects("(import-macros {: nope} :./control)", "case.taro:1:19: module ./control does not define macro nope")
 	importRejects("(import-macros {:nope n} :./control)", "case.taro:1:17: module ./control does not define macro nope")
 	importRejects("(import-macros {: unless} :./control :./shared)", "binding and module path pairs")
@@ -293,6 +296,62 @@ rejects("(macrodebug)", "macrodebug expects a form and an optional true or false
 rejects("(macrodebug a true b)", "macrodebug expects a form and an optional true or false")
 rejects("(macrodebug a b)", "macrodebug expects true, false or nil after the form")
 rejects("(macrodebug a 1)", "macrodebug expects true, false or nil after the form")
+-- (splice form ...) compiles its forms in its place (#196)
+emits([[
+(macro defpoint [name]
+  `(splice
+     (export-type ,name {:x number})
+     (fn ,(sym (.. "make-" name.value)) [x#: number] -> ,name {:x x#})))
+(defpoint Point)
+(defpoint Size)
+(. (make-Size 2) :x)]], "export type Point = {x: number}\nlocal function make_Point(__taro_g1_x: number): Point\n\treturn {x = __taro_g1_x}\nend\nexport type Size =")
+check("(splice (local a 1) (splice (splice) (local b 2)) (+ a b))", 3)
+check("(macro one [n] `(splice (local ,n 1))) (macro two [a b] `(splice (one ,a) (one ,b))) (two a b) (+ a b)", 2)
+-- The last form in a splice is the module's value; an empty splice stands for nothing.
+check("1 (splice)", 1)
+check("(splice)", nil)
+check("1 (splice 2 (macro m [] 3))", nil)
+check("1 (macro m [] 3) (splice)", nil)
+-- A macro that a splice defines expands in the forms after it.
+check("(splice (macro two [] 2) (local a (two))) (+ a (two))", 4)
+check("(macro m [] '(splice (macros {:two (fn [] 2)}) (two))) (m)", 2)
+assert(taro.compile("(splice (splice) (native)) 1"):match("^%-%-!strict\n%-%-!native\n"))
+rejects("(splice 1 (native))", "case.taro:1:11: (native) must be the first form in the file")
+rejects("(splice (native 1))", "case.taro:1:9: (native) takes no arguments")
+-- Readable names take every form into account.
+emits("(local my-x 1) (splice (local my_x 2) (local ok? 3))", "local __taro_6d792d78 = 1\nlocal my_x = 2\nlocal ok_p = 3")
+-- In a body, its names stay bound for the rest of that body, and its last form can be the value.
+check("(macro both [a b] `(splice (local ,a 1) (var ,b 2))) (fn f [] (both a b) (set b 5) (+ a b)) (f)", 6)
+check("(let [a 1] (splice (local b 2) (+ a b)))", 3)
+check("(+ 1 (do (splice (local a 1) (splice a)) (splice)))", 2)
+check("(+ 1 (when true (splice (local a 1) a)))", 2)
+check("(var n 0) (for [i 1 9] (splice (when (= i 3) (break)) (set n (+ n i)))) n", 3)
+check("(fn f [] :kept (splice)) (f)", "kept")
+emits('(fn f [] (splice "Doc." 1))', "--- Doc.\nlocal function f()\n\treturn 1\nend")
+rejects("(while true (splice (break) (print 1)))", "case.taro:1:29: unreachable form after (break)")
+rejects("(do (splice (macro m [] 1)))", "case.taro:1:13: macro must be at the top level of a file")
+-- Where one form is expected, a splice is an error.
+for source, column in {
+	["(print (splice 1))"] = 8,
+	["(local x (splice 1))"] = 10,
+	["[(splice)]"] = 2,
+	["(if true (splice 1) 2)"] = 10,
+	["(print (if true 1 (splice 2)))"] = 19,
+	["(when (splice true) 1)"] = 7,
+	["(case 1 x (splice x))"] = 11,
+	["(pick-values 0 (splice 1))"] = 16,
+	["(icollect [_ x (ipairs [1])] (splice x))"] = 30,
+	["(macro m [] `(splice 1 2)) (print (m))"] = 35,
+} do
+	rejects(source, "case.taro:1:" .. column .. ": splice must be at the top level of a file or in a body")
+end
+rejects("(splice (local a 1)\n  (local b (+ a nope)))", "case.taro:2:17: unknown name nope")
+rejects("(macro m [] `(splice (m) (m))) (m)", "macro expansion of m does not terminate")
+rejects("(macro m [] `(splice (m) (m))) (do (m))", "macro expansion of m does not terminate")
+rejects("(fn splice [] 1)", "cannot bind reserved form splice")
+rejects("(macro splice [] 1)", "cannot define a macro named splice; it is a reserved form")
+check("(macro m [] `(splice 1 (n))) (macro n [] 2) (macrodebug (m))", "(splice 1 2)")
+check("(macro m [x] (view (macroexpand x))) (macro n [] '(splice 1)) (m (n))", "(splice 1)")
 rejects("(local macros 1)", "cannot bind reserved form macros")
 rejects("(local macrodebug 1)", "cannot bind reserved form macrodebug")
 -- Loop control

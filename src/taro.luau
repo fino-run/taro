@@ -84,7 +84,7 @@ local specialNumbers: {[string]: string} = {
 }
 -- Heads with compiler meaning. Every other list is a call.
 local special: {[string]: boolean} = {}
-for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type macro macros macrodebug import-macros quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
+for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type macro macros macrodebug import-macros splice quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
 	special[name] = true
 end
 -- Statement forms that need a function body when they appear inside an expression.
@@ -167,7 +167,7 @@ local function simple(node: Node): boolean
 		return true
 	end
 	local op = head.value
-	if blockForms[op] or op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
+	if blockForms[op] or op == "splice" or op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
 		return false
 	elseif op == "values" then
 		return #node.items == 2
@@ -192,7 +192,7 @@ function deepSimple(node: Node): boolean
 		local head = node.items[1]
 		if head and head.kind == "symbol" then
 			local op = head.value
-			if blockForms[op] or op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
+			if blockForms[op] or op == "splice" or op == "local" or op == "var" or op == "type-alias" or op == "export-type" then
 				return false
 			elseif op == "fn" then
 				return simple(node)
@@ -407,8 +407,30 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return value
 	end
 
+	-- The items of a body, with the forms of each (splice form ...) from items[start] on in its
+	-- place.
+	local function spliced(items: {Node}, start: number): {Node}
+		local result: {Node}? = nil
+		for i = start, #items do
+			if isForm(items[i], "splice") then
+				local target = result or table.move(items, 1, i - 1, 1, {})
+				local inner = spliced(items[i].items, 2)
+				table.move(inner, 2, #inner, #target + 1, target)
+				result = target
+			elseif result then
+				table.insert(result, items[i])
+			end
+		end
+		return result or items
+	end
+
+	local function misplacedSplice(node: Node): never
+		return fail(node, "splice must be at the top level of a file or in a body, such as that of fn, let or do")
+	end
+
 	-- Compile items[start..] as a block. A tail block returns the value of its last form.
 	local function body(items: {Node}, start: number, env: Env, tail: Tail): string
+		items = spliced(items, start)
 		local lines: {string} = {}
 		for i = start, #items do
 			if i < #items and (isForm(items[i], "break") or isForm(items[i], "continue")) then
@@ -426,6 +448,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return "return nil"
 		end
 		return table.concat(lines, "\n")
+	end
+
+	-- Compile the one form of an if branch or a case clause as a block.
+	local function branchBody(node: Node, env: Env, tail: Tail): string
+		if isForm(node, "splice") then
+			misplacedSplice(node)
+		end
+		return body({ node }, 1, env, tail)
 	end
 
 	local function bind(node: Node, env: Env, mutable: boolean): string
@@ -863,6 +893,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			start += 2
 		end
+		items = spliced(items, start)
 		-- A string before other body forms is a docstring. A named function keeps it as a
 		-- `---` comment, which Luau tooling shows as documentation; otherwise it is dropped.
 		local doc = ""
@@ -1122,6 +1153,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local items = node.items
 		if #items ~= 3 or items[2].kind ~= "number" or not items[2].value:match("^%d+$") then
 			fail(node, "pick-values expects a non-negative integer literal and an expression")
+		elseif isForm(items[3], "splice") then
+			misplacedSplice(items[3])
 		end
 		return tonumber(items[2].value) :: number
 	end
@@ -1331,7 +1364,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return deliver(tail, ifExpression(node, env))
 		end
 		local function branch(opening: string, at: Node): string
-			local inner = body({at}, 1, table.clone(env), tail)
+			local inner = branchBody(at, table.clone(env), tail)
 			return opening .. (if inner ~= "" then "\n" .. indent(inner) else "")
 		end
 		-- The clauses from items[i], whose condition compiled to `condition`. A later condition
@@ -1698,7 +1731,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				local target = bind(entry.name, branchEnv, false)
 				table.insert(locals, { target = target, binding = branchEnv[entry.name.value], path = entry.path })
 			end
-			local inner = body({clause.body}, 1, branchEnv, tail)
+			local inner = branchBody(clause.body, branchEnv, tail)
 			local prelude: {string} = {}
 			for _, entry in locals do
 				if entry.binding.used then
@@ -2702,6 +2735,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, op .. " must be inside a quasiquote")
 		elseif op == "macro" or op == "macros" or op == "import-macros" then
 			fail(node, op .. " must be at the top level of a file")
+		elseif op == "splice" then
+			misplacedSplice(node)
 		end
 		-- A statement form in an expression runs as statements before the expression, leaving
 		-- its value in a temporary. Where statements cannot go first, it becomes a wrapper.
@@ -3372,15 +3407,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return node
 	end
 
-	local start = 1
 	local native = options and options.native
-	if forms[1] and isForm(forms[1], "native") then
-		if #forms[1].items ~= 1 then
-			fail(forms[1], "(native) takes no arguments")
-		end
-		native = true
-		start = 2
-	end
 	-- Define and import macros in order, expanding each other top-level form with the macros
 	-- defined before it. A file that ends with a definition returns nil.
 	local expanded: {Node} = {}
@@ -3392,21 +3419,43 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 	end
-	for i = start, #forms do
-		local node = expandHead(forms[i], 0)
-		if isForm(node, "macro") then
+	-- Whether no form comes before the next one, which may then be (native).
+	local first = true
+	-- The last form, when it is a definition.
+	local definition: Node? = nil
+	local function expandTop(form: Node, depth: number)
+		local node = expandHead(form, depth)
+		if isForm(node, "splice") then
+			-- One at a time, so that a macro defined in a splice expands in the forms after it.
+			for i = 2, #node.items do
+				expandTop(node.items[i], depth + 1)
+			end
+			return
+		end
+		definition = node
+		if first and isForm(node, "native") then
+			if #node.items ~= 1 then
+				fail(node, "(native) takes no arguments")
+			end
+			native = true
+			definition = nil
+		elseif isForm(node, "macro") then
 			defineMacro(node)
 		elseif isForm(node, "macros") then
 			defineMacros(node)
 		elseif isForm(node, "import-macros") then
 			importMacros(node)
 		else
-			table.insert(expanded, expandForm(node, 0))
-			continue
+			table.insert(expanded, expandForm(node, depth))
+			definition = nil
 		end
-		if i == #forms and #expanded > 0 then
-			table.insert(expanded, rename(node.items[1], "nil"))
-		end
+		first = false
+	end
+	for _, form in forms do
+		expandTop(form, 0)
+	end
+	if definition and #expanded > 0 then
+		table.insert(expanded, rename(definition.items[1], "nil"))
 	end
 	-- Give each name with `-`, `?` or `!` a readable Luau name: `-` becomes `_`, `?` becomes
 	-- `_p` and `!` becomes `_bang`. A name keeps the encoded form when its readable name

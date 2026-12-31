@@ -14,7 +14,10 @@ export type Host = {
 }
 export type Alias = {
 	name: string,
-	-- The path the alias stands for, without an extension if it is a file.
+	-- The path that the require names, without an extension if it is a file, relative to the
+	-- same place as the path of the module that requires it.
+	path: string,
+	-- The path the alias stands for, from the root.
 	base: string,
 	-- What follows the alias in the require, or "".
 	rest: string,
@@ -62,6 +65,12 @@ local function plainJson(text: string): string
 	return table.concat(parts)
 end
 
+-- Whether a module is a directory's init module. Its relative requires, and its search for a
+-- .luaurc, start from the directory that holds that one.
+local function isInit(path: string): boolean
+	return path:match("^init%.[^/]*$") ~= nil or path:match("/init%.[^/]*$") ~= nil
+end
+
 -- A finder of aliases, which reads each .luaurc once.
 local function finder(host: Host): (from: string, required: string) -> Alias?
 	-- The aliases of the .luaurc in each directory, by name in lower case: Luau ignores case.
@@ -98,18 +107,23 @@ local function finder(host: Host): (from: string, required: string) -> Alias?
 		end
 		name = name:lower()
 		-- "" is the root, so that a directory and "/" and a name make a path.
-		local directory = Paths.absolute(Paths.parent(from), host.directory):gsub("^/$", "")
+		local here = Paths.parent(from)
+		local directory = Paths.absolute(here, host.directory):gsub("^/$", "")
+		if isInit(from) then
+			directory = directory:match("^(.*)/[^/]*$") or directory
+		end
 		while true do
 			local path = config(directory)[name]
 			if path then
 				local base = Paths.absolute((path:gsub("\\", "/")), directory .. "/")
 				-- From the module that requires it, as a relative require gives it, so that a module
 				-- has one path however it is required.
-				local here = Paths.parent(from)
-				local steps = Paths.relative(base, Paths.absolute(here, host.directory))
+				local named = if rest == "" then base else Paths.absolute(rest, base)
+				local steps = Paths.relative(named, Paths.absolute(here, host.directory))
 				return {
 					name = name,
-					base = if Paths.isAbsolute(steps) then steps else Paths.normalize(Paths.join(here, steps)),
+					path = if Paths.isAbsolute(steps) then steps else Paths.normalize(Paths.join(here, steps)),
+					base = base,
 					rest = if rest == "" then "" else Paths.normalize(rest),
 				}
 			end
@@ -133,7 +147,7 @@ local function relativeStem(from: string, required: string): string
 	local directory = Paths.parent(from)
 	if required:sub(1, 6) == "@self/" then
 		required = "./" .. required:sub(7)
-	elseif from:match("^init%.") or from:match("/init%.[^/]*$") then
+	elseif isInit(from) then
 		directory = Paths.join(directory, "..")
 	end
 	return Paths.normalize(Paths.join(directory, required))
@@ -207,6 +221,12 @@ local function place(directory: string, edges: {Edge}, placed: {[string]: string
 			local whole = if target == "." then "." else "./" .. target
 			local base = whole:sub(1, #whole - #suffix)
 			local here = Paths.parent(placed[edge.from])
+			if isInit(placed[edge.from]) then
+				if here == "." then
+					continue -- No .luaurc of the output reaches it; see selfName.
+				end
+				here = Paths.parent(here)
+			end
 			needs[here] = needs[here] or {}
 			if whole:sub(#whole - #suffix + 1) ~= suffix or (needs[here][alias.name] and needs[here][alias.name] ~= base) then
 				error(("%s: requires %s, but the output has no one directory that @%s can stand for")
@@ -255,10 +275,19 @@ local function place(directory: string, edges: {Edge}, placed: {[string]: string
 	return configs
 end
 
--- The module names that Luau code requires, as literals: (require("x")), with either quote,
--- spaces, or no parentheses, but not in comments and strings.
-local function requires(code: string): {string}
-	local found: {string} = {}
+-- What the init module at the top of the output writes for a module there: its own search for
+-- modules and .luaurc files starts outside the output.
+local function selfName(target: string): string
+	return "@self/" .. stem(target)
+end
+
+export type Require = { name: string, first: number, last: number }
+
+-- The module names that Luau code requires, as literals: require("x"), with either quote,
+-- spaces, or no parentheses, but not in comments and strings. `first` and `last` are the
+-- positions of the literal, quotes included.
+local function requires(code: string): {Require}
+	local found: {Require} = {}
 	-- The end of the long string or comment that opens at `at`, or nil if none does.
 	local function longEnd(at: number): number?
 		local level = code:match("^%[(=*)%[", at)
@@ -277,7 +306,7 @@ local function requires(code: string): {string}
 		return stop
 	end
 	local at = 1
-	-- The last character before `at` that is not a space, outside comments.
+	-- The first character of the last token before `at`, outside comments, with .. as a space.
 	local before = ""
 	while at <= #code do
 		local start = code:find("%S", at)
@@ -298,12 +327,18 @@ local function requires(code: string): {string}
 			at += #word
 			if word == "require" and before ~= "." and before ~= ":" then
 				-- The whole argument, as opposed to ("a" .. b).
-				local argument = code:match("^%s*%(%s*(%b\"\")%s*%)", at) or code:match("^%s*%(%s*(%b'')%s*%)", at)
-					or code:match('^%s*(%b"")', at) or code:match("^%s*(%b'')", at)
-				if argument and not argument:find("[\\\n]") then
-					table.insert(found, argument:sub(2, -2))
+				local argument = code:match("^%s*%(%s*%b\"\"%s*%)", at) or code:match("^%s*%(%s*%b''%s*%)", at)
+					or code:match('^%s*%b""', at) or code:match("^%s*%b''", at)
+				if argument and not argument:find("\\", 1, true) then
+					local first = at + #(argument:match("^[^\"']*") :: string)
+					local name = argument:match("[\"'](.*)[\"']") :: string
+					table.insert(found, { name = name, first = first, last = first + #name + 1 })
 				end
 			end
+		elseif ch == "." then
+			local dots = code:match("^%.+", at) :: string
+			at += #dots
+			ch = if #dots == 1 then "." else " "
 		else
 			at += 1
 		end
@@ -312,4 +347,4 @@ local function requires(code: string): {string}
 	return found
 end
 
-return { finder = finder, place = place, requires = requires }
+return { finder = finder, place = place, requires = requires, selfName = selfName, isInit = isInit }

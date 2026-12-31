@@ -301,7 +301,7 @@ local function readModule(required: string, from: string): (string, string)
 		error("import-macros expects a relative path such as ./macros, a library such as @taro/test, or an alias from .luaurc, got "
 			.. required, 0)
 	end
-	local base = if alias then (if alias.rest == "" then alias.base else join(alias.base, alias.rest)) else normalize(join(parent(from), required))
+	local base = if alias then alias.path else normalize(join(parent(from), required))
 	for _, candidate in { base .. ".taro", base .. "/init.taro" } do
 		if fs.isFile(candidate) then
 			return fs.readFile(candidate), candidate
@@ -395,9 +395,36 @@ local function modulePath(from: string, required: string): (string? | false, Ali
 	end
 	local alias = findAlias(from, required)
 	if alias then
-		return moduleAt(if alias.rest == "" then alias.base else join(alias.base, alias.rest)), alias
+		return moduleAt(alias.path), alias
 	end
 	return false
+end
+
+-- The code of the init module at the top of an output, which finds the output's modules with
+-- @self/. `placed` gives where each module is. Moves the columns of the source map along.
+local function selfRequires(from: string, code: string, placed: {[string]: string}, map: any): string
+	local found = Aliases.requires(code)
+	for at = #found, 1, -1 do
+		local entry = found[at]
+		local path = modulePath(from, entry.name)
+		local target = if not path then nil elseif isLibrary(path) then ".taro/" .. path:sub(7) .. ".luau" else placed[path]
+		if target then
+			local literal = ("%q"):format(Aliases.selfName(target))
+			if map then
+				local line, start = 1, 0
+				for newline in code:sub(1, entry.first):gmatch("()\n") do
+					line, start = line + 1, newline
+				end
+				for _, mark in map.lines[line] do
+					if mark.column > entry.first - start then
+						mark.column += #literal - (entry.last - entry.first + 1)
+					end
+				end
+			end
+			code = code:sub(1, entry.first - 1) .. literal .. code:sub(entry.last + 1)
+		end
+	end
+	return code
 end
 
 local function requireFrom(from: string): (string) -> any
@@ -406,7 +433,6 @@ local function requireFrom(from: string): (string) -> any
 		if path == false then
 			return require(required)
 		end
-		local path = modulePath(from, required)
 		if not path then
 			error(("%s: cannot find module %s"):format(from, required), 2)
 		end
@@ -858,7 +884,8 @@ if command == "build" then
 	local built = attempt(function()
 		if not isDirectory then
 			local code = compile(input)
-			for _, required in Aliases.requires(code) do
+			for _, entry in Aliases.requires(code) do
+				local required = entry.name
 				local _, alias = modulePath(input, required)
 				if alias or isLibrary(required) then
 					error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
@@ -900,7 +927,8 @@ if command == "build" then
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
 		local function follow(from: string, code: string, copied: boolean)
-			for _, required in Aliases.requires(code) do
+			for _, entry in Aliases.requires(code) do
+				local required = entry.name
 				local path, alias = modulePath(from, required)
 				if isLibrary(required) then
 					if path and not libraries[required] then
@@ -909,7 +937,10 @@ if command == "build" then
 					end
 				elseif alias or (copied and path ~= false) then
 					if not path then
-						error(("%s: cannot find module %s"):format(from, required), 0)
+						if isTaro(from) then
+							error(("%s: cannot find module %s"):format(from, required), 0)
+						end
+						continue -- Luau code may expect it, as an optional dependency.
 					end
 					table.insert(edges, { from = from, required = required, to = path, alias = alias })
 					if not placed[path] and not reached[path] then
@@ -933,21 +964,43 @@ if command == "build" then
 		for _, copy in copies do
 			add(copy.path, placed[copy.path], copy.code)
 		end
+		for _, file in files do
+			if file.target == "init.luau" then
+				file.code = selfRequires(file.path, file.code, placed)
+			end
+		end
 		if next(libraries) then
 			configs["."] = configs["."] or {}
 			configs["."].taro = "./.taro"
 		end
-		for directory, aliases in configs do
+		-- Directories of the output, whose .luaurc from an earlier build would count for the code
+		-- in them.
+		local directories: {[string]: boolean} = {}
+		for _, file in files do
+			local directory = parent(file.target)
+			while not directories[directory] do
+				directories[directory] = true
+				directory = parent(directory)
+			end
+		end
+		local stale: {string} = {}
+		for directory in directories do
 			local target = join(directory, ".luaurc")
 			local path = join(out, target)
-			if fs.isFile(path) then
-				local text = fs.readFile(path)
-				-- Taro 0.2.0 wrote this file without the first line.
-				if text:sub(1, #configMark) ~= configMark and text ~= '{"aliases": {"taro": "./.taro"}}\n' then
-					error(("%s: build would replace this file, which it did not write; choose another output directory"):format(path), 0)
-				end
+			local aliases = configs[directory]
+			local text = if fs.isFile(path) then fs.readFile(path) else nil
+			-- Taro 0.2.0 wrote this file without the first line.
+			local written = text and (text:sub(1, #configMark) == configMark or text == '{"aliases": {"taro": "./.taro"}}\n')
+			if aliases and text and not written then
+				error(("%s: build would replace this file, which it did not write; choose another output directory"):format(path), 0)
+			elseif aliases then
+				add(target, target, aliasConfig(aliases))
+			elseif written then
+				table.insert(stale, path)
 			end
-			add(target, target, aliasConfig(aliases))
+		end
+		for _, path in stale do
+			fs.removeFile(path)
 		end
 		for _, file in files do
 			fs.writeDir(parent(join(out, file.target)))
@@ -989,7 +1042,8 @@ attempt(function()
 			code = fs.readFile(path)
 		end
 		table.insert(modules, { path = path, code = code, map = map })
-		for _, required in Aliases.requires(code) do
+		for _, entry in Aliases.requires(code) do
+			local required = entry.name
 			local found, alias = modulePath(path, required)
 			if found then
 				table.insert(queue, found)
@@ -1049,7 +1103,7 @@ while not settled do
 		local root = table.concat(common :: {string}, "/")
 		root = if root == "" then "/" else root
 		local alias = edge.alias
-		if alias and root ~= absolute(alias.base) and Paths.below(root, absolute(alias.base)) then
+		if alias and own[edge.to] and root ~= alias.base and Paths.below(root, alias.base) then
 			-- An alias for a directory around the program, such as the project's.
 			include(alias.base)
 			settled = false
@@ -1094,7 +1148,9 @@ attempt(function()
 			then ".taro/" .. module.path:sub(7) .. ".luau"
 			else placed[module.path]
 		fs.writeDir(parent(join(mirror, target)))
-		fs.writeFile(join(mirror, target), module.code)
+		fs.writeFile(join(mirror, target), if target == "init.luau"
+			then selfRequires(module.path, module.code, placed, module.map)
+			else module.code)
 		sources[target] = { path = module.path, map = module.map }
 		if checked[module.path] then
 			table.insert(targets, target)
@@ -1109,8 +1165,8 @@ local usesLune = false
 local rootAliases = mirrorConfigs["."] or {}
 mirrorConfigs["."] = rootAliases
 for _, module in modules do
-	for _, required in Aliases.requires(module.code) do
-		usesLune = usesLune or required:sub(1, 6) == "@lune/"
+	for _, entry in Aliases.requires(module.code) do
+		usesLune = usesLune or entry.name:sub(1, 6) == "@lune/"
 	end
 	if isLibrary(module.path) then
 		rootAliases.taro = "./.taro"

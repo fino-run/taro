@@ -1146,13 +1146,18 @@ end
 do
 	local requires = require("../src/aliases").requires
 	local function finds(code: string, expected: string)
-		local found = table.concat(requires(code), " ")
+		local names = {}
+		for _, entry in requires(code) do
+			table.insert(names, entry.name)
+			assert(code:sub(entry.first + 1, entry.last - 1) == entry.name)
+		end
+		local found = table.concat(names, " ")
 		assert(found == expected, ("%s: found %s"):format(code, found))
 	end
 	finds('local a = require("./a") local b = require( \'b\' ) local c = require "c" require\'d\'', "./a b c d")
 	finds('-- require("a")\n--[[ require("b")\n]] require("c") --[==[ ]] require("d") ]==]', "c")
 	finds('local s = "require(\\"a\\")" .. [[require("b")]] .. `require("c")` .. \'\\\'require("d")\'', "")
 	finds('t.require("a") t:require("b") my_require("c") requires("d") require(name) require("e" .. name)', "")
-	finds('x = a[require("a")] - require("b")', "a b")
+	finds('x = a[require("a")] - require("b") .. require("c")', "a b c")
 end
 print("Taro tests passed")

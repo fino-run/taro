@@ -1094,10 +1094,47 @@ class CodegenTests(unittest.TestCase):
         # A module has one path, however it is required and from wherever taro runs.
         self.files({"src/part.taro": '(print "load")\n{}\n',
                     "src/same.taro": "(print (= (require :./part) (require :@root/src/part)))\n"})
+        self.files({"src/.luaurc": '{"aliases": {"up": "../.."}}',
+                    "src/up.taro": f"(print (= (require :./part) (require :@up/{self.directory.name}/src/part)))\n"})
+        self.assertEqual(self.taro("src/up.taro").stdout, "load\ntrue\n")
         for path, cwd in (("src/same.taro", None), (f"../{self.directory.name}/src/same.taro", None),
                           (str(self.directory / "src/same.taro"), "/")):
             with self.subTest(path):
                 self.assertEqual(self.taro(path, cwd=cwd).stdout, "load\ntrue\n")
+
+    def test_alias_init(self):
+        # An init module looks for its .luaurc above its directory, as in Luau. One at the top of
+        # the output reaches the output's modules through @self/.
+        self.files({
+            ".luaurc": '{"aliases": {"geo": "./vendor/geo/src", "impl": "./vendor/impl"}}',
+            "vendor/impl.taro": '"project"\n',
+            "vendor/geo/.luaurc": '{"aliases": {"impl": "./src/own"}}',
+            "vendor/geo/src/.luaurc": '{"aliases": {"impl": "./nowhere"}}',
+            "vendor/geo/src/init.taro": "(fn double [x: number] -> number (* 2 x))\n{:impl (require :@impl) : double}\n",
+            "vendor/geo/src/own.taro": '"library"\n',
+            "src/init.taro": "(local c (require :@taro/core))\n(local part (require :@self/part))\n"
+                             "(print (. (require :@geo) :impl) (require :@impl) (c.inc part) ((. (require :@geo) :double) 4))\n",
+            "src/part.taro": "1\n",
+        })
+        expected = "library project 2 8\n"
+        self.assertEqual(self.taro("src/init.taro").stdout, expected)
+        self.assertEqual(self.taro("check", "src").stderr, "")
+        self.taro("build", "src", "-o", "out")
+        self.assertEqual(run("lune", "run", self.directory / "out/init").stdout, expected)
+        self.assertEqual(run("luau", self.directory / "out/init.luau").stdout, expected.replace(" ", "\t"))
+        # The columns after a require are still right.
+        self.files({"src/init.taro": '(print ((. (require :@geo) :double) "a"))\n'})
+        self.assertEqual(self.taro("check", "src", check=False).stderr,
+                         "src/init.taro:1:37: TypeError: Expected this to be 'number', but got 'string'\n")
+        # A .luaurc from an earlier build goes when its directory no longer needs one.
+        self.files({"src/init.taro": "1\n", "src/sub/.luaurc": '{"aliases": {"impl": "../../vendor/geo/src/own"}}',
+                    "src/sub/a.taro": "(print (require :@impl))\n", "src/b.taro": "(print (require :@impl))\n"})
+        self.taro("build", "src", "-o", "out")
+        self.assertEqual(run("lune", "run", self.directory / "out/sub/a").stdout, "library\n")
+        self.assertEqual(run("lune", "run", self.directory / "out/b").stdout, "project\n")
+        (self.directory / "src/sub/.luaurc").unlink()
+        self.taro("build", "src", "-o", "out")
+        self.assertEqual(run("lune", "run", self.directory / "out/sub/a").stdout, "project\n")
 
     def test_build_keeps_luaurc(self):
         config = '{"languageMode": "strict", "aliases": {"geo": "./vendor/geo/src"}}'

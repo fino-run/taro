@@ -330,6 +330,87 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", "--codegen", target).stdout.split(), ["2", "10", "11,12,13"])
 
+    def test_function_literals(self):
+        # A function literal passed to a generic function takes its parameters' types from the
+        # other arguments (#194).
+        library = """
+            (fn pick<T> [pred: (-> [T] any) xs: [T]] -> [T]
+              (icollect [_ x (ipairs xs)] (when (pred x) x)))
+            (fn over<T,U> [f: (-> [T number] U) xs: [T]] -> [U]
+              (icollect [i x (ipairs xs)] (f x i)))
+            {: pick :map-with-index over}
+        """
+        source = """
+            (local lib (require "./lib"))
+            (local {: pick} (require "./lib"))
+            (type-alias Item {:name string :price number})
+            (local items: [Item] [{:name "pen" :price 2} {:name "ink" :price 5}])
+            (fn fold<T,A> [f: (-> [A T] A) init: A xs: [T]] -> A
+              (accumulate [acc init _ x (ipairs xs)] (f acc x)))
+            (local M {})
+            (fn M.twice<T,U> [f: (-> [T] U) x: T] -> [U] [(f x) (f x)])
+            (fn load [] -> [Item] items)
+            (print (fold #(+ $1 $2.price) 0 items) (fold #(.. $1 $2.name) "" (load)))
+            (print (# (lib.pick #(> $.price 3) items)) (# (pick #(> $.price 9) items)))
+            (print (. (lib.map-with-index #(.. $1 ":" (+ $2 1)) ["a"]) 1))
+            (print (. (M.twice #(+ $ 1) (# items)) 2))
+            (print (fold (fn [a x: Item] (+ a x.price)) 0 (lib.pick #(= $.name "ink") items)))
+            (print (fold (fn [a [x y]] (+ a (* x y))) 0 [[1 2] [3 4]]))
+            (var some items)
+            (print (# (lib.pick #(< $.price 3) some)))
+            (local grown (icollect [_ item (ipairs items)] item))
+            (print (# (lib.pick #$.name grown)))
+            ; Nothing changes where a type would be a guess: an accumulator that changes its type,
+            ; items that differ, and a call that gives more values than the function's array.
+            (print (fold #(if (> $2.price 3) $2.name $1) false items) (fold #(tostring $1) 0 items))
+            (print (fold (fn [a x] (or a x.name)) nil items))
+            (print (# (lib.pick #$.done [{:x 1 :done true} {:x 2}])))
+            (fn both<T> [f: (-> [T] any) xs: [T] n: number?] (print (# xs) (tostring n) (f (. xs 1))))
+            (fn load-both [] -> (values [string] number) (values ["a"] 7))
+            (both #(= $ "a") (load-both))
+            (local start: number 0)
+            (print (fold #(tostring $1) start items))
+            (print (. (fold (fn [_ x] {:id x.price :note (when (> x.price 9) x.name)}) {:id 0 :note ""} items) :id))
+            (local found [])
+            (fn all [] found)
+            (table.insert found 1)
+            (print (# (lib.pick #(tostring $) (all))))
+            (local state {:n 0})
+            (set state.items [])
+            (table.insert state.items 1)
+            (print (# (lib.pick #(tostring $) state.items)))
+            (type-alias Tagged {:name string :tag string?})
+            (local tagged: [Tagged] [{:name "a"}])
+            (fn has<T> [same: (-> [T T] any) xs: [T] x: T] (same (. xs 1) x))
+            (type-alias Light (| :red :green))
+            (fn seconds [light: Light] -> number (case light :red 20 :green 30))
+            (print (. (lib.map-with-index #(+ (seconds $1) $2) [:red :green]) 2))
+            (print (has #(= $1.name $2.name) tagged {:name "a" :tag "new"}))
+            (fn any-of [xs] (lib.pick #$ xs))
+            (print (# (any-of [1 false 2])))
+        """
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, text in (("lib", library), ("main", source)):
+            Path(folder.name, name + ".taro").write_text(text)
+        result = run("lune", "run", str(ROOT / "cli.luau"), "check", folder.name, check=False)
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ""))
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(Path(folder.name, "main.taro"))).stdout.split(),
+                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "ink", "0", "pen", "1", "1", "7", "true", "0", "5", "1", "1", "32", "true", "2"])
+        # An argument saved to a name for its type does not add a local to a long body.
+        long = Path(folder.name, "long.taro")
+        long.write_text('(local lib (require "./lib"))\n(fn load [] [1])\n'
+                        + '(print (# (lib.pick #(> $ 1) (lib.map-with-index #(+ $1 $2) [1 2]))))\n' * 210)
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(long)).stdout.split(), ["2"] * 210)
+        wrong = Path(folder.name, "wrong.taro")
+        wrong.write_text("""(local lib (require "./lib"))
+(local items: [{:price number}] [{:price 2}])
+(print (lib.pick #(> $.prize 3) items))
+""")
+        result = run("lune", "run", str(ROOT / "cli.luau"), "check", str(wrong), check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("wrong.taro:3:19: TypeError: Key 'prize' not found", result.stdout + result.stderr)
+
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).
         target = self.compile("""
@@ -471,18 +552,9 @@ class CodegenTests(unittest.TestCase):
              "Expected the indexer result to be exactly `{ kind: string, value: number }`",
              token + "(local t: Token {:kind :num :value 1})\n(table.insert toks t)\n"
              "(fn push [t: Token] (table.insert toks t))\n(push {:kind :op :op :+})\ntoks\n"),
-            (core + "(print (c.map #(* 2 $.n) xs))\n",
+            (core + "(local big (icollect [_ x (ipairs xs)] x))\n(print (c.map #(* 2 $.n) big))\n",
              "Consider annotating the return",
-             core + "(print (c.map (fn [x: Item] (* 2 x.n)) xs))\n"),
-            ("(local c (require :@taro/core))\n(print (c.map #(* 2 $) [1 2]))\n",
-             "Consider placing the following annotations on the arguments",
-             "(local c (require :@taro/core))\n(print (c.map (fn [x: number] (* 2 x)) [1 2]))\n"),
-            (core + "(print (c.reduce #(+ $1 $2.n) 0 xs))\n",
-             "Operator '+' could not be applied",
-             core + "(print (c.reduce (fn [sum: number x: Item] (+ sum x.n)) 0 xs))\n"),
-            (core + "(print (c.sort-by #(- $.n) xs))\n",
-             "Operator '-' could not be applied to operand of type unknown",
-             core + "(print (c.sort-by (fn [x: Item] (- x.n)) xs))\n"),
+             core + "(local big: [Item] (icollect [_ x (ipairs xs)] x))\n(print (c.map #(* 2 $.n) big))\n"),
             ("(local empty? #(= 0 (# $)))\n(print (empty? []))\n",
              "Operator '#' could not be applied to operand of type unknown",
              "(local empty?: (-> [[any]] boolean) #(= 0 (# $)))\n(print (empty? []))\n"),

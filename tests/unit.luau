@@ -630,6 +630,11 @@ rejects("(local f: number)", "local expects exactly one value")
 rejects("(var [a b]: [number])", "var expects exactly one value")
 -- Indexer types
 assert(taro.compile("(local m: {[string] number :n number} {:n 1}) m"):find("local m: {[string]: number, n: number} = ", 1, true))
+-- A string names a field that a keyword cannot (#229).
+emits([[(type-alias R {"$ref" string "first name" string? "id" number})]],
+	[[type R = {["$ref"]: string, ["first name"]: string?, id: number}]])
+check([[(type-alias R {"$ref" string}) (local r: R {"$ref" "#"}) (. r "$ref")]], "#")
+rejects([[(type-alias R {:a string "a" string})]], "duplicate record field a")
 rejects("(local m: {[string] number [number] string} {}) m", "one indexer")
 rejects("(local m: {[string number] number} {}) m", "one indexer")
 -- Types written as in Luau point at Taro's spelling (#128).

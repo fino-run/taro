@@ -478,6 +478,8 @@ class CodegenTests(unittest.TestCase):
             (type-alias Light (| :red :green))
             (fn seconds [light: Light] -> number (case light :red 20 :green 30))
             (print (. (c.map seconds [:red :green]) 2))
+            (each [_ name (ipairs (c.sort-by c.identity (c.keys ages)))] (print (string.upper name)))
+            (each [_ age (ipairs (c.distinct (c.vals ages)))] (print (+ age 1)))
             (local five (c.merge {:x 1} {:b 1} {:c 1} {:d 1} {:x "last"}))
             (print (string.upper five.x))
             (local bare: {:id number :status (| :open :paid) :items [Item]} (c.dissoc order :note))
@@ -487,7 +489,7 @@ class CodegenTests(unittest.TestCase):
             (print bare.id short.id next.id (if dear dear.sku ""))
             (local skus: [string] (c.sort (c.mapcat #(c.map #$.sku $.items) [order])))
             (print (string.upper (or (c.first skus) "")) (c.sum (c.map #$.qty order.items)))
-            (each [_ e (ipairs (c.sort-by #$.key (c.entries (c.update-vals ages c.inc))))]
+            (each [_ e (ipairs (c.entries (c.update-vals ages c.inc)))]
               (print (string.upper e.key) (+ e.value 1)))
             (local none (c.dissoc {:a 1 :b 2 :c 3 :d 4 :e 5} :a :b :c :d :e))
             (print (or none.e "gone"))
@@ -496,7 +498,7 @@ class CodegenTests(unittest.TestCase):
         target.write_text(textwrap.dedent(good))
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
-                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "5", "6", "2", "30", "LAST",
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "5", "6", "2", "30", "ANN", "4", "LAST",
                           "1", "1", "2", "ink", "PEN", "2", "ANN", "5", "gone"])
         for call, message in [
             ("(c.dissoc order :nte)", "dissoc: no field :nte; the table has :id :items :note :status"),

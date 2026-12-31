@@ -209,3 +209,23 @@ at.y: not a field of this table"
   (local (ok2 message2) (pcall s.generate Endless 1))
   (assert-not ok2)
   (assert-eq "generate: Endless needs itself without end" (tostring message2)))
+
+(deftest closed-records-report-any-other-key
+  (defschema Closed (where {:x int} {:closed true}))
+  (assert-eq [{:path [2] :message "not a field of this table"}] (s.problems Closed {:x 1 2 3}))
+  (assert-eq [{:path [:y] :message "not a field of this table"}] (s.problems Closed {:x 1 :y 3}))
+  (assert-eq [] (s.problems Closed {:x 1})))
+
+(deftest generated-arrays-have-no-holes
+  (defschema Pair (where [int?] {:min 2 :max 2}))
+  (defschema Maybe int?)
+  (defschema Deep {:next (where [(| Deep nil)] {:max 1}) :all (where [Maybe] {:min 1 :max 3})})
+  (for [seed 1 200]
+    (assert-eq 2 (# (s.generate Pair seed)))
+    (assert-eq [] (s.problems Deep (s.generate Deep seed))))
+  (defschema None (where [nil] {:min 1}))
+  (defschema Nils [nil])
+  (assert-eq [] (s.generate Nils 1))
+  (local (ok message) (pcall s.generate None 1))
+  (assert-not ok)
+  (assert-eq "generate: None needs an array with items, and an item can only be nil" (tostring message)))

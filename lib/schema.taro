@@ -354,7 +354,7 @@
                              (below field.node (. value field.name) field.name))
                            (when node.closed
                              (each [key (pairs value)]
-                               (when (= nil (and (= (type key) "string") (field-of node key)))
+                               (when (not (and (= (type key) "string") (field-of node key)))
                                  (table.insert path key)
                                  (problem "not a field of this table")
                                  (table.remove path))))))
@@ -533,16 +533,17 @@
     (local low (or node.min (if node.max (math.max 0 (- node.max spread)) 0)))
     (if deep low (between low (or node.max (+ low spread)))))
 
-  ; `free` is a value without regard to :pattern and :test.
-  (fn make [node: Node depth: number free: boolean] -> any
+  ; `free` is a value without regard to :pattern and :test. `needed` is one that is not nil, for
+  ; an array, which has no holes.
+  (fn make [node: Node depth: number free: boolean needed: boolean] -> any
     (local deep (> depth 5))
     (when (> depth 60)
       (error (.. "generate: " schema.name " needs itself without end") 0))
-    (if (and node.optional (or deep (< (random) 0.25))) nil
+    (if (and node.optional (not needed) (or deep (< (random) 0.25))) nil
         (and node.examples (> (# (:: node.examples any)) 0)) (deep-copy (pick (:: node.examples any)))
         (and (not free) (or node.pattern node.test))
         (let [fitting (faccumulate [found: any nil _ 1 200 &until (~= nil found)]
-                        (let [value (make node depth true)] (if (fits? node value) value nil)))]
+                        (let [value (make node depth true needed)] (if (fits? node value) value nil)))]
           (when (= nil fitting)
             (error (.. "generate: no random value of " schema.name " passes the "
                        (if node.pattern (.. ":pattern " (show node.pattern)) ":test") "; give the option :examples") 0))
@@ -566,23 +567,27 @@
                 (and (< die 0.3) (<= low 0) (>= high 0)) 0
                 (or int (< die 0.6)) (math.clamp (between (math.ceil low) (math.floor high)) first last)
                 (+ low (* (random) (- high low)))))
-          "ref" (make (. (:: node.schema any) :node) depth false)
-          "array" (fcollect [_ 1 (size node 3 deep)] (make (:: node.item any) (+ depth 1) false))
+          "ref" (make (. (:: node.schema any) :node) depth false needed)
+          "array" (let [count (size node 3 deep)
+                        items (fcollect [_ 1 count] (make (:: node.item any) (+ depth 1) false true))]
+                    (when (< (# items) (or node.min 0))
+                      (error (.. "generate: " schema.name " needs an array with items, and an item can only be nil") 0))
+                    items)
           "map" (let [result: any {}]
                   (for [_ 1 (if deep 0 (between 0 3))]
-                    (tset result (make (:: node.key any) (+ depth 1) false) (make (:: node.item any) (+ depth 1) false)))
+                    (tset result (make (:: node.key any) (+ depth 1) false false) (make (:: node.item any) (+ depth 1) false false)))
                   result)
           "record" (let [result: any {}]
                      (each [_ field (ipairs (or node.fields []))]
-                       (tset result field.name (make field.node (+ depth 1) false)))
+                       (tset result field.name (make field.node (+ depth 1) false false)))
                      result)
           _ (let [options: [Node] (:: node.options any)
                   ; Far down, a member that holds no other values ends the value.
                   flat (icollect [_ option (ipairs options)]
                          (let [kind (. (resolved option) :kind)]
                            (if (or (= kind "record") (= kind "array") (= kind "map") (= kind "union")) nil option)))]
-              (make (pick (if (and deep (> (# flat) 0)) flat options)) (+ depth 1) false)))))
+              (make (pick (if (and deep (> (# flat) 0)) flat options)) (+ depth 1) false needed)))))
 
-  (make schema.node 0 false))
+  (make schema.node 0 false false))
 
 {: valid? : check : problems : report : decode : json-schema : generate : declare : define}

@@ -150,12 +150,16 @@ class CodegenTests(unittest.TestCase):
             (local xs [3 9 4])
             (local both: [number] [0 (bounds xs)])
             (local one: number (math.abs (pick-values 1 (bounds xs))))
+            (local picked: [number] [(pick-values 2 (bounds xs))])
+            (fn spans? [ys: [number]] -> boolean
+              (case ys (where [a] (< (sum (pick-values 2 (bounds ys))) a)) true _ false))
             (print (sum (table.unpack xs)) (# both) one (string.format "%d-%d" (bounds xs)))
+            (print (sum (pick-values 0 (bounds xs))) (sum (table.unpack picked)) (spans? xs))
         """)
         code = target.read_text()
         self.assertIn("sum(table.unpack(xs))", code)
         run("luau-analyze", target)
-        self.assertEqual(run("luau", target).stdout.split(), ["16", "3", "3", "3-9"])
+        self.assertEqual(run("luau", target).stdout.split(), ["16", "3", "3", "3-9", "0", "12", "false"])
 
     def test_case(self):
         target = self.compile("""

@@ -599,12 +599,14 @@ A call that is the last argument keeps every result, so `(g (select 2 ...))` pas
 | `[a (f x)]` | `{a, f(x)}`, with every result of `f` |
 | `(g a (values b (f x)))` | `g(a, b, f(x))` |
 | `(g (pick-values 1 (f x)))` | `g((f(x)))` |
+| `(g (pick-values 2 (f x)))` | `local ... = f(x)`, then `g` is called with those two names |
+| `(g 1 (pick-values 0 (f x)))` | `f(x)` in a `do` block, then `g(1)` |
 
 The value of a multiple binding or `set` can be a call, `...`, or `(values ...)`. As in Luau, only the last expression in `(values ...)` contributes more than one value. Missing values are `nil`; extra values are dropped.
 
-`(pick-values n expr)` gives exactly the first `n` values of `expr`, padded with `nil`, where several values count: in tail position, as the value of a multiple binding or `set`, last in `(values ...)`, and as the last argument of a call or the last item of an array. `n` must be a non-negative integer literal. Where one value is wanted, such as an argument, it gives the first value, or `nil` for `0`; as a statement it runs `expr`. The temporaries take inferred types, so `luau-analyze` still checks the values.
+`(pick-values n expr)` gives exactly the first `n` values of `expr`, padded with `nil`, where several values count: in tail position, as the value of a multiple binding or `set`, last in `(values ...)`, and as the last argument of a call or the last item of an array. `n` must be a non-negative integer literal. Where one value is wanted, such as an operand or an earlier argument, it gives the first value, or `nil` for `0`; as a statement it runs `expr`. The temporaries take inferred types, so `luau-analyze` still checks the values.
 
-In tail position, only a call directly there keeps every result. A tail `if` or `when` whose branches are all plain expressions compiles to one Luau `if` expression, which yields one value; write `(values ...)` in a branch, or bind the results first, to return several.
+In tail position, only a call directly there keeps every result. A tail `if` or `when` whose branches are all plain expressions compiles to one Luau `if` expression, which yields one value; write `(values ...)` or `(pick-values n ...)` in a branch, or bind the results first, to return several.
 
 As in Luau, the last argument of a call and the last item of an array keep every value of a call or of `(values ...)`. So `(math.max (table.unpack xs))` passes each item of `xs`, `[(f)]` collects the results of `f`, and `(string.format fmt (table.unpack args))` formats them. This holds for method calls too, and for a threading form in that place, which is the call it expands to. To pass one value, write `(pick-values 1 (f))`. A statement form there, such as `(do ... (f))`, gives one value, and so does the value of a table key, `{:a (f)}`.
 

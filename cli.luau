@@ -9,6 +9,7 @@ local Repl = require("./src/repl")
 local Protocol = require("./src/protocol")
 local Paths = require("./src/paths")
 local Aliases = require("./src/aliases")
+local Scaffold = require("./src/scaffold")
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.2.0" -- x-release-please-version
@@ -40,6 +41,8 @@ Usage:
   taro task [--native] [--quiet] <name> [args...]
                                                 Run a task after its dependencies, each once,
                                                 naming each task and sh! command on stderr
+  taro new [--lib] <directory>                  Create a project, an application or with --lib a
+                                                library, named after the directory
   taro --version                                Print the version
 
 A command name wins over a file of the same name: `taro ./test` runs a file named test.
@@ -68,7 +71,7 @@ end
 local args = table.clone(process.args)
 -- Without a command, a file runs, -c compiles it, -e runs code, and no file starts the REPL.
 local command = "default"
-local commands = { build = true, check = true, run = true, repl = true, fmt = true, test = true, task = true, tasks = true }
+local commands = { new = true, build = true, check = true, run = true, repl = true, fmt = true, test = true, task = true, tasks = true }
 if commands[args[1]] then
 	command = table.remove(args, 1) :: string
 end
@@ -82,6 +85,8 @@ local testPaths: {string} = {}
 -- The files and directories that fmt and check take.
 local paths: {string} = {}
 local testMatch: string? = nil
+-- taro new --lib: a library in place of an application.
+local newLibrary = false
 -- taro task --quiet: no task: and $ lines on standard error.
 local quiet = false
 -- taro repl --json: requests and replies for editors, in place of a prompt.
@@ -101,10 +106,12 @@ while i <= #args do
 	elseif arg == "--version" then
 		stdio.write("taro " .. version .. "\n")
 		process.exit(0)
-	elseif arg == "--native" and command ~= "fmt" then
+	elseif arg == "--native" and command ~= "fmt" and command ~= "new" then
 		native = true
 	elseif arg == "--quiet" and command == "task" and not quiet then
 		quiet = true
+	elseif arg == "--lib" and command == "new" then
+		newLibrary = true
 	elseif arg == "--json" and command == "repl" and not json then
 		json = true
 	elseif arg == "--check" and command == "fmt" then
@@ -149,7 +156,8 @@ if (readLines and ((command ~= "eval" and command ~= "run") or given == "-"))
 	or (writeLines and command ~= "eval" and command ~= "run" and command ~= "stdin") then
 	exitWith(usage, 2)
 end
-if (command ~= "repl" and command ~= "test" and command ~= "tasks" and not given) or (command == "build" and not output) then
+if (command ~= "repl" and command ~= "test" and command ~= "tasks" and not given) or (command == "build" and not output)
+	or (command == "new" and given == "") then
 	exitWith(usage, 2)
 end
 -- The names that -i gives the program, which it uses without binding them.
@@ -623,6 +631,43 @@ local function incomplete(message: string, path: string): boolean
 	end
 	return message:find(": unclosed ", 1, true) ~= nil or message:find(": unterminated string", 1, true) ~= nil
 		or message:find(": expected a form after ", 1, true) ~= nil
+end
+
+if command == "new" then
+	local directory = trim(given :: string)
+	local function refuse(reason: string): never
+		return exitWith("taro new: " .. reason, 1)
+	end
+	local name = Paths.absolute(directory, workingDirectory):match("[^/]*$") :: string
+	if not name:match("^[%w_%-][%w._%-]*$") then
+		refuse(name .. " cannot name a project; use letters, digits, -, _ and .")
+	elseif newLibrary and table.find({ "taro", "lune", "self", "init" }, name:lower()) then
+		-- The library's README uses the name as an alias, which these cannot be.
+		refuse(name .. " cannot name a library")
+	end
+	-- Lune's errors do not name the path, and hold a stack trace.
+	local path = directory
+	local written, problem = pcall(function()
+		if fs.isFile(directory) then
+			refuse(directory .. " is a file")
+		elseif fs.isDir(directory) then
+			for _, entry in fs.readDir(directory) do
+				if entry ~= ".git" then
+					refuse(directory .. " is not empty")
+				end
+			end
+		end
+		for _, file in Scaffold.files(name, if newLibrary then "lib" else "app", version) do
+			path = join(directory, file.path)
+			fs.writeDir(parent(path))
+			fs.writeFile(path, file.text)
+			stdio.write("created " .. path .. "\n")
+		end
+	end)
+	if not written then
+		refuse("cannot write " .. path .. ": " .. (tostring(problem):match("^[^\n]*") :: string))
+	end
+	process.exit(0)
 end
 
 if command == "repl" then

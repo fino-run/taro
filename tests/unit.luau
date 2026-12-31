@@ -1280,6 +1280,16 @@ do
 	assert(taro.compile("(twice (print 1))", "case.taro", options):find("print%(1%)\nreturn print%(1%)"))
 end
 
+-- With the check option, case also compares its tags with the type of its value.
+do
+	local source = "(fn f [k: (| :a :b)] -> number (case k :a 1 :b 2)) (print f)"
+	local code = taro.compile(source, "case.taro", { check = true })
+	assert(code:find('__taro_case<typeof(k), {["     1:    40"]: {"a"}', 1, true), code)
+	assert(not taro.compile(source, "case.taro"):find("__taro_case", 1, true))
+	-- A module without such a case has no type function.
+	assert(taro.compile("(print 1)", "case.taro", { check = true }) == taro.compile("(print 1)", "case.taro"))
+end
+
 -- The module names that Luau code requires
 do
 	local requires = require("../src/aliases").requires

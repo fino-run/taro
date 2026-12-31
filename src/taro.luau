@@ -198,6 +198,9 @@ function deepSimple(node: Node): boolean
 				return simple(node)
 			elseif op == "values" and #node.items ~= 2 then
 				return false
+			elseif op == "pick-values" and not (node.items[2] and node.items[2].value == "1") then
+				-- Any other count takes temporaries where several values count.
+				return false
 			elseif op == "quote" or op == "quasiquote" then
 				return true
 			end
@@ -652,6 +655,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 			end
 		end
+		-- A last node that gives no values, such as (values), leaves nothing to write.
+		if results[#results] == "" then
+			table.remove(results)
+		end
 		return results
 	end
 
@@ -1037,12 +1044,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	local multiValue: (Node, Env) -> string
+	local noValues: (Node, Env) -> string?
 
-	-- The last argument of a call and the last item of an array keep every value of a call or
-	-- of (values ...), as in Luau. Elsewhere, and for any other form, an operand is one value.
+	-- The last argument of a call and the last item of an array keep every value of a call, of
+	-- (values ...) or of (pick-values n ...), as in Luau. Elsewhere, and for any other form, an
+	-- operand is one value.
 	local function spread(part: Node, last: boolean, env: Env): string?
-		if last and (isCall(part) or isForm(part, "values") or isForm(part, "->") or isForm(part, "->>")) then
-			return mark(part) .. multiValue(part, env)
+		if last and (isCall(part) or isForm(part, "values") or isForm(part, "pick-values")
+			or isForm(part, "->") or isForm(part, "->>")) then
+			local values = noValues(part, env) or multiValue(part, env)
+			return if values == "" then "" else mark(part) .. values
 		end
 		return nil
 	end
@@ -1108,12 +1119,57 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return tonumber(items[2].value) :: number
 	end
 
+	-- (pick-values n expr) as forms Taro already compiles: `single` where one value is
+	-- wanted, otherwise where all n values are, in tail position or a multiple binding.
+	local function pickForm(node: Node, single: boolean): Node
+		local items = node.items
+		local n, value = pickCount(node), items[3]
+		local function form(head: string, ...: Node): Node
+			local copy = table.clone(node)
+			copy.items = { rename(items[1], head), ... }
+			return copy
+		end
+		if n == 0 then
+			-- Run it for its effects; no values, or nil where one is wanted.
+			return form("do", value, if single then rename(items[1], "nil") else form("values"))
+		elseif single and not isForm(value, "values") then
+			-- A call in an expression already gives one value.
+			return value
+		end
+		local names: {Node} = {}
+		for i = 1, n do
+			state.gensyms += 1
+			local name = rename(items[1], "__taro_g" .. state.gensyms .. "_pick")
+			name.gensym = true
+			names[i] = name
+		end
+		local binding = table.clone(node)
+		binding.items = names
+		local vector = table.clone(node)
+		vector.kind = "vector"
+		vector.items = { binding, value }
+		return form("let", vector, if single then names[1] else form("values", table.unpack(names)))
+	end
+
+	-- (pick-values n expr) as an expression that gives n values, for where no temporaries can
+	-- go first.
+	local function pickCall(node: Node, env: Env): string
+		local scope = table.clone(env)
+		scope[loopKey] = nil
+		return mark(node) .. immediate(withPrelude(capture(function()
+			return statement(pickForm(node, false), scope, true)
+		end)), env)
+	end
+
 	local function rawExpression(node: Node, env: Env): string
 		if isForm(node, "->") or isForm(node, "->>") then
 			return rawExpression(threaded(node), env)
 		end
 		-- (pick-values n expr) with n > 1 gives n values where several count.
-		if hoist and isForm(node, "pick-values") and pickCount(node) > 1 then
+		if isForm(node, "pick-values") and pickCount(node) > 1 then
+			if not hoist then
+				return pickCall(node, env)
+			end
 			local value = multiValue(node.items[3], env)
 			local names: {string} = {}
 			for i = 1, pickCount(node) do
@@ -1136,6 +1192,26 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return if isCall(node) then call(node, env) else emit(node, env)
 	end
 
+	-- (pick-values 0 expr) last in a list of values: "" once expr has run, or nil for any
+	-- other form.
+	function noValues(node: Node, env: Env): string?
+		if isForm(node, "->") or isForm(node, "->>") then
+			return noValues(threaded(node), env)
+		elseif not isForm(node, "pick-values") or pickCount(node) > 0 then
+			return nil
+		end
+		local buffer = hoist
+		if not buffer then
+			return pickCall(node, env)
+		end
+		local scope = table.clone(env)
+		scope[loopKey] = nil
+		local run = table.clone(node)
+		run.items = { rename(node.items[1], "do"), node.items[3] }
+		table.insert(buffer, statement(run, scope, false))
+		return ""
+	end
+
 	-- Every value of an expression: (values a b) gives "a, b", a call keeps all its results.
 	function multiValue(node: Node, env: Env): string
 		if not isForm(node, "values") then
@@ -1144,7 +1220,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local last = #node.items - 1
 		-- As in Luau, only the last expression contributes more than one value.
 		local parts = sequence(table.move(node.items, 2, #node.items, 1, {}), env, function(item, i)
-			return if i == last then rawExpression(item, env) else emit(item, env)
+			return if i == last then noValues(item, env) or rawExpression(item, env) else emit(item, env)
 		end)
 		return table.concat(parts, ", ")
 	end
@@ -2083,7 +2159,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end)
 			end
 			local form = node.items[3]
-			if isForm(form, "values") or isCall(form) or deepSimple(form) then
+			if isForm(form, "values") or isForm(form, "pick-values") or isCall(form) or deepSimple(form) then
 				return capture(function()
 					local code = multiValue(form, bodyEnv)
 					return if code == "" then "nil" else code
@@ -2312,6 +2388,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if not key:match("^[A-Za-z_][A-Za-z_0-9%-?!]*$") then
 			fail(declared, "invalid field in " .. id.value)
 		end
+		-- These compile to values rather than names, so they have no field to define.
+		if owner:sub(1, 1) == ":" or literals[owner] or owner == "..." then
+			fail(declared, "expected a binding name")
+		end
 		local base = symbol(rename(id, owner), env)
 		local method = separator == ":"
 		local valid = isIdentifier(key)
@@ -2328,38 +2408,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Compile one form in a block. In tail position the code returns the form's value.
-	-- (pick-values n expr) as forms Taro already compiles: `single` where one value is
-	-- wanted, otherwise where all n values are, in tail position or a multiple binding.
-	local function pickForm(node: Node, single: boolean): Node
-		local items = node.items
-		local n, value = pickCount(node), items[3]
-		local function form(head: string, ...: Node): Node
-			local copy = table.clone(node)
-			copy.items = { rename(items[1], head), ... }
-			return copy
-		end
-		if n == 0 then
-			-- Run it for its effects; no values, or nil where one is wanted.
-			return form("do", value, if single then rename(items[1], "nil") else form("values"))
-		elseif single and not isForm(value, "values") then
-			-- A call in an expression already gives one value.
-			return value
-		end
-		local names: {Node} = {}
-		for i = 1, n do
-			state.gensyms += 1
-			local name = rename(items[1], "__taro_g" .. state.gensyms .. "_pick")
-			name.gensym = true
-			names[i] = name
-		end
-		local binding = table.clone(node)
-		binding.items = names
-		local vector = table.clone(node)
-		vector.kind = "vector"
-		vector.items = { binding, value }
-		return form("let", vector, if single then names[1] else form("values", table.unpack(names)))
-	end
-
 	statement = function(node: Node, env: Env, tail: Tail): string
 		local function finish(code: string, value: string): string
 			if tail == true then
@@ -2532,7 +2580,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Luau code that builds the form `node` in a macro body. In a quasiquote, ,x inserts the
-	-- value of x, ,@xs inserts each item of the array xs, and name# is a fresh name.
+	-- value of x, ,@xs inserts each item of the array xs, and name# is a fresh name, which
+	-- name#: gives a type.
 	local function template(node: Node, env: Env, quasi: boolean): string
 		local function build(at: Node): string
 			if quasi and isForm(at, "unquote") then
@@ -2545,8 +2594,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			elseif quasi and isForm(at, "quasiquote") then
 				return fail(at, "nested quasiquote is not supported")
 			elseif at.kind == "symbol" then
-				if quasi and #at.value > 1 and at.value:sub(-1) == "#" then
-					return "__taro_m_auto(" .. quote(at.value:sub(1, -2)) .. ")"
+				local base, colon = at.value:match("^(.+)#(:?)$")
+				if quasi and base and colon then
+					return "__taro_m_auto(" .. quote(base) .. ", " .. quote(colon) .. ")"
 				end
 				return "__taro_m_sym(" .. quote(at.value) .. ", true)"
 			elseif at.kind == "number" or at.kind == "string" then
@@ -2955,35 +3005,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local expandForm: (Node, number) -> Node
 
-	local function invoke(node: Node, macro: Macro, depth: number): Node
-		local name = node.items[1].value
-		local previousSite, previousFile, previousExpand = state.site, state.file, state.expand
-		state.site, state.file = node, path
-		state.expand = function(form: Node): Node
-			return expandForm(form, depth + 1)
-		end
-		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
-		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
-		if not result[1] then
-			local err: any = result[2]
-			if type(err) == "table" and type(err.taro) == "string" then
-				error(err.taro, 0)
-			end
-			fail(node, "macro " .. name .. " failed: " .. (tostring(err):gsub("^taro%-macro:%d+: ", "")))
-		end
-		local value: any = result[2]
-		if value == nil or type(value) == "boolean" or type(value) == "number" or type(value) == "string" then
-			state.site = node
-			value = Macros.helpers(state)[3](value)
-			state.site = previousSite
-		elseif type(value) ~= "table" or type(value.kind) ~= "string" then
-			fail(node, "macro " .. name .. " returned " .. typeof(value) .. "; expected a form")
-		end
-		-- A macro may put strings, numbers and booleans into a form's items, as unquote does;
-		-- anything else that is not a form is an error at the call. A form built by hand as a
-		-- table may leave out `items` and `value`, and takes the call's position, as forms from
-		-- the helpers do. Such a form is copied, not changed, so a macro that returns the same
-		-- table again gets the position of each call.
+	-- Check and complete `value`, a form from the macro call `node`. `subject` starts an error,
+	-- such as "macro m returned". A macro may put strings, numbers and booleans into a form's
+	-- items, as unquote does; anything else that is not a form is an error at the call. A form
+	-- built by hand as a table may leave out `items` and `value`, and takes the call's position,
+	-- as forms from the helpers do. Such a form is copied, not changed, so a macro that returns
+	-- the same table again gets the position of each call.
+	local function completed(value: any, node: Node, subject: string): any
+		local previousSite = state.site
 		local toNode = Macros.helpers(state)[3]
 		local settled: {[any]: any} = {}
 		local function settle(form: any): any
@@ -2992,7 +3021,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local kind = form.kind
 			if not formKinds[kind] then
-				fail(node, "macro " .. name .. " returned a form of kind " .. kind
+				fail(node, subject .. " a form of kind " .. kind
 					.. "; expected list, vector, map, symbol, string or number")
 			end
 			local text = form.value
@@ -3005,7 +3034,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				local ok, parsed = pcall(Reader.read, if type(text) == "string" then text else "", path)
 				if not ok or #parsed ~= 1 or parsed[1].kind ~= "number" or parsed[1].value ~= text then
-					fail(node, "macro " .. name .. " returned a number form whose value is "
+					fail(node, subject .. " a number form whose value is "
 						.. (if type(text) == "string" then quote(text) else typeof(text)) .. "; expected a number")
 				end
 			elseif text == nil then
@@ -3013,10 +3042,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			elseif type(text) == "number" then
 				text = tostring(text)
 			elseif type(text) ~= "string" then
-				fail(node, "macro " .. name .. " returned a form whose value is " .. typeof(text) .. "; expected a string")
+				fail(node, subject .. " a form whose value is " .. typeof(text) .. "; expected a string")
 			end
 			if form.items ~= nil and type(form.items) ~= "table" then
-				fail(node, "macro " .. name .. " returned a form whose items are " .. typeof(form.items) .. "; expected a table")
+				fail(node, subject .. " a form whose items are " .. typeof(form.items) .. "; expected a table")
 			end
 			local result = form
 			if type(form.line) ~= "number" or type(form.column) ~= "number" or text ~= form.value or form.items == nil then
@@ -3028,6 +3057,21 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			settled[form] = result
 			local items: {any} = result.items
+			local count, last = 0, 0
+			for key in items :: {[any]: any} do
+				if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+					fail(node, subject .. " a form whose items have the key " .. Macros.view(key) .. "; expected an array")
+				end
+				count += 1
+				last = math.max(last, key)
+			end
+			if last > count then
+				local gap = 1
+				while items[gap] ~= nil do
+					gap += 1
+				end
+				fail(node, subject .. " a form whose item " .. gap .. " is nil; write (sym :nil) for a nil in the form")
+			end
 			local copy: {any}? = nil
 			for i, item in items do
 				local settledItem: any
@@ -3036,7 +3080,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					settledItem = toNode(item)
 					state.site = previousSite
 				elseif type(item) ~= "table" or type(item.kind) ~= "string" then
-					fail(node, "macro " .. name .. " returned a form containing " .. typeof(item) .. "; expected forms")
+					fail(node, subject .. " a form containing " .. typeof(item) .. "; expected forms")
 				else
 					settledItem = settle(item)
 				end
@@ -3056,6 +3100,39 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return result
 		end
 		return settle(value)
+	end
+
+	local function invoke(node: Node, macro: Macro, depth: number): Node
+		local name = node.items[1].value
+		local previousSite, previousFile, previousExpand = state.site, state.file, state.expand
+		state.site, state.file = node, path
+		state.expand = function(form: any): Node
+			local ok, result = pcall(completed, form, node, "macro " .. name .. " gave macroexpand")
+			if not ok then
+				-- The macro runs in a pcall that would add its own position to a plain message.
+				local raised: Macros.CompileError = { taro = tostring(result) }
+				error(raised, 0)
+			end
+			return expandForm(result, depth + 1)
+		end
+		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
+		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
+		if not result[1] then
+			local err: any = result[2]
+			if type(err) == "table" and type(err.taro) == "string" then
+				error(err.taro, 0)
+			end
+			fail(node, "macro " .. name .. " failed: " .. (tostring(err):gsub("^taro%-macro:%d+: ", "")))
+		end
+		local value: any = result[2]
+		if value == nil or type(value) == "boolean" or type(value) == "number" or type(value) == "string" then
+			state.site = node
+			value = Macros.helpers(state)[3](value)
+			state.site = previousSite
+		elseif type(value) ~= "table" or type(value.kind) ~= "string" then
+			fail(node, "macro " .. name .. " returned " .. typeof(value) .. "; expected a form")
+		end
+		return completed(value, node, "macro " .. name .. " returned")
 	end
 
 	-- The macro a list calls, if any. A symbol from a macro template names a macro of the

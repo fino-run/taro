@@ -532,6 +532,9 @@ check("(local M {}) (fn M.id-of<T> [x: T] -> T x) (M.id-of 5)", 5)
 emits("(local M {}) (fn M.my-f [] 1)", 'M["my-f"] = function()')
 emits("(local M {}) (fn M:add! [by: number] by)", 'M["add!"] = function(self, by: number)')
 emits("(local t {:a-b {}}) (fn t.a-b.c [] 4)", 't["a-b"].c = function()')
+for _, name in { ":x.y", ":x:y", "nil.x", "true:x", "...:x" } do
+	rejects("(fn " .. name .. " [] 1)", "case.taro:1:5: expected a binding name")
+end
 emits("(local M {}) (fn M.id-of<T> [x: T] -> T x)", 'M["id-of"] = function<T>(x: T): T')
 rejects("(local M {}) (fn M.1x [] 1)", "invalid field in M.1x")
 rejects("(local M {}) (fn M:f-x [self] 1)", "duplicate parameter self")

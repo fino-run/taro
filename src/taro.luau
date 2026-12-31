@@ -2377,6 +2377,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if not key:match("^[A-Za-z_][A-Za-z_0-9%-?!]*$") then
 			fail(declared, "invalid field in " .. id.value)
 		end
+		-- These compile to values rather than names, so they have no field to define.
+		if owner:sub(1, 1) == ":" or literals[owner] or owner == "..." then
+			fail(declared, "expected a binding name")
+		end
 		local base = symbol(rename(id, owner), env)
 		local method = separator == ":"
 		local valid = isIdentifier(key)

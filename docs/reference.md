@@ -381,6 +381,7 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(sort-by key xs)` | The items ordered by `(key x)` with `<`; items with equal keys keep their order |
 | `(distinct xs)` | The items without repeats, each where it first occurs. Every NaN is kept, since NaN does not equal itself |
 | `(keys t)`, `(vals t)` | The keys or values of a table, in the order `pairs` gives them |
+| `(assoc t key value)` | A copy of `t` with `value` at `key`. `nil` as `t` gives a new table |
 | `(merge t ...)` | A table with the entries of each table; a later table's value for a key wins |
 | `(get-in t path default)` | The value found by looking up each key of `path` in turn, or `default` (optional) where there is none |
 | `(assoc-in t path value)` | A copy of `t` with `value` at `path`. Copies each table along the path, starts a new one where a key is missing, and raises an error where a value on the path is not a table |
@@ -399,7 +400,32 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(partial f arg ...)` | A function that calls `f` with these arguments, followed by its own |
 | `(inc x)`, `(dec x)` | `x` plus or minus 1 |
 
-A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc-in` and `update-in` raise an error such as `frequencies: NaN cannot be a key` for one.
+A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, `assoc-in` and `update-in` raise an error such as `frequencies: NaN cannot be a key` for one.
+
+`check` follows the type of a record through `assoc`, `merge`, `get-in`, `assoc-in` and `update-in`:
+
+```clojure
+(local c (require :@taro/core))
+(type-alias Item {:sku string :qty number})
+(type-alias Order {:id number :status (| :open :paid) :items [Item] :note string?})
+(local order: Order {:id 1 :status :open :items [{:sku "pen" :qty 2}]})
+
+(local paid: Order (c.assoc order :status :paid))
+(local gift: Order (c.merge order {:note "gift"}))
+(local more: Order (c.update-in order [:items 1 :qty] c.inc))
+(local sku: string (c.get-in order [:items 1 :sku]))
+(local priced (c.assoc order :total 12))
+(print paid.status gift.note (. more.items 1 :qty) sku (+ priced.total 1))
+```
+
+| Call | Report |
+| --- | --- |
+| `(c.assoc order :status :payd)` | `assoc: field :status is (\| :open :paid), got :payd` |
+| `(c.merge order {:note 1})` | `merge: field :note is (\| string nil), got number` |
+| `(c.update-in order [:items 1 :qty] tostring)` | `update-in: field :qty is number, got string` |
+| `(c.get-in order [:itms 1])` | `get-in: no field :itms; the table has :id :items :note :status` |
+
+`merge` of five tables or more gives `any`. A field that the type does not have is allowed in `assoc`, `merge` and `assoc-in`, and the result's type has it, so a misspelled new field is not reported. In `get-in` it is an error, also with a default. Cast the table, `(c.get-in (:: config any) [:retries] 3)`, where the type leaves out fields that the data can have. A value of type `any`, such as decoded JSON, gives `any`. So does a table that a loop fills, until the function ends, and an accumulator that starts as `{}` or `[]`: `(c.reduce #(c.update-in $1 [$2.kind] ...) {} xs)`. A path must be written in the call for its fields to be checked.
 
 `set` is a special form, so destructuring the module as `(local {: set} ...)` does not work; call it as `c.set`.
 
@@ -890,6 +916,8 @@ It compiles to a Luau [type function](https://luau.org/types/type-functions/), w
 - `(error message 0)` is a type error with that message, where the type is used. Without the `0`, Luau puts the type function's name and line before the message.
 - `key: (| K "")` keeps the string itself as the type of a keyword argument, `"x"`. For `key: K`, Luau infers `string`.
 - `type-fn` stands at the top level of a file.
+
+`path: (path P)` is for a parameter that takes an array of keys. For an array literal, `P` is a table type with the type of each item under `"1"`, `"2"` and so on, so that a type function can follow the path; `[:items 1 :sku]` gives `{["1"]: "items", ["2"]: number, ["3"]: "sku"}`. `get-in` in `@taro/core` is `(fn get-in<T,P,D> [t: T path: (path P) default: D?] -> (of GetOr T P D) ...)`.
 
 ### Native code
 

@@ -445,6 +445,58 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(taro("check", "wrong.taro").stderr.strip(),
                          "wrong.taro:7:8: TypeError: no field :z; the record has :label :x")
 
+    def test_core_records(self):
+        # assoc, merge and the paths keep a record's type (#224).
+        types = """
+            (local c (require :@taro/core))
+            (local {: update-in} (require :@taro/core))
+            (type-alias Item {:sku string :qty number})
+            (type-alias Order {:id number :status (| :open :paid) :items [Item] :note string?})
+            (local order: Order {:id 1 :status :open :items [{:sku "pen" :qty 2}]})
+        """
+        good = types + """
+            (fn pay [o: Order] -> Order (c.assoc o :status :paid))
+            (local gift: Order (c.merge order {:note "gift"} {:id 2}))
+            (local more: Order (update-in order [:items 1 :qty] #(+ $ 1)))
+            (local again: Order (c.update-in more [:items 1 :qty] c.inc))
+            (local renamed: Order (c.assoc-in order [:items 1 :sku] "ink"))
+            (local priced (c.assoc order :total 12))
+            (local sku: string (c.get-in order [:items 1 :sku]))
+            (print (. (pay order) :status) gift.note gift.id (. again.items 1 :qty) (. renamed.items 1 :sku)
+                   (+ priced.total 1) (string.upper sku) (c.count order.items) (c.empty? order.items))
+            (local ages: {[string] number} {:ann 3})
+            (local older: {[string] number} (c.assoc ages :bo 4))
+            (print (. older :bo) (c.get-in ages [:cy] 0))
+            (local data: any {:a {:b 1}})
+            (print (c.get-in data [:a :c] "none") (. (c.assoc-in data [:a :b] "x") :a :b))
+            (local totals (c.reduce #(c.update-in $1 [$2.sku] (fn [n] (+ (or n 0) $2.qty))) {} order.items))
+            (print totals.pen)
+            (local index (collect [_ i (ipairs order.items)] i.sku i))
+            (print (c.get-in index [:pen :qty]))
+            (type-alias Light (| :red :green))
+            (fn seconds [light: Light] -> number (case light :red 20 :green 30))
+            (print (. (c.map seconds [:red :green]) 2))
+        """
+        target = self.directory / "good.taro"
+        target.write_text(textwrap.dedent(good))
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30"])
+        for call, message in [
+            ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
+            ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
+            ("(update-in order [:items 1 :qty] tostring)", "update-in: field :qty is number, got string"),
+            ("(c.assoc-in order [:items 1 :qty] :two)", "assoc-in: field :qty is number, got :two"),
+            ("(c.get-in order [:itms 1] 0)", "get-in: no field :itms; the table has :id :items :note :status"),
+            ("(c.get-in order [:id :x])", "get-in: :x is looked up in number, not in a table"),
+        ]:
+            target.write_text(textwrap.dedent(types) + f"(print {call})\n")
+            self.assertEqual(self.check(target), [f"7:8: TypeError: {message}"], call)
+
+    def check(self, path):
+        lines = run("lune", "run", str(ROOT / "cli.luau"), "check", str(path), check=False).stderr.splitlines()
+        return sorted({line.removeprefix(str(path) + ":") for line in lines if "Unused: " not in line})
+
     def test_case_try(self):
         # Each step's value is matched before the next runs; catch sees the first failure (#40).
         target = self.compile("""

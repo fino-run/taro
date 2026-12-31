@@ -1010,6 +1010,10 @@ class CodegenTests(unittest.TestCase):
             '(each [w (string.gmatch "a b" "%a")] (print w))',
             "(fn f [xs: any] (each [x xs] (print x)) nil)\n(f [1])",
             "(fn f [name string] (.. name string))\n(print f)",
+            "(fn f [x string] (+ x string.value))\n(print f)",
+            "(fn f [x string] (string:upper x))\n(print f)",
+            "(fn f [x any] (set any.count x) nil)\n(print f)",
+            "(fn f [x any] (print x (. any :count)) nil)\n(print f)",
             "(fn f [number] number)\n(print f)",
             "(fn f [x: number any] x)\n(print f)",
         ]:

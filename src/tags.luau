@@ -542,10 +542,12 @@ end
 -- The names of Luau's built-in types that a parameter is hardly ever named as.
 local typeNames: Set = { number = true, string = true, boolean = true, any = true, unknown = true, never = true }
 
--- Whether `node` has the symbol `name` in it.
+-- Whether `node` reads the name `name`, also for a field or a method of it. In string.upper, `string`
+-- is meant as Luau's library, so that is no use of a parameter with that name.
 local function mentions(node: Node, name: string): boolean
 	if node.kind == "symbol" then
-		return node.value == name
+		local field = node.value:match("^string%.([%w_]+)$")
+		return node.value:match("^[^.:]+") == name and not (field and (string :: any)[field])
 	end
 	for _, item in node.items do
 		if mentions(item, name) then

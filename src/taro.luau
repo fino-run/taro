@@ -265,6 +265,18 @@ local function withPrelude(prelude: {string}, code: string): string
 	return table.concat(prelude, "\n") .. (if code ~= "" then "\n" .. code else "")
 end
 
+-- Whether a Luau expression has `name` as a word outside strings and fields, so that it may
+-- read a local of that name.
+local function refersTo(code: string, name: string): boolean
+	code = code:gsub("\1[^\2]*\2", ""):gsub("\\.", ""):gsub('"[^"]*"', '""')
+	for before, word in code:gmatch("(%.?)([%a_][%w_]*)") do
+		if before == "" and word == name then
+			return true
+		end
+	end
+	return false
+end
+
 -- Remove the ";" that statementText puts before the first statement of a block, where
 -- nothing comes before it to be ambiguous with, and where Luau does not allow it.
 local function opening(text: string): string
@@ -574,11 +586,22 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return body({ node }, 1, env, tail)
 	end
 
+	-- In a guard of a case, the paths that the names of its pattern stand for.
+	local guardPaths = ""
+
+	-- `target`, or in a guard another name where a path that the guard reads refers to `target`.
+	local function outsidePaths(target: string): string
+		while guardPaths ~= "" and refersTo(guardPaths, target) do
+			target = "__taro_inner_" .. target
+		end
+		return target
+	end
+
 	local function bind(node: Node, env: Env, mutable: boolean): string
 		local name = node.value
 		if node.hash then
 			-- $1 to $9 cannot be written as binding names, so they cannot collide with others.
-			local target = "__taro_arg" .. name:sub(2)
+			local target = outsidePaths("__taro_arg" .. name:sub(2))
 			env[name] = { target = target, mutable = mutable }
 			return target
 		end
@@ -601,7 +624,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- REPL fields persist between entries, which one module's scan cannot see.
 			target = encodedName(name)
 		else
-			target = readable[name] or encodedName(name)
+			target = outsidePaths(readable[name] or encodedName(name))
 		end
 		if repl and env == top then
 			target = "__taro_repl." .. target
@@ -1146,12 +1169,13 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			doubted = table.clone(doubted)
 			compare(node)
 		end
-		if method then
-			scope.self = { target = "self", mutable = false }
+		local receiver = if method then outsidePaths("self") else nil
+		if receiver then
+			scope.self = { target = receiver, mutable = false }
 		end
 		local names: {string}, seen: {[string]: boolean}, prelude: {string} = {}, {}, {}
-		if explicitSelf then
-			table.insert(names, "self")
+		if explicitSelf and receiver then
+			table.insert(names, receiver)
 		end
 		local i = 1
 		while i <= #params.items do
@@ -1171,7 +1195,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				destructureFields(param, target, scope, false, prelude, seen)
 			else
 				target = bind(param, scope, false)
-				if (seen[target] and target ~= "_") or (method and target == "self") then
+				if (seen[target] and target ~= "_") or target == receiver then
 					fail(param, "duplicate parameter " .. param.value)
 				end
 				seen[target] = true
@@ -2706,12 +2730,15 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				saveFields(tests, binds, saved, fields)
 				-- Guards see pattern names as the paths they were matched at.
 				local guardEnv = table.clone(env)
+				local outerPaths = guardPaths
 				for _, entry in binds do
 					guardEnv[entry.name.value] = { target = entry.path, mutable = false }
+					guardPaths ..= " " .. entry.path
 				end
 				for _, guard in clause.guards do
 					table.insert(tests, { code = emit(guard, guardEnv), pure = false })
 				end
+				guardPaths = outerPaths
 				return ""
 			end)
 			local outerCompared = compared
@@ -2737,10 +2764,22 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local inner = branchBody(clause.body, branchEnv, tail)
 			local prelude: {string} = {}
+			local targets: {string}, paths: {string} = {}, {}
+			local captured = false
 			for _, entry in locals do
 				if entry.binding.used then
+					for _, target in targets do
+						captured = captured or refersTo(entry.path, target)
+					end
+					table.insert(targets, entry.target)
+					table.insert(paths, entry.path)
 					table.insert(prelude, "local " .. entry.target .. " = " .. entry.path)
 				end
+			end
+			if captured then
+				-- A name of the pattern is also the name of what a later path reads, such as the
+				-- matched value. One statement reads every path before it binds a name.
+				prelude = { "local " .. table.concat(targets, ", ") .. " = " .. table.concat(paths, ", ") }
 			end
 			compared = outerCompared
 			table.insert(arms, { tests = tests, code = withPrelude(prelude, inner) })
@@ -3473,7 +3512,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			valid = valid and isIdentifier(segment)
 		end
 		if valid then
-			return fn(node, env, "function " .. base .. separator .. key, generics, true, method), base .. "." .. key
+			-- A method that cannot name its receiver self, in the guard of a case, writes it out too.
+			local explicit = method and outsidePaths("self") ~= "self"
+			return fn(node, env, "function " .. base .. (if explicit then "." else separator) .. key, generics, true, method, explicit),
+				base .. "." .. key
 		end
 		-- Luau's function statement takes only identifiers, so `t["my-name"] = function` keeps the
 		-- name as written, as (set t.my-name (fn ...)) does. A method gets `self` written out.

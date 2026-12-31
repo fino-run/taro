@@ -203,6 +203,18 @@ class CodegenTests(unittest.TestCase):
                          ["3", "6", "ok", "1", "err", "3", "5", "0",
                           "letter", "small", "other", "4", "0"])
 
+    def test_case_binds_the_name_of_its_value(self):
+        # The types come from the value, not from the name that hides it (#200).
+        target = self.compile("""
+            (fn total [xs: [number]] -> number (case xs [xs y] (+ xs y) _ 0))
+            (fn first [xs: [number]] -> number
+              (case xs (where [x _] (= 3 ((fn [xs: number] (+ x xs)) 2))) x _ 0))
+            (print (total [4 5]) (first [1 9]))
+        """)
+        errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+        self.assertNotIn("TypeError", errors)
+        self.assertEqual(run("luau", target).stdout.split(), ["9", "1"])
+
     def test_case_on_recursive_union(self):
         # A tag test and a presence test in one condition made later clauses fail (#120).
         target = self.compile("""

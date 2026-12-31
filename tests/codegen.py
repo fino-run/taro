@@ -769,6 +769,7 @@ class CodegenTests(unittest.TestCase):
                 '(fn parse [op: string] -> Node\n  (var lhs: Node {:kind :num :value 1})\n')
         stack = ('(export-type Stack<T> {:items [T]})\n(local Stack {})\n'
                  '(fn Stack.new<T> [] -> (of Stack T) {:items []})\n')
+        say = "(fn say [x: string] (print x))\n"
         optional = "(type-alias T {:a number :b (| string nil)})\n"
         rows = [
             ('(fn f [x: string] (case x :a "one" _ nil))\n(f :a)\n',
@@ -777,21 +778,18 @@ class CodegenTests(unittest.TestCase):
             ('(fn f [x: string] (when (= x :a) (print x) "one"))\n(f :a)\n',
              "Expected this to be 'string', but got 'nil'",
              '(fn f [x: string] -> string? (when (= x :a) (print x) "one"))\n(f :a)\n'),
-            ('(fn f [x: number] (case x 1 (print "one") 2 (print "two")))\n(f 1)\n',
+            (say + '(fn f [x: number] (case x 1 (say "one") 2 (say "two")))\n(f 1)\n',
              "Expected this to be '()', but got 'nil'",
-             '(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)\n(f 1)\n'),
-            ('(fn f [x: number] (when (= x 1) (print "a") (print "one")))\n(f 1)\n',
-             "Expected this to be '()', but got 'nil'",
-             '(fn f [x: number] (when (= x 1) (print "a") (print "one")) nil)\n(f 1)\n'),
+             say + '(fn f [x: number] (case x 1 (say "one") 2 (say "two")) nil)\n(f 1)\n'),
             ('(local items: [number] [])\n(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))\n(push 1)\n',
              "Expected this to be 'nil', but got '()'",
              '(local items: [number] [])\n(local push: (-> [number] (values)) (fn [x: number] (table.insert items x)))\n(push 1)\n'),
             ('(fn f [x: number] -> nil (print x))\n(f 1)\n',
              "Expected this to be 'nil', but got '()'",
              '(fn f [x: number] -> (values) (print x))\n(fn g [x: number] -> nil (print x) nil)\n(f 1)\n(g 1)\n'),
-            ('(local f: (-> [number] (values)) (fn [x: number] (when (> x 1) (print x))))\n(f 1)\n',
+            (say + '(local f: (-> [string] (values)) (fn [x: string] (when (> x "a") (say "b") (say x))))\n(f "b")\n',
              "Expected this to be '()', but got 'nil'",
-             '(local f: (-> [number] (values)) (fn [x: number] (when (> x 1) (print x)) (values)))\n(f 1)\n'),
+             say + '(local f: (-> [string] (values)) (fn [x: string] (when (> x "a") (say "b") (say x)) (values)))\n(f "b")\n'),
             ('(local names ["a" "b"])\n(local name #(. names $))\n(print (name 1))\n',
              "Expected this to be 'number', but got 'unknown'",
              '(local names ["a" "b"])\n(local name #(. names (:: $ number)))\n(print (name 1))\n'),

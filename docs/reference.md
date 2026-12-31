@@ -111,7 +111,7 @@ local __taro_tmp1 = {}
 
 ### Editor protocol
 
-`taro repl --json` serves a REPL session to an editor or another program. Each line on standard input is a JSON object, the request, and gets one line on standard output, the reply, in order. The session ends when standard input closes.
+`taro repl --json` serves a REPL session to an editor or another program. Each line on standard input is a JSON object, the request, and gets one line on standard output, the reply, in order. Blank lines are skipped. The session ends when standard input closes.
 
 ```text
 {"id":1,"op":"eval","code":"(fn half [x] (/ x 2)) (print :hi) (half 5)"}
@@ -135,11 +135,11 @@ A request has an `op` and, for most operations, `code`. Each operation from `doc
 | `reset` | | |
 | `describe` | | `protocol`, which is `1`; `version`, Taro's; and `ops`, an array of these operations |
 
-- `id`, a string or a number, is copied to the reply.
-- `eval` and `compile` take `file`, `line` and `column`, which say where the code is from, so that errors and `find` give positions in that file. `file` is relative to the directory `taro` runs in, and the code's relative requires start from it. Without them the code is at `repl:1:1`. Lines and columns count from 1, and columns count bytes of UTF-8.
-- A request that fails has `error` in its reply in place of a result: a `message` and, where it is known, the `file`, `line` and `column`. `incomplete` is `true` when the code only stops early, inside a form or a string.
+- `id`, a string or a number up to 2^53, is copied to the reply.
+- `eval` and `compile` take `file`, `line` and `column`, which say where the code is from, so that errors and `find` give positions in that file. `file` is relative to the directory `taro` runs in, and the code's relative requires start from it. Without them the code is at `repl:1:1`. Lines and columns count from 1, and columns count bytes of UTF-8. Replies write paths with `/` and without `./`.
+- A request that fails has `error` in its reply in place of a result: a `message` and, where they are known, the `file`, `line` and `column`; an error in a `.luau` module has no `column`. `incomplete` is `true` when the code only stops early, inside a form or a string.
 - `out` and `err` hold what the program wrote to standard output and standard error since the last reply, when there is any. Commands it runs with `stdio` set to `"forward"` or `"inherit"` count too.
-- The program cannot read standard input, which holds the requests: `stdio.readLine`, `readToEnd` and `prompt` raise an error.
+- The program cannot read standard input, which holds the requests, or end the session: `stdio.readLine`, `readToEnd` and `prompt`, and `process.exit`, raise an error.
 - Ignore fields you do not know. A change that would break a client gives `protocol` a new number.
 - A request runs to its end before the next is read, so the way to stop an endless loop is to end the process.
 

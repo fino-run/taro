@@ -952,10 +952,10 @@ class CodegenTests(unittest.TestCase):
         ])
 
     def protocol(self, *requests):
-        """The replies of `taro repl --json`, run in self.directory, to requests given as objects or text."""
-        lines = [request if isinstance(request, str) else json.dumps(request) for request in requests]
+        """The replies of `taro repl --json`, run in self.directory, to requests given as objects or bytes."""
+        lines = [request if isinstance(request, bytes) else json.dumps(request).encode() for request in requests]
         result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), "repl", "--json"], cwd=self.directory, check=True,
-                                input="".join(line + "\n" for line in lines).encode(), capture_output=True)
+                                input=b"\n".join(lines), capture_output=True)
         self.assertEqual(result.stderr, b"")
         return [json.loads(line) for line in result.stdout.decode().splitlines()]
 
@@ -965,6 +965,8 @@ class CodegenTests(unittest.TestCase):
 
         (self.directory / "src").mkdir()
         (self.directory / "src/dep.taro").write_text('(print "loading")\n{:v 5 :go (fn [] (error "deep"))}\n', newline="\n")
+        (self.directory / "src/lu.luau").write_text('warn("careful")\nreturn { f = function()\n\terror("lu")\nend }\n')
+        (self.directory / "src/open.taro").write_text("(macro m [x]")
         ops = ["eval", "doc", "find", "complete", "compile", "reload", "reset", "describe"]
         version = run("lune", "run", "cli.luau", "--version").stdout.split()[-1]
         at = {"file": "src/main.taro", "line": 10, "column": 3}
@@ -994,22 +996,33 @@ class CodegenTests(unittest.TestCase):
             ({"op": "eval", "code": '(stdio.write "\\xff\\0é")'}, {"values": [], "out": "\ufffd\0é"}),
             ({"op": "eval", "code": "(error (setmetatable {} {:__tostring (fn [] (error :no))}))"},
              {"error": {"message": "an error value that cannot be shown"}}),
+            ({"op": "eval", "code": "(stdio.write true)"}, error("expected a string, got boolean")),
+            ({"op": "eval", "code": "(process.exit 1)"}, error("process.exit would end the editor's session")),
+            ({"op": "eval", "code": '(macro m [x] (print "expanding") x) (m 1)'}, {"values": ["1"], "out": "expanding\n"}),
+            # An error from Lune names the call, one from Luau code has no column.
+            ({"op": "eval", "code": '(serde.decode :json "{")', **at},
+             error("EOF while parsing an object at line 1 column 1", "src/main.taro", 10, 3)),
+            ({"op": "eval", "code": '(error "a\nb:3:4: c" 0)'}, {"error": {"message": "a\nb:3:4: c"}}),
+            ({"op": "eval", "code": "(local l (require :./src/lu)) (l.f)"},
+             {"error": {"message": "lu", "file": "src/lu.luau", "line": 3}, "err": "careful\n"}),
+            # Only the request's own code can be incomplete.
+            ({"op": "eval", "code": "(import-macros :./open)", **at}, error("unclosed list, expected )", "src/open.taro")),
             ({"op": "reset"}, {}),
             ({"op": "eval", "code": "d"}, error("unknown name d")),
             ({"op": "nope"}, {"error": {"message": "op must be one of " + ", ".join(ops)}}),
             ({"op": "eval"}, {"error": {"message": "eval takes a string, code"}}),
             ({"op": "doc", "code": "(f)"}, {"error": {"message": "doc takes a name as code"}}),
-            ({"op": "eval", "code": "1", "line": 0}, {"error": {"message": "line must be a whole number from 1"}}),
+            ({"op": "eval", "code": "1", "line": 0}, {"error": {"message": "line must be a whole number from 1 to 1000000"}}),
             ({"op": "eval", "code": "1", "file": 1}, {"error": {"message": "file must be a string"}}),
         ]
         requests = [{"id": number, **request} for number, (request, _) in enumerate(cases)]
-        replies = self.protocol(*requests, "not json", "", "[1]", {"id": "a", "op": "reset"}, {"id": [1], "op": "reset"})
-        self.assertEqual(len(replies), len(cases) + 4)
+        replies = self.protocol(*requests, b"not json", b'{"id":1,"code":"\xff"}', b"", b"[1]", {"id": "a", "op": "reset"}, {"id": [1], "op": "reset"})
+        self.assertEqual(len(replies), len(cases) + 5)
         for number, (request, expected) in enumerate(cases):
             with self.subTest(request):
                 self.assertEqual(replies[number], {"id": number, **expected})
-        self.assertEqual(replies[-4:], [{"error": {"message": "a request is a JSON object on one line"}},
-                                        {"error": {"message": "op must be one of " + ", ".join(ops)}}, {"id": "a"}, {}])
+        self.assertEqual(replies[-5:], [{"error": {"message": "a request is a JSON object on one line"}}] * 2
+                         + [{"error": {"message": "op must be one of " + ", ".join(ops)}}, {"id": "a"}, {}])
 
     def test_repl(self):
         session = (

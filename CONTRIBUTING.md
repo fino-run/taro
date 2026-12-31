@@ -28,6 +28,8 @@ git config core.hooksPath .githooks
 | `src/macros.luau` | Forms and helper functions for macro code at compile time |
 | `src/format.luau` | Formatter for `taro fmt` |
 | `src/taro.luau` | Compiler: nodes to a Luau module |
+| `src/repl.luau` | REPL commands, such as `,doc` |
+| `src/forms.luau` | What `,doc` shows for each special form and operator |
 | `cli.luau` | [Lune](https://github.com/lune-org/lune) command-line driver |
 | `lib/` | Libraries that ship with Taro, required as `@taro/<name>` |
 | `scripts/bundle.luau` | Bundles `cli.luau`, `src/` and `lib/` into one file for `lune build` |
@@ -51,7 +53,7 @@ git config core.hooksPath .githooks
 
 - Open or find an issue first for anything larger than a bug fix.
 - Add tests for each new form: a runtime `check` and compile-error `rejects` cases in `tests/unit.luau`, and a strict-analyzer case in `tests/codegen.py` when the form affects types or generated statements.
-- Add a new special form or operator to the lists in `editors/vscode/syntaxes/taro.tmLanguage.json`.
+- Add a new special form or operator to the lists in `editors/vscode/syntaxes/taro.tmLanguage.json`, and describe it in `src/forms.luau`.
 - Document new forms in `docs/reference.md`, and in `docs/fennel.md` when Fennel has a counterpart. `tests/docs.luau` checks that each ` ```taro ` or ` ```clojure ` block compiles, that a ` ```luau ` block after one appears in its output, and that each row of a table headed `Taro | Luau` compiles to output containing its Luau, where ` ... ` matches any text. A `<!-- doctest: forms -->` line before a table adds `forms` before each row, and before a code block adds them before the block, for names they need. A name that is not bound is a compile error, so examples bind the names they use.
 - Format changed `.taro` files with `lune run cli.luau fmt <paths...>`. `tests/format.luau` fails on an unformatted file under `examples/`, `bench/`, `lib/` or `tests/lib/`, or an unformatted `tasks.taro`.
 - Generated code must pass `luau-analyze` in `--!strict` mode.

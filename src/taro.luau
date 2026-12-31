@@ -11,7 +11,12 @@ type Env = {[string]: Binding}
 type Macro = (...any) -> ...any
 -- State carried between REPL entries. Top-level names compile to fields of `__taro_repl`, a
 -- table the host provides, so later entries and earlier functions share them.
-export type Repl = { bindings: {[string]: Binding}, macros: {[string]: Macro} }
+-- With `preview`, an entry compiles as a module of its own that can use the session's names,
+-- and changes nothing in the session. The compiler keeps in `session` what the macros of
+-- earlier entries share with later ones.
+export type Repl = {
+	bindings: {[string]: Binding}, macros: {[string]: Macro}, preview: boolean?, session: Macros.Session?,
+}
 export type Options = {
 	native: boolean?,
 	readModule: ((path: string, from: string) -> (string, string))?,
@@ -102,6 +107,28 @@ local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "
 local formKinds: {[string]: boolean} = {
 	list = true, vector = true, map = true, symbol = true, string = true, number = true,
 }
+
+-- Where each macro was defined: the file, its text, and the (macro ...), (macros ...) or
+-- (fn ...) form in it.
+export type MacroOrigin = { path: string, source: string, form: Node }
+local macroOrigins: {[Macro]: MacroOrigin} = setmetatable({}, { __mode = "k" }) :: any
+
+-- The lines of a docstring. Lines after the first lose the indentation they share, as in
+-- Python's cleandoc.
+local function docLines(text: string): {string}
+	local lines = text:gsub("[\0-\9\11-\31\127]", " "):split("\n")
+	local shared: number? = nil
+	for n = 2, #lines do
+		local leading = #(lines[n]:match("^ *") :: string)
+		if leading < #lines[n] then
+			shared = math.min(shared or leading, leading)
+		end
+	end
+	for n, line in lines do
+		lines[n] = (if n > 1 and shared then line:sub(shared + 1) else line):gsub("%s+$", "")
+	end
+	return lines
+end
 
 local function quote(value: string): string
 	-- Valid UTF-8 stays readable; other bytes above 127 are escaped so the output is UTF-8.
@@ -275,11 +302,18 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	session: Macros.Session?, exports: {[string]: Macro}?): string
 	local path = filename or "<input>"
 	local forms = Reader.read(source, path)
-	local state = session or Macros.newSession()
+	-- The REPL session is the entry's; a macro module that it imports has its own names.
+	local entry = if session then nil else options and options.repl
+	local state = session or (entry and entry.session) or Macros.newSession()
 	if not session then
-		state.importing[path] = true
+		-- A later entry reads a macro module again, so that it sees changes to the file.
+		state.site, state.importing, state.modules = nil, { [path] = true }, {}
 	end
-	local repl = options and options.repl
+	if entry then
+		entry.session = state
+	end
+	local preview = entry ~= nil and entry.preview == true
+	local repl = if preview then nil else entry
 	local requires: {[string]: Required} = options and options.requires or {}
 	local globals: {[string]: boolean} = table.clone(luauGlobals)
 	for _, name in options and options.globals or {} do
@@ -288,11 +322,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- The names of `requires` that the module uses without binding them.
 	local required: {[string]: boolean} = {}
 	-- Macros visible in this file: defined here or imported.
-	local macros: {[string]: Macro} = if repl then repl.macros else {}
+	local macros: {[string]: Macro} = if not entry then {} elseif preview then table.clone(entry.macros) else entry.macros
 	-- The file's top-level scope.
 	local top: Env = { ["..."] = varargs }
-	if repl then
-		for name, binding in repl.bindings do
+	if entry then
+		for name, binding in entry.bindings do
 			top[name] = binding
 		end
 	end
@@ -315,16 +349,20 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return "\1" .. node.line .. ":" .. node.column .. "\2"
 	end
 
-	-- The local a free name of `requires` is bound to in the module's header.
-	local function requiredName(name: string): string
-		if readable[name] then
-			return readable[name]
-		elseif isIdentifier(name) and name:sub(1, 7) ~= "__taro_" then
+	-- A name as a Luau identifier that it cannot share with another name.
+	local function encodedName(name: string): string
+		if isIdentifier(name) and name:sub(1, 7) ~= "__taro_" and name ~= "type" and name ~= "table" then
 			return name
 		end
 		return "__taro_" .. name:gsub(".", function(ch)
 			return ("%02x"):format(string.byte(ch))
 		end)
+	end
+
+	-- The local a name is bound to at the top of a module: one of `requires` in the header, or
+	-- one from the session in a preview.
+	local function moduleName(name: string): string
+		return readable[name] or encodedName(name)
 	end
 
 	local function rename(node: Node, value: string): Node
@@ -403,13 +441,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local target = name
 		if node.gensym then
 			target = name -- gensym makes a unique identifier
-		elseif readable[name] and not (repl and env == top) then
+		elseif repl and env == top then
 			-- REPL fields persist between entries, which one module's scan cannot see.
-			target = readable[name]
-		elseif not isIdentifier(name) or name:sub(1, 7) == "__taro_" or name == "type" or name == "table" then
-			target = "__taro_" .. name:gsub(".", function(ch)
-				return ("%02x"):format(string.byte(ch))
-			end)
+			target = encodedName(name)
+		else
+			target = readable[name] or encodedName(name)
 		end
 		if repl and env == top then
 			target = "__taro_repl." .. target
@@ -456,7 +492,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if free then
 			required[first] = true
 		end
-		local result = if env[first] then env[first].target elseif free then requiredName(first) else first
+		local result = if env[first] then env[first].target elseif free then moduleName(first) else first
 		while rest ~= "" do
 			local field, tail = rest:match("^%.([A-Za-z_][A-Za-z_0-9%-?!]*)(.*)$")
 			if not field or not tail then
@@ -807,18 +843,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local doc = ""
 		if items[start] and items[start].kind == "string" and start < #items then
 			if named then
-				local text = items[start].value:gsub("[\0-\9\11-\31\127]", " ")
-				local lines = text:split("\n")
-				-- Lines after the first lose the indentation they share, as in Python's cleandoc.
-				local shared: number? = nil
-				for n = 2, #lines do
-					local leading = #(lines[n]:match("^ *") :: string)
-					if leading < #lines[n] then
-						shared = math.min(shared or leading, leading)
-					end
-				end
-				for n, line in lines do
-					line = (if n > 1 and shared then line:sub(shared + 1) else line):gsub("%s+$", "")
+				for _, line in docLines(items[start].value) do
 					doc ..= (if line == "" then "---" else "--- " .. line) .. "\n"
 				end
 				doc ..= mark(node)
@@ -2642,7 +2667,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if fnName(node) then
 				return hoisted()
 			end
-			return "(" .. fn(node, env, "function", "", false, false) .. ")"
+			return "(" .. mark(node) .. fn(node, env, "function", "", false, false) .. ")"
 		elseif op == "::" then
 			if #items ~= 3 then
 				if #items > 3 then
@@ -2734,7 +2759,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(at, "expected a macro name")
 		elseif special[name] or infix[name] then
 			fail(at, "cannot define a macro named " .. name .. "; it is a reserved form")
-		elseif macros[name] then
+		elseif macros[name] and not entry then
+			-- A REPL entry can define a macro again, as it can a function.
 			fail(at, "macro " .. name .. " is already defined")
 		end
 	end
@@ -2755,7 +2781,26 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		checkMacroName(name.value, name)
 		local fnNode = table.clone(node)
 		fnNode.items = table.move(items, 3, #items, 2, { rename(items[1], "fn") })
-		addMacro(name.value, loadMacro(node, fnNode, name.value))
+		local macro = loadMacro(node, fnNode, name.value)
+		macroOrigins[macro] = { path = path, source = source, form = node }
+		addMacro(name.value, macro)
+	end
+
+	-- The function written as the value of :name in a table in `node`, such as the one that
+	-- (macros {:name (fn [x] ...)}) defines a macro with.
+	local function keyedFunction(node: Node, name: string): Node?
+		for i, item in node.items do
+			local value = node.items[i + 1]
+			if node.kind == "map" and i % 2 == 1 and value and isForm(value, "fn")
+				and (token(item, ":" .. name) or item.kind == "string" and item.value == name) then
+				return value
+			end
+			local found = keyedFunction(item, name)
+			if found then
+				return found
+			end
+		end
+		return nil
 	end
 
 	-- (macros table) defines a macro for each function in the table, which is evaluated at
@@ -2795,6 +2840,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		table.sort(names)
 		for _, name in names do
 			checkMacroName(name, node.items[2])
+			macroOrigins[value[name]] = { path = path, source = source, form = keyedFunction(node.items[2], name) or node }
 			addMacro(name, value[name])
 		end
 	end
@@ -2831,7 +2877,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	-- Importing a module again, directly or through another module, adds the same macros.
 	local function importMacro(name: string, macro: Macro, at: Node)
-		if macros[name] and macros[name] ~= macro then
+		if macros[name] and macros[name] ~= macro and not entry then
 			fail(at, "macro " .. name .. " is already defined")
 		end
 		macros[name] = macro
@@ -3301,6 +3347,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 	end
+	if preview and entry then
+		-- Show the session's names as the module that defined them would write them.
+		for name, binding in entry.bindings do
+			top[name] = { target = moduleName(name), mutable = binding.mutable }
+		end
+	end
 	local header = if native then "--!strict\n--!native\n" else "--!strict\n"
 	local code = body(expanded, 1, top, true)
 	if repl then
@@ -3320,7 +3372,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local expression = if type(origin) == "string"
 			then "require(" .. quote(origin) .. ")"
 			else "require(" .. quote(origin.module) .. ")[" .. quote(origin.field) .. "]"
-		header ..= "local " .. requiredName(name) .. " = " .. expression .. "\n"
+		header ..= "local " .. moduleName(name) .. " = " .. expression .. "\n"
 	end
 	-- After a require line, a statement that starts with ( keeps its ; so that it is not read as a call.
 	return header .. (if #names > 0 then code else opening(code)) .. "\n"
@@ -3328,11 +3380,71 @@ end
 
 -- Compile Taro source to a Luau module and a map from generated positions to source positions.
 local function compileWithMap(source: string, filename: string?, options: Options?): (string, SourceMap)
-	return strip(compileRaw(source, filename, options))
+	local repl = options and options.repl
+	if not repl or repl.preview then
+		return strip(compileRaw(source, filename, options))
+	end
+	-- An entry that fails to compile leaves the session's macros as they were.
+	local macros = table.clone(repl.macros)
+	local compiled, code = pcall(function(): string
+		return compileRaw(source, filename, options)
+	end)
+	if not compiled then
+		table.clear(repl.macros)
+		for name, macro in macros do
+			repl.macros[name] = macro
+		end
+		error(code, 0)
+	end
+	return strip(code)
 end
 
 local function compile(source: string, filename: string?, options: Options?): string
-	return (strip(compileRaw(source, filename, options)))
+	return (compileWithMap(source, filename, options))
 end
 
-return { compile = compile, compileWithMap = compileWithMap, locate = locate }
+-- The source positions of a generated line, in order, or of the closest mapped line before it.
+local function positions(map: SourceMap, line: number): {{line: number, column: number}}
+	for at = math.min(line, #map.lines), 1, -1 do
+		if #map.lines[at] > 0 then
+			local found: {{line: number, column: number}} = {}
+			for _, mark in map.lines[at] do
+				table.insert(found, { line = mark.line, column = mark.sourceColumn })
+			end
+			return found
+		end
+	end
+	return {}
+end
+
+-- Where the function of a macro, as in a REPL session's `macros`, was defined.
+local function macroOrigin(macro: Macro): MacroOrigin?
+	return macroOrigins[macro]
+end
+
+-- The names of the forms and operators that have compiler meaning.
+local function formNames(): {string}
+	local names: {string} = {}
+	for _, set in { special, infix } :: {{[string]: any}} do
+		for name in set do
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+-- The globals that a module can use without a binding or an option.
+local function globalNames(): {string}
+	local names: {string} = {}
+	for name in luauGlobals do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	return names
+end
+
+return {
+	compile = compile, compileWithMap = compileWithMap, locate = locate, positions = positions,
+	macroOrigin = macroOrigin, formNames = formNames, globalNames = globalNames, docLines = docLines,
+}

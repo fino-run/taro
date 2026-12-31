@@ -2569,7 +2569,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Luau code that builds the form `node` in a macro body. In a quasiquote, ,x inserts the
-	-- value of x, ,@xs inserts each item of the array xs, and name# is a fresh name.
+	-- value of x, ,@xs inserts each item of the array xs, and name# is a fresh name, which
+	-- name#: gives a type.
 	local function template(node: Node, env: Env, quasi: boolean): string
 		local function build(at: Node): string
 			if quasi and isForm(at, "unquote") then
@@ -2582,8 +2583,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			elseif quasi and isForm(at, "quasiquote") then
 				return fail(at, "nested quasiquote is not supported")
 			elseif at.kind == "symbol" then
-				if quasi and #at.value > 1 and at.value:sub(-1) == "#" then
-					return "__taro_m_auto(" .. quote(at.value:sub(1, -2)) .. ")"
+				local base, colon = at.value:match("^(.+)#(:?)$")
+				if quasi and base and colon then
+					return "__taro_m_auto(" .. quote(base) .. ", " .. quote(colon) .. ")"
 				end
 				return "__taro_m_sym(" .. quote(at.value) .. ", true)"
 			elseif at.kind == "number" or at.kind == "string" then
@@ -2992,35 +2994,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local expandForm: (Node, number) -> Node
 
-	local function invoke(node: Node, macro: Macro, depth: number): Node
-		local name = node.items[1].value
-		local previousSite, previousFile, previousExpand = state.site, state.file, state.expand
-		state.site, state.file = node, path
-		state.expand = function(form: Node): Node
-			return expandForm(form, depth + 1)
-		end
-		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
-		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
-		if not result[1] then
-			local err: any = result[2]
-			if type(err) == "table" and type(err.taro) == "string" then
-				error(err.taro, 0)
-			end
-			fail(node, "macro " .. name .. " failed: " .. (tostring(err):gsub("^taro%-macro:%d+: ", "")))
-		end
-		local value: any = result[2]
-		if value == nil or type(value) == "boolean" or type(value) == "number" or type(value) == "string" then
-			state.site = node
-			value = Macros.helpers(state)[3](value)
-			state.site = previousSite
-		elseif type(value) ~= "table" or type(value.kind) ~= "string" then
-			fail(node, "macro " .. name .. " returned " .. typeof(value) .. "; expected a form")
-		end
-		-- A macro may put strings, numbers and booleans into a form's items, as unquote does;
-		-- anything else that is not a form is an error at the call. A form built by hand as a
-		-- table may leave out `items` and `value`, and takes the call's position, as forms from
-		-- the helpers do. Such a form is copied, not changed, so a macro that returns the same
-		-- table again gets the position of each call.
+	-- Check and complete `value`, a form from the macro call `node`. `subject` starts an error,
+	-- such as "macro m returned". A macro may put strings, numbers and booleans into a form's
+	-- items, as unquote does; anything else that is not a form is an error at the call. A form
+	-- built by hand as a table may leave out `items` and `value`, and takes the call's position,
+	-- as forms from the helpers do. Such a form is copied, not changed, so a macro that returns
+	-- the same table again gets the position of each call.
+	local function completed(value: any, node: Node, subject: string): any
+		local previousSite = state.site
 		local toNode = Macros.helpers(state)[3]
 		local settled: {[any]: any} = {}
 		local function settle(form: any): any
@@ -3029,7 +3010,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local kind = form.kind
 			if not formKinds[kind] then
-				fail(node, "macro " .. name .. " returned a form of kind " .. kind
+				fail(node, subject .. " a form of kind " .. kind
 					.. "; expected list, vector, map, symbol, string or number")
 			end
 			local text = form.value
@@ -3042,7 +3023,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				local ok, parsed = pcall(Reader.read, if type(text) == "string" then text else "", path)
 				if not ok or #parsed ~= 1 or parsed[1].kind ~= "number" or parsed[1].value ~= text then
-					fail(node, "macro " .. name .. " returned a number form whose value is "
+					fail(node, subject .. " a number form whose value is "
 						.. (if type(text) == "string" then quote(text) else typeof(text)) .. "; expected a number")
 				end
 			elseif text == nil then
@@ -3050,10 +3031,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			elseif type(text) == "number" then
 				text = tostring(text)
 			elseif type(text) ~= "string" then
-				fail(node, "macro " .. name .. " returned a form whose value is " .. typeof(text) .. "; expected a string")
+				fail(node, subject .. " a form whose value is " .. typeof(text) .. "; expected a string")
 			end
 			if form.items ~= nil and type(form.items) ~= "table" then
-				fail(node, "macro " .. name .. " returned a form whose items are " .. typeof(form.items) .. "; expected a table")
+				fail(node, subject .. " a form whose items are " .. typeof(form.items) .. "; expected a table")
 			end
 			local result = form
 			if type(form.line) ~= "number" or type(form.column) ~= "number" or text ~= form.value or form.items == nil then
@@ -3065,6 +3046,21 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			settled[form] = result
 			local items: {any} = result.items
+			local count, last = 0, 0
+			for key in items :: {[any]: any} do
+				if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+					fail(node, subject .. " a form whose items have the key " .. Macros.view(key) .. "; expected an array")
+				end
+				count += 1
+				last = math.max(last, key)
+			end
+			if last > count then
+				local gap = 1
+				while items[gap] ~= nil do
+					gap += 1
+				end
+				fail(node, subject .. " a form whose item " .. gap .. " is nil; write (sym :nil) for a nil in the form")
+			end
 			local copy: {any}? = nil
 			for i, item in items do
 				local settledItem: any
@@ -3073,7 +3069,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					settledItem = toNode(item)
 					state.site = previousSite
 				elseif type(item) ~= "table" or type(item.kind) ~= "string" then
-					fail(node, "macro " .. name .. " returned a form containing " .. typeof(item) .. "; expected forms")
+					fail(node, subject .. " a form containing " .. typeof(item) .. "; expected forms")
 				else
 					settledItem = settle(item)
 				end
@@ -3093,6 +3089,39 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return result
 		end
 		return settle(value)
+	end
+
+	local function invoke(node: Node, macro: Macro, depth: number): Node
+		local name = node.items[1].value
+		local previousSite, previousFile, previousExpand = state.site, state.file, state.expand
+		state.site, state.file = node, path
+		state.expand = function(form: any): Node
+			local ok, result = pcall(completed, form, node, "macro " .. name .. " gave macroexpand")
+			if not ok then
+				-- The macro runs in a pcall that would add its own position to a plain message.
+				local raised: Macros.CompileError = { taro = tostring(result) }
+				error(raised, 0)
+			end
+			return expandForm(result, depth + 1)
+		end
+		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
+		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
+		if not result[1] then
+			local err: any = result[2]
+			if type(err) == "table" and type(err.taro) == "string" then
+				error(err.taro, 0)
+			end
+			fail(node, "macro " .. name .. " failed: " .. (tostring(err):gsub("^taro%-macro:%d+: ", "")))
+		end
+		local value: any = result[2]
+		if value == nil or type(value) == "boolean" or type(value) == "number" or type(value) == "string" then
+			state.site = node
+			value = Macros.helpers(state)[3](value)
+			state.site = previousSite
+		elseif type(value) ~= "table" or type(value.kind) ~= "string" then
+			fail(node, "macro " .. name .. " returned " .. typeof(value) .. "; expected a form")
+		end
+		return completed(value, node, "macro " .. name .. " returned")
 	end
 
 	-- The macro a list calls, if any. A symbol from a macro template names a macro of the

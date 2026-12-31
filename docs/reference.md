@@ -814,14 +814,14 @@ end
 | `` `form `` | Quasiquote: build `form` as data. Only in a macro body |
 | `,x` | Unquote: insert the value of `x`, a form, number, string, boolean or `nil` |
 | `,@xs` | Insert each item of the array `xs`. `,@...` inserts the macro's extra arguments. A `nil` in `xs` is skipped, so `,@[1 nil 3]` inserts `1` and `3` |
-| `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote |
+| `name#` | In a quasiquote, a fresh name, the same within one evaluation of the quasiquote. Where it is bound it can take a type, as in `` `(fn [n#: number] (+ n# 1)) `` |
 | `'form` | Quote: build `form` as data, without unquoting |
 | `(import-macros :./file)` | Make the macros defined in `file.taro` available, relative to this file. An alias works too, as in `(import-macros :@geo/macros)`; see [Libraries from elsewhere](#libraries-from-elsewhere). Importing a file again, directly or through another macro module, is allowed; a different macro with a name already defined is an error |
 | `(import-macros {: unless :swap! swap} :./file)` | Import only the named macros, `swap!` under the name `swap`. A name the file does not define is an error |
 | `(import-macros c :./file)` | Bind the file's macros to `c`: `(c.unless ...)` expands `unless`, and `unless` alone stays free |
 | `(import-macros {: a} :./x c :./y)` | Several binding and path pairs |
 
-A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is `"list"`, `"vector"`, `"map"`, `"symbol"`, `"string"` or `"number"`. Lists, vectors and tables keep their elements in `items`, so destructure with `(macro m [{:items [a b]}] ...)`. A macro can also build a form as a table, such as `{:kind :map :items ["a" 1]}`: `items` defaults to `[]` and `value` to `""`. A number form's `value` is a number, such as `(/ 1 0)`, or text the reader reads as one, such as `"1e3"`. A form of another kind, or whose `value` or `items` does not fit, is an error at the macro call. The compiler copies such a table rather than changing it, so a macro may return the same one from several calls. Macro bodies are ordinary Taro and can use Luau's standard library, plus:
+A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is `"list"`, `"vector"`, `"map"`, `"symbol"`, `"string"` or `"number"`. Lists, vectors and tables keep their elements in `items`, so destructure with `(macro m [{:items [a b]}] ...)`. A macro can also build a form as a table, such as `{:kind :map :items ["a" 1]}`: `items` defaults to `[]` and `value` to `""`. A number form's `value` is a number, such as `(/ 1 0)`, or text the reader reads as one, such as `"1e3"`. `items` is an array with no `nil` before its last item; write `(sym :nil)` for a `nil` in the form. A form of another kind, or whose `value` or `items` does not fit, is an error at the macro call. `macroexpand` checks and completes a form in the same way. The compiler copies such a table rather than changing it, so a macro may return the same one from several calls. Macro bodies are ordinary Taro and can use Luau's standard library, plus:
 
 | Function | Result |
 | --- | --- |

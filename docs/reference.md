@@ -110,29 +110,6 @@ local __taro_tmp1 = {}
 
 `,reload` changes the module's table in place, so every name bound to the table sees the new functions; a name bound to one of its functions keeps the old one. Where the table cannot be changed, because it is frozen or another module made it, `,reload` says to require the module again. If the file does not load, the module stays as it was. A function in the module that sets a field of the module's own table sets it in the new table, not in the one the names are bound to. The modules it requires are not loaded again. For a module of macros, run the `import-macros` again.
 
-### Projects
-
-`taro new name` creates an application in the directory `name`, and `taro new --lib name` a library. The directory must not exist, or be empty apart from `.git`. The project's name is the directory's, made of letters, digits, `-`, `_` and `.`.
-
-| File | Content |
-| --- | --- |
-| `src/main.taro`, `src/greeting.taro` | An application: a program and a module it uses |
-| `src/init.taro` | A library: its main module, which an [alias](#libraries-from-elsewhere) for `src` gives |
-| `tests/` | Tests, run by `taro test` |
-| `tasks.taro` | [Tasks](#tasks): `taro task check` checks types and formatting and runs the tests, and `taro task build` compiles `src` to `out` |
-| `rokit.toml` | The versions of Taro, Lune and Luau, for [Rokit](https://github.com/rojo-rbx/rokit). Taro's is the version that created the project |
-| `.github/workflows/test.yml` | A GitHub Actions workflow that installs those versions and runs `taro task check` |
-| `README.md`, `AGENTS.md` | The commands above, for people and for coding agents, with links to this reference |
-| `.gitignore`, `.gitattributes` | Ignore `out`; keep `\n` line endings, which `taro fmt` expects |
-
-```sh
-$ taro new hello
-$ cd hello
-$ taro src/main.taro
-Hello, world!
-$ taro task check
-```
-
 ### Editor protocol
 
 `taro repl --json` serves a REPL session to an editor or another program. Each line on standard input is a JSON object, the request, and gets one line on standard output, the reply, in order. Blank lines are skipped. The session ends when standard input closes.
@@ -166,6 +143,29 @@ A request has an `op` and, for most operations, `code`. Each operation from `doc
 - The program cannot read standard input, which holds the requests, or end the session: `stdio.readLine`, `readToEnd` and `prompt`, and `process.exit`, raise an error.
 - Ignore fields you do not know. A change that would break a client gives `protocol` a new number.
 - A request runs to its end before the next is read, so the way to stop an endless loop is to end the process.
+
+### Projects
+
+`taro new name` creates an application in the directory `name`, and `taro new --lib name` a library. The directory must not exist, or be empty apart from `.git`. The project's name is the directory's, made of letters, digits, `-`, `_` and `.`.
+
+| File | Content |
+| --- | --- |
+| `src/main.taro`, `src/greeting.taro` | An application: a program and a module it uses |
+| `src/init.taro` | A library: its main module, which an [alias](#libraries-from-elsewhere) for `src` gives |
+| `tests/` | Tests, run by `taro test` |
+| `tasks.taro` | [Tasks](#tasks): `taro task check` checks types and formatting and runs the tests, and `taro task build` compiles `src` to `out` |
+| `rokit.toml` | The versions of Taro, Lune and Luau, for [Rokit](https://github.com/rojo-rbx/rokit). Taro's is the version that created the project |
+| `.github/workflows/test.yml` | A GitHub Actions workflow that installs those versions and runs `taro task check` |
+| `README.md`, `AGENTS.md` | The commands above, for people and for coding agents, with links to this reference |
+| `.gitignore`, `.gitattributes` | Ignore `out`; keep `\n` line endings, which `taro fmt` expects |
+
+```sh
+$ taro new hello
+$ cd hello
+$ taro src/main.taro
+Hello, world!
+$ taro task check
+```
 
 ## Libraries
 

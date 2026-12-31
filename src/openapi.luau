@@ -9,7 +9,8 @@ local quoted, keyword, oneLine, typeName, unique, written = JsonSchema.quoted, J
 -- `path` is the directory of the modules, and `from` the file or the address of the description.
 export type Source = { path: string, from: string, description: any }
 export type Module = { name: string, text: string, functions: number }
-export type Endpoint = { method: string, path: string, operation: any, shared: {any} }
+-- `server` is where the endpoint is, if that is not where the others are.
+export type Endpoint = { method: string, path: string, operation: any, shared: {any}, server: string? }
 
 local mark = "; Written by `taro add api`"
 local methods = { "delete", "get", "head", "options", "patch", "post", "put", "trace" }
@@ -153,6 +154,38 @@ local function arrays(converter: JsonSchema.Converter, schema: any): ({string}, 
 	return paths, choices
 end
 
+-- Whether a schema is for the bytes of a file.
+local function isFile(schema: any): boolean
+	return type(schema) == "table" and schema.type == "string"
+		and (schema.format == "binary" or (schema.contentMediaType ~= nil and schema.contentEncoding == nil))
+end
+
+-- A field of a form with `api.File` for each file in it, and whether it has one.
+local function withFiles(converter: JsonSchema.Converter, given: any, depth: number): (any, boolean)
+	local schema: any = converter.resolve(given)
+	if isFile(schema) then
+		return JsonSchema.raw("api.File"), true
+	elseif type(schema) ~= "table" or depth > 4 then
+		return given, false
+	end
+	local copy: any = table.clone(schema)
+	local found = false
+	if schema.type == "array" then
+		copy.items, found = withFiles(converter, schema.items, depth + 1)
+	end
+	for _, key in { "anyOf", "oneOf" } do
+		if type(schema[key]) == "table" then
+			copy[key] = {}
+			for i, choice in schema[key] do
+				local has
+				copy[key][i], has = withFiles(converter, choice, depth + 1)
+				found = found or has
+			end
+		end
+	end
+	return if found then copy else given, found
+end
+
 local function names(found: {string}): string
 	local texts: {string} = {}
 	for _, name in found do
@@ -222,13 +255,41 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 	local body: any = converter.resolve(endpoint.operation.requestBody)
 	if type(body) == "table" and type(body.content) == "table" and next(body.content) ~= nil then
 		local schema, isJson, kind = content(body.content)
-		local form = "application/x-www-form-urlencoded"
-		if not isJson and body.content[form] then
+		local form, multipart = "application/x-www-form-urlencoded", "multipart/form-data"
+		local files: {string} = {}
+		if not isJson and body.content[multipart] then
+			-- A form with a file, or with no other way to send it.
+			local parts: any = converter.object(map(body.content[multipart]).schema)
+			if parts then
+				parts = table.clone(parts)
+				parts.properties = table.clone(parts.properties)
+				local encoding = map(map(body.content[multipart]).encoding)
+				for _, name in sortedKeys(parts.properties) do
+					local field, has = withFiles(converter, parts.properties[name], 0)
+					-- OpenAPI 3.1 can leave the schema of a file empty and give only its type.
+					local wanted: any = map(encoding[name]).contentType
+					if type(field) == "table" and next(field) == nil and type(wanted) == "string"
+						and not string.find(wanted, "json", 1, true) and not string.find(wanted, "^text/") then
+						field, has = JsonSchema.raw("api.File"), true
+					end
+					if has then
+						parts.properties[name] = field
+						table.insert(files, name)
+					end
+				end
+			end
+			if #files > 0 or not body.content[form] then
+				if not parts or next(parts.properties) == nil then
+					return nil, "a form without named fields"
+				end
+				schema, kind = parts, multipart
+			end
+		end
+		if not isJson and kind ~= multipart and body.content[form] then
 			schema, kind = map(body.content[form]).schema, form
-		elseif not isJson and kind and kind:match("^multipart/") then
-			return nil, "a form with files"
-		elseif not isJson then
-			schema = { type = "string" }
+		elseif not isJson and kind ~= multipart then
+			local text = kind == nil or kind:match("^text/") or kind:match("[/+]xml") or kind:match("[/+]yaml")
+			schema = if text then { type = "string" } else JsonSchema.raw("(| string api.File)")
 		end
 		local whole: any = converter.object(schema)
 		local fields: {[string]: any} = {}
@@ -267,9 +328,27 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 			end
 			table.insert(spec, ":whole true")
 		end
-		table.insert(spec, ":body " .. (if isJson then ":json" elseif kind == form then ":form" else quoted(kind or "text/plain")))
-		if isJson then
-			if (kind :: string):lower():match("^[^;%s]*") ~= "application/json" then
+		table.insert(spec, ":body " .. (if isJson then ":json" elseif kind == form then ":form" elseif kind == multipart then ":multipart"
+			elseif kind and not kind:find("*", 1, true) then quoted(kind) else quoted("application/octet-stream")))
+		if kind == multipart then
+			if #files > 0 then
+				table.insert(spec, ":files " .. names(files))
+			end
+			local typed: {string} = {}
+			local encoding = map(map(body.content[multipart]).encoding)
+			for _, name in sortedKeys(encoding) do
+				local wanted: any = map(encoding[name]).contentType
+				-- One of several types is the program's choice.
+				if type(wanted) == "string" and not string.find(wanted, "[,*%c]") and fields[name] ~= nil then
+					table.insert(typed, keyword(name) .. " " .. quoted(wanted))
+				end
+			end
+			if #typed > 0 then
+				table.insert(spec, ":types {" .. table.concat(typed, " ") .. "}")
+			end
+		end
+		if isJson or kind == multipart then
+			if isJson and (kind :: string):lower():match("^[^;%s]*") ~= "application/json" then
 				table.insert(spec, ":content-type " .. quoted(kind :: string))
 			end
 			local paths, found = arrays(converter, schema)
@@ -322,6 +401,18 @@ end
 -- with the reason.
 local function generate(source: Source): ({Module}, {string})
 	local description = source.description
+	local servers: {string} = {}
+	for _, server in list(description.servers) do
+		if type(server) == "table" and type(server.url) == "string" then
+			table.insert(servers, oneLine(server.url))
+		end
+	end
+	-- An address without parts to fill in, or nil.
+	local function whole(server: any): string?
+		local url = map(server).url
+		return if type(url) == "string" then string.match(url, "^(https?://[^{}%c]*[^{}%c/])/*$") else nil
+	end
+	local common = whole(list(description.servers)[1])
 	local groups: {[string]: {Endpoint}} = {}
 	for _, path in sortedKeys(description.paths) do
 		local item: any = JsonSchema.converter(description, { used = {}, name = tostring }).resolve(description.paths[path])
@@ -331,19 +422,13 @@ local function generate(source: Source): ({Module}, {string})
 				local tag = list(operation.tags)[1]
 				local group = if type(tag) == "string" and dashed(tag) ~= "" then dashed(tag) else groupOf(path)
 				groups[group] = groups[group] or {}
-				table.insert(groups[group], { method = method, path = path, operation = operation, shared = list(item.parameters) })
+				table.insert(groups[group], { method = method, path = path, operation = operation, shared = list(item.parameters),
+					server = if common then whole(list(operation.servers)[1] or list(item.servers)[1]) else nil })
 			end
 		end
 	end
 	local info = map(description.info)
 	local title = oneLine(tostring(info.title or "an API") .. " " .. tostring(info.version or ""))
-	local servers: {string} = {}
-	for _, server in list(description.servers) do
-		if type(server) == "table" and type(server.url) == "string" then
-			table.insert(servers, oneLine(server.url))
-		end
-	end
-
 	local modules: {Module}, left: {string} = {}, {}
 	for _, group in sortedKeys(groups) do
 		-- The type parameter of the functions is not free for a type.
@@ -398,6 +483,9 @@ local function generate(source: Source): ({Module}, {string})
 				end
 				table.insert(code, "(defschema " .. table.concat(forms, "\n") .. ")\n")
 				table.insert(marks, keyword(path) .. " " .. name)
+			end
+			if endpoint.server and endpoint.server ~= common then
+				table.insert(taken.spec, (":server {:of %s :url %s}"):format(quoted(common :: string), quoted(endpoint.server :: string)))
 			end
 			if #marks > 0 then
 				table.insert(taken.spec, ":choices {" .. table.concat(marks, " ") .. "}")

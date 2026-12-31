@@ -1,6 +1,7 @@
 ; Requests to an HTTP API for the modules that `taro add api` writes.
 ; Require it with (local api (require :@taro/api)).
 
+(local fs (require :@lune/fs))
 (local net (require :@lune/net))
 (local serde (require :@lune/serde))
 (local s (require :@taro/schema))
@@ -17,11 +18,28 @@
 ; the body, or `:body` alone where `whole` is true. `body` is :json, :form, or the type of a text, and
 ; `arrays` names the places in a JSON body that have an array, such as files/*/lines. `choices` has the
 ; schemas of places where an empty table can be either, by the same names. `optional` is whether to
-; send no body where the arguments have nothing for it.
+; send no body where the arguments have nothing for it. `body` can be :multipart too: `files` are then
+; the fields that are files, and `types` the types of parts that the description names. `server` is
+; where the endpoint is for a client whose address is `of`.
 (export-type Endpoint
   {:name string :method string :path string :query (| [string] nil) :joined (| {[string] string} nil)
    :deep (| [string] nil) :headers (| [string] nil) :body string? :content-type string? :whole boolean?
-   :optional boolean? :arrays (| [string] nil) :choices (| {[string] any} nil)})
+   :optional boolean? :arrays (| [string] nil) :choices (| {[string] any} nil)
+   :files (| [string] nil) :types (| {[string] string} nil) :server (| {:of string :url string} nil)})
+
+; A file to send: its name, what is in it, and its media type.
+(export-type File {:name string :content string :type string?})
+
+(local media-types
+  {:csv "text/csv" :gif "image/gif" :gz "application/gzip" :html "text/html" :jpeg "image/jpeg" :jpg "image/jpeg"
+   :json "application/json" :md "text/markdown" :mp3 "audio/mpeg" :mp4 "video/mp4" :pdf "application/pdf" :png "image/png"
+   :svg "image/svg+xml" :txt "text/plain" :wav "audio/wav" :webp "image/webp" :xml "application/xml" :zip "application/zip"})
+
+(fn file [path: string] -> File
+  "The file at a path, for an endpoint that takes one. Its media type comes from the end of its name."
+  (local name (tostring (string.match path "[^/\\]*$")))
+  {: name :content (fs.readFile path)
+   :type (. (:: media-types {[string] string}) (string.lower (or (string.match name "%.([^.]+)$") "")))})
 
 (fn client<A> [options: (| A Options)] -> (of s.Exact Options A Client)
   "The API at an address, for the functions of the modules that `taro add api` writes."
@@ -84,7 +102,8 @@
                               (let [step (. place.steps (+ depth 1))] (if (or (= step "*") (= step (tostring key))) place nil)))
                             (+ depth 1))))))
 
-(fn json-text [endpoint: Endpoint value: any] -> string
+; The body of an endpoint with a mark for each empty table that is an array.
+(fn marked-body [endpoint: Endpoint value: any] -> any
   (fn place-of [path: string schema: any] -> Place
     {: schema :steps (if (= path "") []
                          (icollect [_ step (ipairs (string.split path "/"))]
@@ -92,7 +111,45 @@
   (local places: [Place] (icollect [_ path (ipairs (or endpoint.arrays []))] (place-of path nil)))
   (each [path schema (pairs (:: (or endpoint.choices {}) {[string] any}))]
     (table.insert places 1 (place-of path schema)))
-  (json.text (marked value places 0)))
+  (marked value places 0))
+
+; The parts of a form, and the text between them, which is in none of them.
+(fn multipart [endpoint: Endpoint given: any] -> (values string string)
+  (local parts: [{:head string :content string}] [])
+  (fn quoted [name: string] -> string
+    (local (text) (string.gsub name "[\"\r\n]" {"\"" "%22" "\r" "%0D" "\n" "%0A"}))
+    text)
+  (local value: any (marked-body endpoint given))
+  (fn add [name: string item: any]
+    (local declared: string? (. (:: (or endpoint.types {}) {[string] string}) name))
+    (local file? (and (= (type item) "table") (~= nil (table.find (or endpoint.files []) name))))
+    (local head (.. "content-disposition: form-data; name=\"" (quoted name) "\""))
+    (local json? (or (= (type item) "table") (~= nil (string.find (or declared "") "json" 1 true))))
+    (local kind: string? (if file? (or item.type declared "application/octet-stream")
+                             json? (or declared "application/json")
+                             declared))
+    (when (string.find (or kind "") "[\r\n]") (error "a media type has a line break" 0))
+    (table.insert parts {:head (.. head (if file? (.. "; filename=\"" (quoted item.name) "\"") "")
+                                   (if kind (.. "\r\ncontent-type: " kind) ""))
+                         :content (if file? item.content json? (json.text item) (text-of item))})
+    nil)
+  (local names: [string] (icollect [name _ (pairs value)] (tostring name)))
+  (table.sort names)
+  (each [_ name (ipairs names)]
+    (local item (. value name))
+    (local declared (or (. (:: (or endpoint.types {}) {[string] string}) name) ""))
+    (if (string.find declared "json" 1 true) (add name item)
+        (= item json.empty-array) nil
+        (and (= (type item) "table") (~= nil (. item 1)))
+        (each [_ one (ipairs item)] (add name one))
+        (add name item)))
+  (var mark "")
+  (var free false)
+  (while (not free)
+    (set mark (.. "taro" (string.format "%08x%08x" (math.random 0 0x7fffffff) (math.random 0 0x7fffffff))))
+    (set free (accumulate [none true _ part (ipairs parts)] (and none (= nil (string.find part.content mark 1 true))))))
+  (local lines (icollect [_ part (ipairs parts)] (.. "--" mark "\r\n" part.head "\r\n\r\n" part.content "\r\n")))
+  (values (.. (table.concat lines) "--" mark "--\r\n") mark))
 
 ; What the server says about an error: a message of its JSON, or the start of its text.
 (fn reason [body: string] -> string
@@ -130,14 +187,23 @@ server answers, nil where the answer is empty. Raises an error for a status that
     (set headers.content-type (if (= endpoint.body "json") (or endpoint.content-type "application/json")
                                   (= endpoint.body "form") "application/x-www-form-urlencoded"
                                   (tostring endpoint.body)))
-    (set body (if (= endpoint.body "json") (json-text endpoint content)
+    (set body (if (= endpoint.body "json") (json.text (marked-body endpoint content))
+                  (= endpoint.body "multipart")
+                  (let [(ok text mark) (pcall multipart endpoint content)]
+                    (when (not ok) (fail (tostring text)))
+                    (set headers.content-type (.. "multipart/form-data; boundary=" (tostring mark)))
+                    text)
                   (= endpoint.body "form")
                   (let [found: [string] [] keys: [string] (icollect [key _ (pairs content)] (tostring key))]
                     (table.sort keys)
                     (each [_ key (ipairs keys)] (nested key (. content key) found))
                     (table.concat found "&"))
+                  ; A file in place of the bytes has a type of its own.
+                  (= (type content) "table") (do (set headers.content-type (or content.type headers.content-type)) content.content)
                   (tostring content))))
-  (local (sent answer) (pcall http.request {:url (.. api.url path (query-of endpoint args)) :method endpoint.method : headers : body}))
+  (local server endpoint.server)
+  (local address (if (and server (= server.of api.url)) server.url api.url))
+  (local (sent answer) (pcall http.request {:url (.. address path (query-of endpoint args)) :method endpoint.method : headers : body}))
   (when (not sent)
     (fail (. (string.split (tostring answer) "\n") 1)))
   (when (not answer.ok)
@@ -150,4 +216,4 @@ server answers, nil where the answer is empty. Raises an error for a status that
         (if ok decoded (fail "the answer is not JSON")))
       answer.body))
 
-{: client : call}
+{: client : file : call}

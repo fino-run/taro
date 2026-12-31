@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import base64
+import email
 import http.server
 import json
 import os
@@ -3261,7 +3262,7 @@ class CodegenTests(unittest.TestCase):
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def answer(handler):
-                body = handler.rfile.read(int(handler.headers.get("content-length", 0))).decode()
+                body = handler.rfile.read(int(handler.headers.get("content-length", 0))).decode(errors="surrogateescape")
                 # The path alone: a whole address here is for a proxy, and servers in Python answer 404 to it.
                 target = handler.path
                 seen.append((handler.command, target, handler.headers.get("content-type"), body, handler.headers))
@@ -3350,7 +3351,7 @@ class CodegenTests(unittest.TestCase):
         description = self.api_description()
         (self.directory / "api.json").write_text(json.dumps(description))
         self.assertEqual(taro("add", "api", "lib/test", "api.json").stdout,
-                         "lib/test: 2 modules, 8 functions\nleft out: POST /files/upload: a form with files\n")
+                         "lib/test: 2 modules, 8 functions\nleft out: POST /files/upload: a form without named fields\n")
         module = self.directory / "lib/test/issue-tracker.taro"
         text = module.read_text()
         for part in [
@@ -3581,6 +3582,94 @@ class CodegenTests(unittest.TestCase):
             ('(jobs.send client {:data {:kind :list :items {:a "x"}}})', "field :data :items"),
             ("(jobs.send client {:data {:kind :list :items [42]}})", "field :data :items is string, got number"),
             ('(jobs.send-all client {:body [{:kind :map :items ["x"]}]})', "field :body :items is a table, got [string]"),
+        ]:
+            with self.subTest(call=call):
+                target.write_text(head + call)
+                found = self.check(target)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(message, found[0])
+
+    def test_api_uploads(self):
+        # Forms with files, files as bodies, and an endpoint on a server of its own.
+        text, binary = {"type": "string"}, {"type": "string", "format": "binary"}
+
+        def upload(name, content, **more):
+            return {"post": {"tags": ["up"], "operationId": name, "requestBody": {"required": True, "content": content}, "responses": {}, **more}}
+
+        def form(properties, *required, **more):
+            return {"multipart/form-data": {"schema": {"type": "object", "properties": properties, "required": list(required)}, **more}}
+
+        url, seen = self.api_server({})
+        description = {
+            "openapi": "3.1.0", "info": {"title": "Up", "version": "1"}, "servers": [{"url": "https://api.example.com"}],
+            "components": {"schemas": {"Upload": {"type": "string", "contentMediaType": "application/octet-stream"}}},
+            "paths": {
+                "/form": upload("form", form(
+                    {"file": binary, "more": {"type": "array", "items": {"$ref": "#/components/schemas/Upload"}}, "logo": {"anyOf": [binary, {"type": "null"}]},
+                     "raw": {}, "note": text, "tags": {"type": "array", "items": text}, "meta": {"type": "object", "properties": {"n": {"type": "integer"}}},
+                     "rows": {"type": "array", "items": {"type": "integer"}}, "encoded": {"type": "string", "contentMediaType": "image/png", "contentEncoding": "base64"}},
+                    "file", encoding={"raw": {"contentType": "image/png"}, "logo": {"contentType": "image/png, image/jpeg"}, "rows": {"contentType": "application/json"}})),
+                "/plain": upload("plain", form({"a": text})),
+                "/both": upload("both", {**form({"a": text}), "application/x-www-form-urlencoded": {"schema": {"type": "object", "properties": {"a": text}}}}),
+                "/bytes": upload("bytes", {"application/octet-stream": {"schema": binary}}),
+                "/any": upload("any", {"*/*": {"schema": binary}}),
+                "/elsewhere": upload("elsewhere", {"text/plain": {"schema": text}}, servers=[{"url": url + "/other/"}]),
+            },
+        }
+        (self.directory / "up.json").write_text(json.dumps(description))
+        added = run("lune", "run", ROOT / "cli.luau", "add", "api", "out", "up.json", cwd=self.directory)
+        self.assertEqual(added.stdout, "out: 1 module, 6 functions\n")
+        self.assertEqual(run("lune", "run", ROOT / "cli.luau", "fmt", "--check", "out", cwd=self.directory).stdout, "")
+        data = bytes(range(256)) + b"\r\n--taro"
+        (self.directory / "a b.PNG").write_bytes(data)
+        head = f'(local api (require :@taro/api))\n(local up (require :./out/up))\n(local client (api.client {{:url "{url}"}}))\n'
+        target = self.directory / "main.taro"
+        target.write_text(head + textwrap.dedent("""\
+            (local logo (api.file "a b.PNG"))
+            (print logo.name logo.type (# logo.content) (. (api.file "up.json") :type))
+            (up.form client {:file logo :more [{:name "x\\"" :content "1"} {:name "y.txt" :content "2" :type "text/plain"}]
+                             :raw logo :note "é" :tags ["p" "q"] :meta {:n 1} :rows [1 2] :encoded "aGk="})
+            (up.form client {:file {:name "n" :content ""} :tags [] :rows [] :logo nil})
+            (up.plain client {:a "b"})
+            (up.both client {:a "b"})
+            (up.bytes client {:body logo})
+            (up.bytes client {:body "raw"})
+            (up.any client {:body {:name "z" :content "zz"}})
+            (print (pcall (fn [] (up.plain client (:: {:a {:name "n"}} any)))))
+            (print (pcall (fn [] (up.form client {:file {:name "n" :content "" :type "a\\r\\nb: c"}}))))
+            (up.elsewhere (api.client {:url "https://api.example.com" :headers {:x-trace "t"}}) {:body "here"})
+            (up.elsewhere client {:body "there"})
+        """))
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout.splitlines(), [
+            f'a b.PNG image/png {len(data)} application/json', "true { }",
+            "false main.taro:15:22: up.form: a media type has a line break",
+        ])
+
+        def parts(kind, body):
+            message = email.message_from_bytes(b"content-type: " + kind.encode() + b"\r\n\r\n" + body.encode(errors="surrogateescape"))
+            return [(part.get_param("name", header="content-disposition"), part.get_filename(), part["content-type"], part.get_payload(decode=True))
+                    for part in message.get_payload()]
+
+        name = "a b.PNG"
+        self.assertEqual(parts(seen[0][2], seen[0][3]), [
+            ("encoded", None, None, b"aGk="), ("file", name, "image/png", data), ("meta", None, "application/json", b'{"n":1}'),
+            ("more", "x%22", "application/octet-stream", b"1"), ("more", "y.txt", "text/plain", b"2"), ("note", None, None, "é".encode()),
+            ("raw", name, "image/png", data), ("rows", None, "application/json", b"[1,2]"), ("tags", None, None, b"p"), ("tags", None, None, b"q"),
+        ])
+        self.assertEqual(parts(seen[1][2], seen[1][3]), [("file", "n", "application/octet-stream", b""), ("rows", None, "application/json", b"[]")])
+        self.assertEqual(parts(seen[2][2], seen[2][3]), [("a", None, None, b"b")])
+        self.assertEqual([(path, kind, body) for _, path, kind, body, _ in seen[3:7]], [
+            ("/both", "application/x-www-form-urlencoded", "a=b"), ("/bytes", "image/png", data.decode(errors="surrogateescape")),
+            ("/bytes", "application/octet-stream", "raw"), ("/any", "application/octet-stream", "zz"),
+        ])
+        self.assertEqual([(path, body, headers.get("x-trace")) for _, path, _, body, headers in seen[8:]], [("/other/elsewhere", "here", "t"), ("/elsewhere", "there", None)])
+
+        for call, message in [
+            ('(up.form client {:file "a.png"})', "field :file is"),
+            ('(up.form client {:file {:name "a"}})', "field :file"),
+            ("(up.form client {})", "missing field :file"),
+            ("(up.bytes client {:body 1})", "field :body is"),
         ]:
             with self.subTest(call=call):
                 target.write_text(head + call)

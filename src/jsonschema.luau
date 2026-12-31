@@ -80,6 +80,17 @@ local function follow(root: any, pointer: string): any
 	return at
 end
 
+-- Types in Taro that stand in for schemas, made by `raw`. The key is the table itself, so that no
+-- document can hold one.
+local raws: {[any]: string} = setmetatable({}, { __mode = "k" }) :: any
+
+-- A schema that is written as `text`.
+local function raw(text: string): any
+	local schema = {}
+	raws[schema] = text
+	return schema
+end
+
 export type Options = {
 	-- Whether to write types alone, as for `type-alias`, and not the limits and descriptions of `defschema`.
 	types: boolean?,
@@ -323,7 +334,9 @@ local function converter(root: any, options: Options): Converter
 		local found: Shape
 		local kind = schema.type
 		local choices = schema.anyOf or schema.oneOf
-		if schema["$ref"] ~= nil then
+		if raws[schema] then
+			found = shape(raws[schema])
+		elseif schema["$ref"] ~= nil then
 			found = reference(schema["$ref"])
 		elseif type(schema.enum) == "table" then
 			found = literals(schema.enum)
@@ -413,5 +426,5 @@ end
 
 return {
 	converter = converter, written = written, follow = follow,
-	quoted = quoted, keyword = keyword, oneLine = oneLine, typeName = typeName, unique = unique,
+	raw = raw, quoted = quoted, keyword = keyword, oneLine = oneLine, typeName = typeName, unique = unique,
 }

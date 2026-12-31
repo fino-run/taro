@@ -2301,15 +2301,17 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- `tag` marks a test of a field against a literal, such as e.kind == "num", and `presence`
 	-- one that a field bound to a name is not nil. `path` is what either tests. With the `check`
 	-- option, `either` is set for an `or` that compares a field of the table `owner` with several
-	-- literals.
+	-- literals. `setup` is a statement to run between the tests before and after it, not a test.
 	type Test = {
-		code: string, pure: boolean, tag: boolean?, presence: boolean?, path: string?,
+		code: string, pure: boolean, tag: boolean?, presence: boolean?, path: string?, setup: string?,
 		either: { owner: string, codes: {string} }?,
 	}
 	-- The table that the path of a field is in, for the paths in patterns.
 	local owners: {[string]: string} = {}
 	-- The paths in patterns that build the rest of an array, which is never nil.
 	local rests: {[string]: boolean} = {}
+	-- Whether the tests being compiled become one expression, which has no place for a setup.
+	local inOneTest = false
 
 	local function joinTests(tests: {Test}): string
 		local codes: {string} = {}
@@ -2442,7 +2444,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(tests, { code = code, pure = true })
 		end
 		local function requireTable()
-			test("type(" .. path .. ") == \"table\"")
+			if not rests[path] then
+				test("type(" .. path .. ") == \"table\"")
+			end
 		end
 		-- Whether `path` is a field or an item of the matched value, not the value itself.
 		local inside = path:find("[.%[]") ~= nil
@@ -2473,41 +2477,37 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		elseif pattern.kind == "vector" then
 			requireTable()
-			-- Match `items` against the array from `position` on, where `whole` is the value of
-			-- the pattern that they are in.
-			local function matchItems(items: {Node}, position: number, whole: string)
-				local i = 1
-				while i <= #items do
-					local item = items[i]
-					if token(item, "&as") or token(item, "&") then
-						local target = items[i + 1]
-						if token(item, "&as") and (not target or items[i + 2]) then
-							fail(item, "&as expects one name at the end of a pattern")
-						elseif not target or (items[i + 2] and not token(items[i + 2], "&as")) then
-							fail(item, "& expects one rest pattern at the end")
-						end
-						if token(item, "&as") then
-							casePattern(target, whole, env, pin, tests, binds, bound)
-						else
-							-- Parenthesized, because a nested pattern indexes the rest table.
-							local rest = "({table.unpack(" .. path .. ", " .. position .. ")})"
-							rests[rest] = true
-							if target.kind == "vector" then
-								-- An array pattern reads its items in place, with no table of the rest.
-								matchItems(target.items, position, rest)
-							else
-								casePattern(target, rest, env, pin, tests, binds, bound)
-							end
-						end
-						i += 2
-					else
-						casePattern(item, path .. "[" .. position .. "]", env, pin, tests, binds, bound)
-						position += 1
-						i += 1
+			local items = pattern.items
+			local position, i = 1, 1
+			while i <= #items do
+				local item = items[i]
+				if token(item, "&as") or token(item, "&") then
+					local target = items[i + 1]
+					if token(item, "&as") and (not target or items[i + 2]) then
+						fail(item, "&as expects one name at the end of a pattern")
+					elseif not target or (items[i + 2] and not token(items[i + 2], "&as")) then
+						fail(item, "& expects one rest pattern at the end")
 					end
+					local value = path
+					if token(item, "&") then
+						-- Parenthesized, because a nested pattern indexes the rest table.
+						value = "({table.unpack(" .. path .. ", " .. position .. ")})"
+						if (target.kind == "vector" or target.kind == "map" or target.kind == "list") and not inOneTest then
+							-- A nested pattern reads the rest several times, so it is built once.
+							local saved = temporary()
+							table.insert(tests, { code = "", pure = false, setup = "local " .. saved .. " = " .. value })
+							value = saved
+						end
+						rests[value] = true
+					end
+					casePattern(target, value, env, pin, tests, binds, bound)
+					i += 2
+				else
+					casePattern(item, path .. "[" .. position .. "]", env, pin, tests, binds, bound)
+					position += 1
+					i += 1
 				end
 			end
-			matchItems(pattern.items, 1, path)
 		elseif pattern.kind == "map" then
 			requireTable()
 			local items = pattern.items
@@ -2543,6 +2543,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		elseif isForm(pattern, "or") then
 			-- Alternatives that bind no names: one test that any of them passes.
 			local alternatives: {{Test}} = {}
+			local outer = inOneTest
+			inOneTest = true
 			for i = 2, #pattern.items do
 				local alternative: {Test}, names: {CaseBinding} = {}, {}
 				casePattern(pattern.items[i], path, env, pin, alternative, names, table.clone(bound))
@@ -2551,6 +2553,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				table.insert(alternatives, alternative)
 			end
+			inOneTest = outer
 			table.insert(tests, anyTest(alternatives, path))
 		else
 			fail(pattern, "expected a case pattern")
@@ -2733,11 +2736,13 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local function clauseTests(pattern: Node, tests: {Test}, binds: {CaseBinding}, bound: {[string]: string})
 			if isForm(pattern, "or") then
 				local alternatives: {{Test}} = {}
+				inOneTest = true
 				for i = 2, #pattern.items do
 					local alternative: {Test} = {}
 					clauseTests(pattern.items[i], alternative, {}, table.clone(bound))
 					table.insert(alternatives, alternative)
 				end
+				inOneTest = false
 				table.insert(tests, anyTest(alternatives, values[1]))
 			elseif multiPattern(pattern) then
 				for j, item in pattern.items do
@@ -2750,7 +2755,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 		-- Each clause becomes an arm: its tests, then its body. An arm with no tests always
 		-- matches, so the clauses after it never run. A group holds arms that share tests.
-		type Arm = { tests: {Test}, code: string?, arms: {Arm}? }
+		-- `setup` is a statement to run before the arms of a group.
+		type Arm = { tests: {Test}, code: string?, arms: {Arm}?, setup: string? }
 		local saved: {[string]: string}, fields: {string} = {}, {}
 		local arms: {Arm} = {}
 		local exhaustive = false
@@ -2853,7 +2859,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					local members: {Arm} = {}
 					for k = i, j do
 						local tests = list[k].tests
-						table.insert(members, { tests = table.move(tests, shared + 1, #tests, 1, {}), code = list[k].code })
+						local rest = table.move(tests, shared + 1, #tests, 1, {})
+						if rest[1] and rest[1].setup then
+							-- A setup runs inside the test before it, so this arm repeats that test.
+							table.insert(rest, 1, { code = tests[shared].code, pure = false })
+						end
+						table.insert(members, { tests = rest, code = list[k].code })
 					end
 					table.insert(result, { tests = table.move(list[i].tests, 1, shared, 1, {}), arms = group(members) })
 				end
@@ -2866,16 +2877,20 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- e.value ~= nil, becomes a group of the tests before the first presence test, holding
 		-- an arm with the rest. One condition with both makes Luau carry the negation of the
 		-- whole conjunction into the arms after it, where a union of several tagged tables no
-		-- longer has its fields (#120). Nested, each test refines on its own.
+		-- longer has its fields (#120). Nested, each test refines on its own. A setup splits the
+		-- tests of an arm in the same way, since it runs after the ones before it.
 		local function nest(list: {Arm}): {Arm}
 			local result: {Arm} = {}
 			for _, arm in list do
 				local armArms = arm.arms
 				local at: number? = nil
-				local tagged = false
+				local tagged, setups = false, false
+				for _, test in arm.tests do
+					setups = setups or test.setup ~= nil
+				end
 				if not armArms then
 					for i, test in arm.tests do
-						if test.presence and tagged then
+						if test.setup or (test.presence and tagged) then
 							at = i
 							break
 						end
@@ -2886,9 +2901,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					table.insert(result, { tests = arm.tests, arms = nest(armArms) })
 				elseif at then
 					local tests = arm.tests
+					local setup, from = tests[at].setup, at
+					while setup and tests[from + 1] and tests[from + 1].setup do
+						from += 1
+						setup ..= "\n" .. tests[from].setup :: string
+					end
+					local inner: {Arm} = { { tests = table.move(tests, if setup then from + 1 else at, #tests, 1, {}), code = arm.code } }
 					table.insert(result, {
 						tests = table.move(tests, 1, at - 1, 1, {}),
-						arms = { { tests = table.move(tests, at, #tests, 1, {}), code = arm.code } },
+						arms = if setups then nest(inner) else inner,
+						setup = setup,
 					})
 				else
 					table.insert(result, arm)
@@ -2946,10 +2968,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					for _, member in armArms do
 						covered = covered or #member.tests == 0
 					end
+					local setup = if arm.setup then arm.setup .. "\n" else ""
 					if last or covered then
-						branch(joinTests(arm.tests), chain(armArms, if last then miss else nil, true))
+						branch(joinTests(arm.tests), setup .. chain(armArms, if last then miss else nil, true))
 					elseif tail == true then
-						branch(joinTests(arm.tests), chain(armArms, nil, true))
+						branch(joinTests(arm.tests), setup .. chain(armArms, nil, true))
 						close()
 					else
 						fail(node, "internal error: a case group that falls through outside tail position")
@@ -2996,7 +3019,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				local armArms = arm.arms
 				local code: string
 				if armArms then
-					code = flat(armArms, matched, last)
+					code = (if arm.setup then arm.setup .. "\n" else "") .. flat(armArms, matched, last)
 				else
 					code = arm.code or ""
 					local result = assigned

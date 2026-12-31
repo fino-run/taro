@@ -734,6 +734,8 @@ class CodegenTests(unittest.TestCase):
             '(case (two 1) (nil found) (print found) n (print n))',
             '(if (two 1) (print "a") (let [x 1] (print x)))',
             '(when (two 2) (print "b") (print "c"))',
+            '(local f: (-> [number] (values)) (fn [x: number] (if (two x) (print x) (> x 9) nil (> x 8) (if (two x) nil (print x))))) (f 1)',
+            '(fn f [b: boolean] (if b (print 1) 2)) (print (or (f false) 0) (two 1))',
             '(case (two 2) nil 1 n (print n))',
             '(fn show [k: number] (case (two k) (nil found) (print found) n (print n))) (show 1)',
             '(fn add [xs: [number] n: number] (case (two n) m (table.insert xs m))) (add [] 1)',
@@ -750,6 +752,12 @@ class CodegenTests(unittest.TestCase):
             '(fn f [b: boolean] (local print: (-> [number] number) (fn [x: number] x)) (if b (print 1) 2)) (+ (f true) 1)',
             '(fn f [b: boolean] (let [print: (-> [number] number) #(+ $ 1)] (if b (print 1) 2))) (+ (f true) 1)',
             '(fn f [b: boolean] (fn print<T> [x: T] -> T x) (if b (print 1) 2)) (+ (f true) 1)',
+            '(fn f [b: boolean] (local (print _) (values (fn [x: number] x) 0)) (if b (print 1) 2)) (+ (f true) 1)',
+            '(fn f [b: boolean] (let [(_ print) (values 0 (fn [x: number] x))] (if b (print 1) 2))) (+ (f true) 1)',
+            '(fn f [b: boolean t: {:print (-> [number] number)}] (let [{: print} t] (when b (print 0)) (if b (print 1) 2)))\n'
+            '(+ (f true {:print #(+ $ 1)}) 1)',
+            # The function that prints is inside another, whose result stays.
+            '(fn f [b: boolean] (if b (do (fn g [k: number] (case k 1 (print "a") _ nil)) (g 1) 1) 2)) (+ (f true) 1)',
             '(fn f [b: {:print (-> [number] number)}] (case b {: print} (print 1) _ 2)) (+ (f {:print #(+ $ 1)}) 1)',
             '(fn f [b: boolean print: (-> [number] number)] (if b (print 1) 2)) (+ (f true #(+ $ 1)) 1)',
         ]:

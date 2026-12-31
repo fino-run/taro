@@ -67,7 +67,7 @@
           (and (map? t) (key-entry? t)) `{,@[`[,(M.type (. t.items 1 :items 1))] (M.type (. t.items 2))]}
           (map? t) (let [(names schemas) (fields t) items []]
                      (each [i name (ipairs names)]
-                       (table.insert items (sym (.. ":" name)))
+                       (table.insert items name)
                        (table.insert items (M.type (. schemas i))))
                      `{,@items})
           (headed? t "|") (let [(found _) (members t) items []]

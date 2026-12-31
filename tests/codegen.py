@@ -522,6 +522,9 @@ class CodegenTests(unittest.TestCase):
         for line, message in [
             ("(print (. (s.check Order raw) :itms))", "Key 'itms' not found in table 'Order'"),
             ("(print (string.upper (. (s.check Order raw) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
+            ("(print (string.upper (. (s.generate Order 1) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
+            ("(print (case (s.decode Order raw) (nil found) (s.report found) order order.itms))",
+             "Key 'itms' not found in table 'Order'"),
         ]:
             target.write_text(source + line + "\n")
             self.assertEqual([m.split("TypeError: ")[1] for m in self.check(target)], [message])

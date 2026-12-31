@@ -97,3 +97,115 @@ at.y: not a field of this table"
   (defschema K {[(| :a :b)] int})
   (assert-is (s.valid? K {:a 1}))
   (assert-eq "c: key: expected :a or :b, got \"c\"" (wrong K {:c 1})))
+
+(defschema Settings
+  {:name string
+   :retries (where int {:default 3 :doc "Attempts before it gives up"})
+   :mode (where (| :fast :safe) {:default :safe})
+   :log (where {:level (where string {:default "info"})} {:default {}})
+   :tags (where [string] {:default []})})
+
+(deftest decode-fills-defaults
+  (local given: any {:name "a" :mode "fast" :other 1})
+  (local (settings found) (s.decode Settings given))
+  (assert-eq nil found)
+  (assert-eq {:name "a" :mode "fast" :other 1 :retries 3 :log {:level "info"} :tags []} settings)
+  (assert-eq {:name "a" :mode "fast" :other 1} given)
+  ; Each value has its own copy of a default.
+  (local (again) (s.decode Settings {:name "b"}))
+  (assert-not (= (. (:: again any) :tags) (. (:: settings any) :tags))))
+
+(deftest decode-goes-into-every-part
+  (defschema In {:n (where int {:default 1})})
+  (defschema Out {:list [In] :map {[string] In} :any (| string In) :one In? :tagged (| {:t :a :in In} {:t :b})})
+  (assert-eq {:list [{:n 1} {:n 2}] :map {:x {:n 1}} :any {:n 1} :tagged {:t "a" :in {:n 1}}}
+             (pick-values 1 (s.decode Out {:list [{} {:n 2}] :map {:x {}} :any {} :tagged {:t "a" :in {}}}))))
+
+(deftest decode-gives-the-problems
+  (local (settings found) (s.decode Settings {:retries "x"}))
+  (assert-eq nil settings)
+  (assert-eq "name: missing; expected a string\nretries: expected an integer, got \"x\""
+             (s.report (or found []))))
+
+(deftest json-schema
+  (assert-eq {"$schema" "https://json-schema.org/draft/2020-12/schema"
+              :title "Order"
+              :type "object"
+              :properties {:id {:type "integer" :minimum 1 :description "Order number"}
+                           :status {:enum ["open" "paid" "shipped"]}
+                           :items {:type "array" :items {"$ref" "#/$defs/Item"} :minItems 1}
+                           :tags {:type "object" :additionalProperties {:type "boolean"}}
+                           :note {:type "string"}}
+              :required ["id" "status" "items" "tags"]
+              "$defs" {:Item {:type "object"
+                              :properties {:sku {:type "string"} :qty {:type "integer" :minimum 1}}
+                              :required ["sku" "qty"]}}}
+             (s.json-schema Order))
+  (assert-eq {:type "array" :items {"$ref" "#"}} (. (s.json-schema Tree) :properties :kids))
+  (assert-eq ["name"] (. (s.json-schema Settings) :required))
+  (assert-eq {:type "integer" :default 3 :description "Attempts before it gives up"}
+             (. (s.json-schema Settings) :properties :retries)))
+
+(deftest json-schema-of-every-kind
+  (defschema Kinds
+    (where {:any any
+            :nothing nil
+            :text (where string {:min 1 :max 5 :examples ["a"]})
+            :size (where number {:min 0.5 :max 2})
+            :level (| 1 2 3)
+            :one :only
+            :mix (| string [int])
+            :keyed {[(| :a :b)] int}
+            "$odd name" boolean}
+           {:closed true}))
+  (assert-eq {:any true
+              :nothing {:type "null"}
+              :text {:type "string" :minLength 1 :maxLength 5 :examples ["a"]}
+              :size {:type "number" :minimum 0.5 :maximum 2}
+              :level {:enum [1 2 3]}
+              :one {:const "only"}
+              :mix {:anyOf [{:type "string"} {:type "array" :items {:type "integer"}}]}
+              :keyed {:type "object" :propertyNames {:enum ["a" "b"]} :additionalProperties {:type "integer"}}
+              "$odd name" {:type "boolean"}}
+             (. (s.json-schema Kinds) :properties))
+  (assert-eq false (. (s.json-schema Kinds) :additionalProperties))
+  (defschema Numbered {[int] string})
+  (local (ok message) (pcall s.json-schema Numbered))
+  (assert-not ok)
+  (assert-eq "Numbered: a table whose keys are not strings has no JSON Schema" (tostring message)))
+
+(deftest json-schema-of-two-with-one-name
+  (type-alias outer Item)
+  (local outer Item)
+  (defschema Item {:n int})
+  (defschema Both {:a outer :b Item})
+  (assert-eq {:a {"$ref" "#/$defs/Item"} :b {"$ref" "#/$defs/Item2"}} (. (s.json-schema Both) :properties)))
+
+(deftest generated-values-are-valid
+  (defschema Expr (| number {:op (| :add :mul) :left Expr :right Expr}))
+  (defschema Code (where string {:pattern "^%u%u$" :examples ["AB" "ZZ"]}))
+  (defschema Even (where int {:min 0 :max 100 :test (fn [n: number] (= (% n 2) 0))}))
+  (defschema Tight {:n (where number {:min 0.2 :max 0.4}) :s (where string {:min 3 :max 3}) :one (where [int] {:min 2 :max 2})})
+  (local all: any [Order Tree Husband Event Settings Expr Code Even Tight])
+  (for [seed 1 200]
+    (each [_ schema (ipairs all)]
+      (local value (s.generate schema seed))
+      (assert-eq [] (s.problems schema value))
+      (assert-eq value (s.generate schema seed)))))
+
+(deftest generated-values-differ
+  (local seen: {[string] boolean} {})
+  (for [seed 1 50]
+    (tset seen (tostring (. (s.generate Item seed) :qty)) true))
+  (assert-is (> (accumulate [n 0 _ (pairs seen)] (+ n 1)) 30)))
+
+(deftest generate-says-what-it-cannot-make
+  (defschema Code {:code (where string {:pattern "^%u%u%u%-%d%d%d$"})})
+  (local (ok message) (pcall s.generate Code 1))
+  (assert-not ok)
+  (assert-eq "generate: no random value of Code passes the :pattern \"^%u%u%u%-%d%d%d$\"; give the option :examples"
+             (tostring message))
+  (defschema Endless {:next Endless})
+  (local (ok2 message2) (pcall s.generate Endless 1))
+  (assert-not ok2)
+  (assert-eq "generate: Endless needs itself without end" (tostring message2)))

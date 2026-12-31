@@ -266,6 +266,8 @@ def main():
     # Compile the benchmarks --------------------------------------------------
     sizes = []
     configs = []  # (label, file-suffix, command prefix)
+    # The command people run: it compiles the file and runs it in Lune, all in the time.
+    configs.append(("`taro` command", ".taro", [lune, "run", ROOT / "cli.luau"]))
     configs.append(("Taro / luau", ".luau", [luau, "-O2"]))
     configs.append(("Taro / luau --codegen", ".luau", [luau, "-O2", "--codegen"]))
     configs.append(("Taro untyped / luau --codegen", ".untyped.luau", [luau, "-O2", "--codegen"]))
@@ -279,7 +281,8 @@ def main():
 
     for name in names:
         log(f"compiling {name}")
-        taro_src = BENCH / "taro" / f"{name}.taro"
+        taro_src = out / f"{name}.taro"
+        shutil.copyfile(BENCH / "taro" / f"{name}.taro", taro_src)
         taro_compile(taro_src, out / f"{name}.luau")
         untyped = out / f"{name}.untyped.taro"
         untyped.write_text(strip_types(taro_src.read_text()))

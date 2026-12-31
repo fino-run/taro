@@ -22,7 +22,7 @@ python3 bench/run.py --runs 3 --only fib,match --no-compiler
 | `hof` | `map`/`filter`/`reduce` over 10,000 numbers, 1000 rounds, with three fresh closures per round |
 | `match` | `case` over 10,000 values, 1000 rounds: tagged tables `{:kind :circle : r}`, `[x y]` pairs, a `where` guard |
 
-**Configurations.** Taro output is compiled with `lune run cli.luau` and run with `luau -O2`, both interpreted and with `--codegen`. An untyped copy of each Taro benchmark, made by `run.py` by removing every annotation, shows what the annotations do for native code. Fennel output (`fennel --compile`) runs on the same `luau` builds, on `lua5.4` and on `luajit`. Every program prints its result, and `run.py` checks that all configurations print the same thing.
+**Configurations.** The `taro` command compiles and runs a benchmark with `lune run cli.luau`, as people run a script; the time includes loading the compiler. The other configurations leave the command out. Taro output is compiled with `lune run cli.luau` and run with `luau -O2`, both interpreted and with `--codegen`. An untyped copy of each Taro benchmark, made by `run.py` by removing every annotation, shows what the annotations do for native code. Fennel output (`fennel --compile`) runs on the same `luau` builds, on `lua5.4` and on `luajit`. Every program prints its result, and `run.py` checks that all configurations print the same thing.
 
 **Timing.** Wall time of the whole process, including startup (a few milliseconds), median of 5 runs. The runs go round-robin over all configurations so that changes in machine load hit all of them alike.
 
@@ -55,6 +55,21 @@ python3 bench/run.py --runs 3 --only fib,match --no-compiler
 | match | 0.493 | 0.257 | 0.256 | 1.673 | 1.137 | 1.712 | 0.166 |
 
 Every configuration printed the same result. The ratio between the slowest and fastest of the 5 runs reached 1.2x to 1.7x for the worst cell of each benchmark. Treat differences below about 15% as noise. For example, Taro's and Fennel's `mandel` compile to the same Luau bytecode, give or take one `JUMP`, yet their interpreted medians differ by 7%.
+
+### The `taro` command (median wall time of 3 runs, seconds)
+
+Measured later than the table above, on another VM (Intel Xeon at 2.80GHz, 4 logical CPUs), with executables built from each version. Before [#181](https://github.com/fino-run/taro/pull/181), `taro` loaded a program with an environment of its own, which turned off Luau's fast built-in calls and native code.
+
+| Benchmark | Before | After | Speedup |
+| --- | --- | --- | --- |
+| fib | 0.995 | 0.414 | 2.4x |
+| mandel | 1.660 | 0.270 | 6.2x |
+| sort | 1.404 | 1.153 | 1.2x |
+| strings | 1.013 | 0.833 | 1.2x |
+| hof | 3.315 | 0.570 | 5.8x |
+| match | 2.628 | 0.432 | 6.1x |
+
+A script that does little gains nothing: `(print "hi")` takes 18 ms with both. One that requires `@taro/core` takes about 3 ms more than before, to compile that library to native code.
 
 ### Generated code size
 

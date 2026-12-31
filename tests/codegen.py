@@ -1397,6 +1397,54 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("bad/.luaurc: ", result.stderr)
 
+    def test_runs_with_fast_calls(self):
+        # A chunk with its own environment calls built-in functions slowly and has no native code
+        # (#177). Naming getfenv gives a chunk one, so the same loop shows the difference: about
+        # 20 times on Linux, and nothing when both have an environment.
+        loop = ('(local started (os.clock))\n(var sum 0)\n'
+                '(for [i 1 3000000] (set sum (+ sum (% (math.floor (/ i 3)) 7))))\n'
+                '(print (- (os.clock) started) LAST)\n')
+        times = []
+        for name, last in [("fast", '""'), ("slow", '"getfenv"')]:
+            source = self.directory / f"{name}.taro"
+            source.write_text(loop.replace("LAST", last))
+            times.append(min(float(run("lune", "run", "cli.luau", source).stdout.split()[0]) for _ in range(3)))
+        self.assertLess(times[0] * 2, times[1])
+
+    def test_runs_in_scope(self):
+        # The names that a program's code gets (#177) take no line, are not among its arguments, and
+        # come after --!native, which has to be first. Code that has no room for them, with the
+        # most locals that Luau allows, runs as well.
+        source = self.directory / "scope.taro"
+        source.write_text("(print (select :# ...) ...)\n"
+                          + "".join(f"(local a{i} {i})\n" for i in range(200))
+                          + "(print (pcall (fn [] (+ a199 {}))))\n(error :last)\n")
+        for flags in [[], ["--native"]]:
+            result = run("lune", "run", "cli.luau", *flags, source, "x", "y", check=False)
+            self.assertEqual((result.returncode, result.stdout),
+                             (1, f"2 x y\nfalse {source.as_posix()}:202:22: "
+                                 "attempt to perform arithmetic (add) on number and table\n"))
+            self.assertIn(f"{source.as_posix()}:203:1: last", result.stderr)
+
+        # Luau shares the closures of a function literal that captures only top-level names, as it
+        # does in the output of build, and _G holds only what the program puts there.
+        source.write_text("(local log [])\n(local seen {})\n"
+                          "(for [i 1 3] (tset seen (fn [] (pcall table.insert log 1)) true))\n"
+                          "(each [f (pairs seen)] (f))\n(print (# log) (next _G))\n")
+        self.assertEqual(run("lune", "run", "cli.luau", source).stdout, "1 nil\n")
+
+        # A global that a Luau module sets stays in the module, and does not replace a built-in
+        # function of the program. Code that uses getfenv has an environment of its own too.
+        (self.directory / "helper.luau").write_text("print = 1\nshared = 2\nreturn { get = function() return shared end }\n")
+        (self.directory / "env.taro").write_text("(tset (getfenv) :shared 3)\n(tset (getfenv) :type nil)\n"
+                                                 "(fn get [] (. (getfenv 1) :shared))\n{: get}\n")
+        source.write_text("(local helper (require :./helper))\n(local env (require :./env))\n"
+                          "(print (helper.get) (env.get) (type 1) (. (getfenv) :shared))\n")
+        self.assertEqual(run("lune", "run", "cli.luau", source).stdout, "2 3 number nil\n")
+        source.write_text("(local helper (require :./helper))\n(local env (require :./env))\n"
+                          "(print (helper.get) (env.get) (type 1))\n")
+        self.assertEqual(run("lune", "run", "cli.luau", source).stdout, "2 3 number\n")
+
     def test_check_lune_requires(self):
         script = self.directory / "script.taro"
         script.write_text(

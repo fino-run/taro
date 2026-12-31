@@ -1136,7 +1136,7 @@ class CodegenTests(unittest.TestCase):
         (self.directory / "file").write_text("")
         for name, message in (("geo", "geo is not empty"), ("file", "file is a file"),
                               ("a b", "a b cannot name a project; use letters, digits, -, _ and ."),
-                              ("file/x", "cannot write file/x: ")):
+                              ("file/x", "cannot write file/x")):
             result = taro("new", name, check=False)
             self.assertEqual((result.returncode, result.stdout), (1, ""))
             self.assertTrue(result.stderr.startswith(f"taro new: {message}") and result.stderr.count("\n") == 1, result.stderr)

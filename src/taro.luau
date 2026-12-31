@@ -1006,27 +1006,61 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- As the value of a script, or of a function with no declared result, that branch would return
 	-- no value, beside others that return one, which Luau rejects. Such a form is a statement.
 	local function endsByPrinting(items: {Node}, start: number, env: Env): boolean
+		-- Forms that can bind a name where the last form's branches see it.
+		local binders: {Node} = {}
+		-- Whether `node` holds the symbol `name` other than as the head of a call.
+		local function mentions(node: Node, name: string): boolean
+			for i, item in node.items do
+				if not (i == 1 and node.kind == "list" and item.kind == "symbol") and mentions(item, name) then
+					return true
+				end
+			end
+			return node.kind == "symbol" and node.value == name
+		end
+		local function printer(op: string): boolean
+			local name = op:match("^[^.]+") or op
+			if not givesNothing[op] or env[name] then
+				return false
+			end
+			for _, binder in binders do
+				if mentions(binder, name) then
+					return false
+				end
+			end
+			return true
+		end
 		local function prints(node: Node?): boolean
 			if not node or node.kind ~= "list" or not node.items[1] then
 				return false
 			end
 			local op, parts = node.items[1].value, node.items
-			if givesNothing[op] and not env[op:match("^[^.]+") or op] then
+			if printer(op) then
 				return true
-			elseif op == "do" or op == "let" or op == "when" then
-				return prints(parts[#parts])
+			end
+			local outer, found = #binders, false
+			if op == "do" or op == "let" or op == "when" then
+				table.move(parts, 2, #parts - 1, outer + 1, binders)
+				found = prints(parts[#parts])
 			elseif op == "if" or op == "case" or op == "match" then
 				for i = if op == "if" then 3 else 4, #parts, 2 do
-					if prints(parts[i]) then
-						return true
+					if op ~= "if" then
+						binders[outer + 1] = parts[i - 1]
 					end
+					found = found or prints(parts[i])
 				end
-				return op == "if" and #parts % 2 == 0 and prints(parts[#parts])
+				found = found or (op == "if" and #parts % 2 == 0 and prints(parts[#parts]))
 			end
-			return false
+			for i = #binders, outer + 1, -1 do
+				binders[i] = nil
+			end
+			return found
 		end
 		local last = if #items >= start then items[#items] else nil
-		return check and last ~= nil and not (last.items[1] and givesNothing[last.items[1].value]) and prints(last)
+		if not check or not last then
+			return false
+		end
+		table.move(items, start, #items - 1, 1, binders)
+		return not (last.items[1] and givesNothing[last.items[1].value]) and prints(last)
 	end
 
 	local function fn(node: Node, env: Env, header: string, generics: string, named: boolean, method: boolean,

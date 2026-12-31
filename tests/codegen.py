@@ -631,6 +631,17 @@ class CodegenTests(unittest.TestCase):
             source.write_text('(fn two [n: number] -> (values number? (| string nil)) (if (> n 1) (values n nil) (values nil "x")))\n' + last)
             result = run("lune", "run", "cli.luau", "check", source, check=False)
             self.assertEqual((result.returncode, result.stderr), (0, ""), last)
+        # A name that hides the function gives a value, whose type stays (#232).
+        for last in [
+            '(fn f [b: boolean] (let [print (fn [x: number] x)] (if b (print 1) 2))) (+ (f true) 1)',
+            '(fn f [b: boolean] (do (fn print [x: number] x) (if b (print 1) 2))) (+ (f true) 1)',
+            '(fn f [b: boolean] (local print (fn [x: number] x)) (if b (print 1) 2)) (+ (f true) 1)',
+            '(fn f [b: {:print (-> [number] number)}] (case b {: print} (print 1) _ 2)) (+ (f {:print #(+ $ 1)}) 1)',
+            '(fn f [b: boolean print: (-> [number] number)] (if b (print 1) 2)) (+ (f true #(+ $ 1)) 1)',
+        ]:
+            source.write_text(last)
+            result = run("lune", "run", "cli.luau", "check", source, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), last)
         source.write_text('(case (tostring 1) "1" (print (+ 1 "a")) _ (print 2))')
         self.assertIn("main.taro:1:", run("lune", "run", "cli.luau", "check", source, check=False).stderr)
 

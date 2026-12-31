@@ -2226,16 +2226,18 @@ class CodegenTests(unittest.TestCase):
             {: write : caught : run : shell : through : global : shared-table : encode : say}
         """).replace("(sh ", "((. (require :@taro/script) :sh) "))
         code, output = self.auto()
+        # Except on Windows, sh looks for /bin/sh first.
+        first = "@lune/process" if os.name == "nt" else "@lune/fs"
         self.assertEqual(output, textwrap.dedent("""
             skipped loads.taro: uses @lune/fs when it loads
             skipped reach.taro: caught uses @lune/fs
             skipped reach.taro: global uses getfenv
             skipped reach.taro: run uses @lune/process
-            skipped reach.taro: shell uses @lune/fs
+            skipped reach.taro: shell uses SHELL
             skipped reach.taro: through uses @lune/fs
             skipped reach.taro: write uses @lune/fs
             3 functions, 3 passed, 0 failed, 6 skipped; seed 1
-        """).lstrip())
+        """).lstrip().replace("SHELL", first))
         self.assertEqual(code, 0)
         self.assertFalse(made.exists())
 

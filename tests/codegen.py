@@ -2289,6 +2289,12 @@ class CodegenTests(unittest.TestCase):
             (fn move<A> [o: (| A {:from string})] -> (of s.Exact {:from string} A string) (:: "ok" any))
             (type-alias Calls {:run (-> [{:name string :size number?}] string) :each (| (-> [string number] (values)) nil)})
             (fn with<A> [o: (| A Calls)] -> (of s.Exact Calls A string) (:: "ok" any))
+            (type-alias Rest {:run (| (-> [string ...number] string) nil) :all (| (-> [] (values ...number)) nil)})
+            (fn rest<A> [o: (| A Rest)] -> (of s.Exact Rest A string) (:: "ok" any))
+            (fn texts [...: string] -> string (.. ...))
+            (fn numbers [first: string ...: number] -> string (.. first (select "#" ...)))
+            (fn give-texts [] -> (values ...string) "a")
+            (fn give-numbers [] -> (values ...number) 1)
             (type-alias Users {:owner {:name string} [string] number})
             (fn users<A> [o: (| A Users)] -> (of s.Exact Users A string) (:: "ok" any))
             (local names: [string] ["a" "b"])
@@ -2314,6 +2320,10 @@ class CodegenTests(unittest.TestCase):
             (with {:run (fn [x] x.name) :each (fn [a b] (print a b))})
             (with {:run (fn [x: {:name string}] -> any x) :each (fn [a] (print a))})
             (with {:run tostring :each print})
+            (with {:run tostring :each (fn [a] -> any a)})
+            (rest {:run numbers :all give-numbers})
+            (rest {:run (fn [first ...] (.. first (select "#" ...))) :all (fn [] (values 1 2))})
+            (rest {:run string.upper :all #(values 1 2)})
             (users {:owner {:name "a"}})
             (users {:owner {:name "a"} :other 1})
             (each [_ x (ipairs (:: names [any]))] (call x) (call {:path x :limit x :edits x}))
@@ -2330,6 +2340,11 @@ class CodegenTests(unittest.TestCase):
              "field :run is (-> [a table] string), got (-> [a table] number)"),
             ('(with {:run tostring :each (fn [a: number] (print a))})',
              "field :each is (| (-> [string number] (values)) nil), got (-> [number] (values))"),
+            ('(with {:run tostring :each (fn [a] -> string a)})',
+             "field :each is (| (-> [string number] (values)) nil), got (-> [string] string)"),
+            ('(rest {:run texts})', "field :run is (| (-> [string ...number] string) nil), got (-> [...string] string)"),
+            ('(rest {:all give-texts})',
+             "field :all is (| (-> [] (values ...number)) nil), got (-> [] (values ...string))"),
             ('(users {:owner 2 :other 1})', "field :owner is a table, got number"),
             ('(users {:other 1})', "missing field :owner, a table"),
             ('(users {:owner {:name "a"} :other "a"})', "field :other is number, got string"),

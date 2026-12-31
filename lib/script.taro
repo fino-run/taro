@@ -25,37 +25,42 @@ it. `taro task` turns this on unless given --quiet."
 (fn starts-with [s: string prefix: string] -> boolean
   (= (string.sub s 1 (# prefix)) prefix))
 
-; The PATH that process.exec looks in: the one that this program started with, whatever it sets in
-; process.env, or the system's usual one if there was none.
+; What process.exec uses, whatever this program sets in process.env: the PATH that the program
+; started with, or the system's usual one if there was none, and the home directory.
 (local start-path: string (or process.env.PATH "/bin:/usr/bin"))
+(local start-home: string (or process.env.HOME "~"))
 
-; The file that process.exec would start for a program: at a path, or by name in PATH.
-(fn find-program [program: string options: Options] -> (| string nil)
+; The files that process.exec tries for a program, in order: a path, or a name in each directory
+; of PATH.
+(fn candidates [program: string options: Options] -> [string]
   (local given (.. (or options.cwd process.cwd) "/"))
   ; process.exec expands a leading ~/ in :cwd.
-  (local base (if (starts-with given "~/") (.. (or process.env.HOME "~") (string.sub given 2)) given))
+  (local base (if (starts-with given "~/") (.. start-home (string.sub given 2)) given))
   (local directories
     (if (string.find program "/" 1 true)
         [""]
         (string.split (or (and options.env (. options.env "PATH")) start-path) ":")))
-  (var found: (| string nil) nil)
-  (each [_ directory (ipairs directories) &until found]
+  (local files: [string] [])
+  (each [_ directory (ipairs directories)]
     (local path (if (= directory "") program (.. directory "/" program)))
     (local full (if (starts-with path "/") path (.. base path)))
     ; Below a file, isFile raises an error.
     (local (readable is-file) (pcall fs.isFile full))
     (when (and readable is-file)
-      (set found full)))
-  found)
+      (table.insert files full)))
+  files)
 
-; Whether a file starts as a program does: with a #! line, or as the system's own format. A shell
-; runs any other file as a shell script, where process.exec gives an error. A file that cannot be
-; read, or that another format's handler would start, gives false.
-(fn program-file? [path: string] -> boolean
-  ; The shell's own commands read its first line, so this does not depend on PATH.
+; Prints the first line of the first file that may be executed, with the shell's own commands, so
+; that it does not depend on PATH.
+(local probe-code
+  "for file do [ -x \"$file\" ] || continue; IFS= read -r line <\"$file\"; printf %s \"$line\"; exit; done")
+
+; Whether the file that process.exec would start is a program: it has a #! line, or the system's own
+; format. A shell runs any other file as a shell script, where process.exec gives an error. False if
+; no file may be executed, or if the one that may cannot be read.
+(fn program-file? [files: [string]] -> boolean
   (local options: process.ExecOptions {:env {:LC_ALL "C"}})
-  (local (started result)
-    (pcall process.exec "/bin/sh" ["-c" "IFS= read -r line <\"$1\"; printf %s \"$line\"" "sh" path] options))
+  (local (started result) (pcall process.exec "/bin/sh" ["-c" probe-code "sh" (table.unpack files)] options))
   (local start (if started result.stdout ""))
   (or (~= nil (string.match start "^#![ \t]*[^ \t\r\n]"))
       (if (= process.os "macos")
@@ -63,7 +68,8 @@ it. `taro task` turns this on unless given --quiet."
           (or (starts-with start "\xcf\xfa\xed\xfe") (starts-with start "\xca\xfe\xba\xbe"))
           (starts-with start "\x7fELF"))))
 
-; What program-file? gave, by path and time of change, since it starts a program itself.
+; The files, with their times of change, for which program-file? was true, since it starts a program
+; itself. chmod does not change the time, so false is not kept.
 (local known: {[string] boolean} {})
 
 ; Whether to start a program through /bin/sh, to learn whether a signal ended it: Lune 0.10's
@@ -72,14 +78,15 @@ it. `taro task` turns this on unless given --quiet."
 (fn through-shell? [program: string options: Options] -> boolean
   (if (or (= process.os "windows") (starts-with program "-") (not (fs.isFile "/bin/sh")))
       false
-      (let [path (find-program program options)]
-        (if (= nil path)
-            false
-            (let [modified (. (fs.metadata path) :modifiedAt)
-                  key (.. path "\n" (if modified modified.unixTimestampMillis 0))]
-              (when (= nil (. known key))
-                (tset known key (program-file? path)))
-              (. known key))))))
+      (let [files (candidates program options)
+            key (table.concat
+                  (icollect [_ file (ipairs files)]
+                    (let [modified (. (fs.metadata file) :modifiedAt)]
+                      (.. file "\n" (if modified modified.unixTimestampMillis 0))))
+                  "\n")]
+        (when (and (> (# files) 0) (not (. known key)))
+          (tset known key (or (program-file? files) nil)))
+        (= true (. known key)))))
 
 ; The program replaces a subshell: it is never one of the shell's own commands, and gets its name
 ; and arguments as they are.

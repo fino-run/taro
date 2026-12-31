@@ -1480,14 +1480,26 @@ class CodegenTests(unittest.TestCase):
                 result = subprocess.run([lune, "run", str(ROOT / "cli.luau"), str(script), program], env=env,
                                         text=True, capture_output=True, timeout=60)
                 self.assertEqual((result.returncode, result.stdout.count("exited with code 137")), (0, 2), result)
+        # A file in PATH that may not be executed does not hide the program after it.
         (self.directory / "sub").mkdir()
+        (self.directory / "sub" / "sh").write_text("text\n")
+        script.write_text('(local {: sh : sh!} (require :@taro/script))\n'
+                          '(each [_ run (ipairs [sh sh!])]\n'
+                          '  (print (select 2 (pcall run "sh" "-c" "kill -9 $$" {:cwd "~/sub" :env {:PATH ".:/bin:/usr/bin"}}))))\n')
+        home = {**os.environ, "HOME": str(self.directory)}
+        result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), str(script)], text=True, capture_output=True,
+                                env=home, check=True)
+        self.assertEqual(result.stdout.count("exited with code 137"), 2, result)
+        # A file becomes a program when chmod lets it be executed.
         killed = self.directory / "sub" / "killed"
         killed.write_text("#!/bin/sh\nkill -9 $$\n")
-        killed.chmod(0o755)
-        script.write_text('(local {: sh} (require :@taro/script))\n(print (select 2 (pcall sh "./killed" {:cwd "~/sub"})))\n')
+        script.write_text('(local {: sh} (require :@taro/script))\n'
+                          '(fn killed [] (print (select 2 (pcall sh "./killed" {:cwd "~/sub"}))))\n'
+                          '(killed)\n(sh "chmod" "+x" "killed" {:cwd "~/sub"})\n(killed)\n(killed)\n')
         result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), str(script)], text=True, capture_output=True,
-                                env={**os.environ, "HOME": str(self.directory)}, check=True)
-        self.assertIn("exited with code 137", result.stdout)
+                                env=home, check=True)
+        self.assertEqual(result.stdout.count("sh: cannot run ./killed: Permission denied"), 1, result)
+        self.assertEqual(result.stdout.count("exited with code 137"), 2, result)
 
     def test_check_dash_names(self):
         # luau-analyze must not read a file's name as an option (#180).

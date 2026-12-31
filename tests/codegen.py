@@ -500,6 +500,36 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(taro("check", "wrong.taro").stderr.strip(),
                          "wrong.taro:7:8: TypeError: no field :z; the record has :label :x")
 
+    def test_narrowed_any_in_type_functions(self):
+        # Luau gives a value of type any that a test has narrowed a type that no type function takes (#262).
+        source = """
+            (local c (require :@taro/core))
+            (local s (require :@taro/schema))
+            (type-alias Options {:path string :limit number?})
+            (type-alias Box<T> {:value T})
+            (fn files<A> [given: (| A Options)] -> (of s.Exact Options A [string]) (:: [] any))
+            (fn box<T> [value: T] -> (of Box T) {: value})
+            (local config: any {})
+            (local plain (c.assoc {:id 1} :path (or config.path "a")))
+            (print plain.id (# (files {:path (or config.path "src")})))
+            (when config.limit
+              (each [_ name (ipairs (files {:path "src" :limit config.limit}))] (print name)))
+            (each [_ item (ipairs config)] (print (c.merge {:id 1} {: item}) box))
+        """
+        target = self.directory / "main.taro"
+        target.write_text(source)
+        self.assertEqual(self.check(target), [])
+        result = run("lune", "run", ROOT / "cli.luau", "check", "main.taro", check=False, cwd=self.directory)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        for line, message in [
+            ('(files {:path "a" :limt 1})', "unknown field :limt; did you mean :limit?"),
+            ('(local n: number (or config.a "x")) (print n)', "Expected this to be 'number'"),
+            ("(local n: number (box (or config.a 1))) (print n)", "Expected this to be 'number'"),
+        ]:
+            with self.subTest(line=line):
+                target.write_text(source + line)
+                self.assertIn(message, " ".join(self.check(target)))
+
     def test_core_records(self):
         # assoc, merge and the paths keep a record's type (#224).
         types = """

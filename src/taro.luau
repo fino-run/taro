@@ -77,6 +77,7 @@ local unknownHints: {[string]: string} = {
 	first = "index with (. xs 1); arrays start at 1",
 	nth = "index with (. xs i); arrays start at 1",
 	doseq = "loop with (each [_ x (ipairs xs)] ...)",
+	["return"] = "a function gives its last form, so put the rest in the other branch of an if",
 }
 for _, name in { "lshift", "rshift", "band", "bor", "bxor", "bnot" } do
 	unknownHints[name] = "use bit32." .. name
@@ -644,6 +645,21 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return target:sub(1, 12) == "__taro_repl."
 	end
 
+	-- What to write for an unknown name that @taro/core has. The names come from the library's
+	-- source, where the host can read it. Macros and type functions cannot use the library.
+	local function coreHint(name: string, env: Env): string?
+		local readModule = options and options.readModule
+		if not readModule or env[macroKey] or env.types == typeFunctions.types then
+			return nil
+		end
+		local read, names = pcall(function()
+			return Signatures.ofModule(Reader.read(readModule("@taro/core", path)))
+		end)
+		return if read and names[name]
+			then ("it is in @taro/core: (local {: %s} (require :@taro/core))"):format(name)
+			else nil
+	end
+
 	local function symbol(node: Node, env: Env): string
 		local name = node.value
 		if name:sub(1, 1) == ":" and #name > 1 then
@@ -669,7 +685,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local free = first ~= nil and not env[first] and requires[first] ~= nil
 		if not first or not rest or not (env[first] or free or globals[first]) then
 			if first and first:match("^[A-Za-z_\128-\255][A-Za-z_0-9?!%-\128-\255]*$") then
-				local hint = unknownHints[first]
+				local hint = unknownHints[first] or coreHint(first, env)
 				return fail(node, "unknown name " .. first .. (if hint then "; " .. hint else ""))
 			end
 			return fail(node, "invalid or unbound symbol " .. name)

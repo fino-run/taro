@@ -104,6 +104,31 @@ emits("(set _G.name 2) (set math.x 1)", "_G.name = 2\nmath.x = 1")
 rejects("(set unknown.x 1)", "case.taro:1:6: unknown name unknown")
 rejects("(defn add [a b] (+ a b))", "case.taro:1:2: unknown name defn; define a function with (fn name [params] ...)")
 rejects("(print (str 1))", "case.taro:1:9: unknown name str; join strings with (.. a (tostring b))")
+rejects("(fn f [x] (when x (return 1)) 2)",
+	"case.taro:1:20: unknown name return; a function gives its last form, so put the rest in the other branch of an if")
+do
+	-- A name that @taro/core has gets the form that brings it in, from the names that the source exports (#206).
+	local options = {
+		readModule = function(required, from)
+			assert(required == "@taro/core", "cannot find " .. required)
+			return "(fn map<T,U> [f: (-> [T] U) xs: [T]] -> [U] [])\n(fn count [xs: [any]] 0)\n(fn hidden [] 1)\n{: map : count}", required
+		end,
+	}
+	for source, message in {
+		["(print (map 1 [1]))"] = "case.taro:1:9: unknown name map; it is in @taro/core: (local {: map} (require :@taro/core))",
+		["(print (count [1]))"] = "case.taro:1:9: unknown name count; take a length with (# xs)",
+		["(print (hidden))"] = "case.taro:1:9: unknown name hidden",
+		-- A macro and a type function cannot use the library.
+		["(macro m [x] (map x)) (m 1)"] = "case.taro:1:15: unknown name map",
+		["(type-fn F [t] (map t))"] = "case.taro:1:17: unknown name map",
+	} do
+		local ok, err = pcall(taro.compile, source, "case.taro", options)
+		assert(not ok and err == message, err)
+	end
+	-- Without a host that reads modules, the name has no hint.
+	local ok, err = pcall(taro.compile, "(map 1)", "case.taro")
+	assert(not ok and err == "case.taro:1:2: unknown name map", err)
+end
 rejects("(print (nil? 1))", "case.taro:1:9: unknown name nil?")
 rejects("(print (foo:bar))", "case.taro:1:9: unknown name foo")
 rejects("(fn f [] (g)) (fn g [] 1)", "case.taro:1:11: unknown name g")

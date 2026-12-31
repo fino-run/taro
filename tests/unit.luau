@@ -848,6 +848,8 @@ for source, expected in { ["[1 2 3]"] = 6, ["[1 2]"] = 13, ["[1]"] = 1, ["[]"] =
 end
 check("(case [1 3 4] [1 & (or [2] [3 4])] :yes _ :no)", "yes")
 check("(case [5 6] (or [5 & [6]] [7]) :yes _ :no)", "yes")
+check("(case [1 2] (or (or [3] [4]) [1 & [2]]) :yes _ :no)", "yes")
+check("(case [1 [3 4]] [1 (or (or [5] [6]) [3 & [4]])] :yes _ :no)", "yes")
 check("(case [2 1] (where [a & [b]] (> b a)) :up (where [a & [b]] (< b a)) :down _ :none)", "down")
 check("(case [1 2 3] [& [& [a & [& [b c]]]]] (.. a b c))", "123")
 -- A pattern after & sees the items that table.unpack gives, and no others.

@@ -2736,13 +2736,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local function clauseTests(pattern: Node, tests: {Test}, binds: {CaseBinding}, bound: {[string]: string})
 			if isForm(pattern, "or") then
 				local alternatives: {{Test}} = {}
+				local outer = inOneTest
 				inOneTest = true
 				for i = 2, #pattern.items do
 					local alternative: {Test} = {}
 					clauseTests(pattern.items[i], alternative, {}, table.clone(bound))
 					table.insert(alternatives, alternative)
 				end
-				inOneTest = false
+				inOneTest = outer
 				table.insert(tests, anyTest(alternatives, values[1]))
 			elseif multiPattern(pattern) then
 				for j, item in pattern.items do

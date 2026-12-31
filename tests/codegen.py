@@ -1502,6 +1502,19 @@ class CodegenTests(unittest.TestCase):
                          f"{script.as_posix()}:2:21: TypeError: Expected this to be 'number', but got 'string'\n")
         self.assertFalse((self.directory / ".taro-check").exists())
 
+    def test_check_dash_names(self):
+        # luau-analyze must not read a file's name as an option (#180).
+        (self.directory / "-d").mkdir()
+        for name in ["--fflags=x.taro", "-d/y.taro"]:
+            (self.directory / name).write_text("(local x: number :a)\n{: x}\n")
+        (self.directory / "main.taro").write_text('(local {: x} (require "./--fflags=x"))\n(local n: string x)\n(print n)\n')
+        result = run("lune", "run", ROOT / "cli.luau", "check", ".", check=False, cwd=self.directory)
+        expected = "Expected this to be 'number', but got 'string'"
+        self.assertEqual((result.returncode, sorted(result.stderr.splitlines())), (1, [
+            f"--fflags=x.taro:1:1: TypeError: {expected}",
+            f"-d/y.taro:1:1: TypeError: {expected}",
+            "main.taro:2:1: TypeError: Expected this to be 'string', but got 'number'"]))
+
     @unittest.skipIf(os.name == "nt", "a shell script stands in for luau-analyze")
     def test_check_unfinished_analyzer(self):
         # A type error, so a pass is wrong even if the analyzer says nothing (#176).

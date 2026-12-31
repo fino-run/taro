@@ -196,6 +196,9 @@ function deepSimple(node: Node): boolean
 				return simple(node)
 			elseif op == "values" and #node.items ~= 2 then
 				return false
+			elseif op == "pick-values" and not (node.items[2] and node.items[2].value == "1") then
+				-- Any other count takes temporaries where several values count.
+				return false
 			elseif op == "quote" or op == "quasiquote" then
 				return true
 			end
@@ -641,6 +644,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 			end
 		end
+		-- A last node that gives no values, such as (values), leaves nothing to write.
+		if results[#results] == "" then
+			table.remove(results)
+		end
 		return results
 	end
 
@@ -1026,12 +1033,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	local multiValue: (Node, Env) -> string
+	local noValues: (Node, Env) -> string?
 
-	-- The last argument of a call and the last item of an array keep every value of a call or
-	-- of (values ...), as in Luau. Elsewhere, and for any other form, an operand is one value.
+	-- The last argument of a call and the last item of an array keep every value of a call, of
+	-- (values ...) or of (pick-values n ...), as in Luau. Elsewhere, and for any other form, an
+	-- operand is one value.
 	local function spread(part: Node, last: boolean, env: Env): string?
-		if last and (isCall(part) or isForm(part, "values") or isForm(part, "->") or isForm(part, "->>")) then
-			return mark(part) .. multiValue(part, env)
+		if last and (isCall(part) or isForm(part, "values") or isForm(part, "pick-values")
+			or isForm(part, "->") or isForm(part, "->>")) then
+			local values = noValues(part, env) or multiValue(part, env)
+			return if values == "" then "" else mark(part) .. values
 		end
 		return nil
 	end
@@ -1097,12 +1108,57 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return tonumber(items[2].value) :: number
 	end
 
+	-- (pick-values n expr) as forms Taro already compiles: `single` where one value is
+	-- wanted, otherwise where all n values are, in tail position or a multiple binding.
+	local function pickForm(node: Node, single: boolean): Node
+		local items = node.items
+		local n, value = pickCount(node), items[3]
+		local function form(head: string, ...: Node): Node
+			local copy = table.clone(node)
+			copy.items = { rename(items[1], head), ... }
+			return copy
+		end
+		if n == 0 then
+			-- Run it for its effects; no values, or nil where one is wanted.
+			return form("do", value, if single then rename(items[1], "nil") else form("values"))
+		elseif single and not isForm(value, "values") then
+			-- A call in an expression already gives one value.
+			return value
+		end
+		local names: {Node} = {}
+		for i = 1, n do
+			state.gensyms += 1
+			local name = rename(items[1], "__taro_g" .. state.gensyms .. "_pick")
+			name.gensym = true
+			names[i] = name
+		end
+		local binding = table.clone(node)
+		binding.items = names
+		local vector = table.clone(node)
+		vector.kind = "vector"
+		vector.items = { binding, value }
+		return form("let", vector, if single then names[1] else form("values", table.unpack(names)))
+	end
+
+	-- (pick-values n expr) as an expression that gives n values, for where no temporaries can
+	-- go first.
+	local function pickCall(node: Node, env: Env): string
+		local scope = table.clone(env)
+		scope[loopKey] = nil
+		return mark(node) .. immediate(withPrelude(capture(function()
+			return statement(pickForm(node, false), scope, true)
+		end)), env)
+	end
+
 	local function rawExpression(node: Node, env: Env): string
 		if isForm(node, "->") or isForm(node, "->>") then
 			return rawExpression(threaded(node), env)
 		end
 		-- (pick-values n expr) with n > 1 gives n values where several count.
-		if hoist and isForm(node, "pick-values") and pickCount(node) > 1 then
+		if isForm(node, "pick-values") and pickCount(node) > 1 then
+			if not hoist then
+				return pickCall(node, env)
+			end
 			local value = multiValue(node.items[3], env)
 			local names: {string} = {}
 			for i = 1, pickCount(node) do
@@ -1125,6 +1181,26 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return if isCall(node) then call(node, env) else emit(node, env)
 	end
 
+	-- (pick-values 0 expr) last in a list of values: "" once expr has run, or nil for any
+	-- other form.
+	function noValues(node: Node, env: Env): string?
+		if isForm(node, "->") or isForm(node, "->>") then
+			return noValues(threaded(node), env)
+		elseif not isForm(node, "pick-values") or pickCount(node) > 0 then
+			return nil
+		end
+		local buffer = hoist
+		if not buffer then
+			return pickCall(node, env)
+		end
+		local scope = table.clone(env)
+		scope[loopKey] = nil
+		local run = table.clone(node)
+		run.items = { rename(node.items[1], "do"), node.items[3] }
+		table.insert(buffer, statement(run, scope, false))
+		return ""
+	end
+
 	-- Every value of an expression: (values a b) gives "a, b", a call keeps all its results.
 	function multiValue(node: Node, env: Env): string
 		if not isForm(node, "values") then
@@ -1133,7 +1209,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local last = #node.items - 1
 		-- As in Luau, only the last expression contributes more than one value.
 		local parts = sequence(table.move(node.items, 2, #node.items, 1, {}), env, function(item, i)
-			return if i == last then rawExpression(item, env) else emit(item, env)
+			return if i == last then noValues(item, env) or rawExpression(item, env) else emit(item, env)
 		end)
 		return table.concat(parts, ", ")
 	end
@@ -2072,7 +2148,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end)
 			end
 			local form = node.items[3]
-			if isForm(form, "values") or isCall(form) or deepSimple(form) then
+			if isForm(form, "values") or isForm(form, "pick-values") or isCall(form) or deepSimple(form) then
 				return capture(function()
 					local code = multiValue(form, bodyEnv)
 					return if code == "" then "nil" else code
@@ -2317,38 +2393,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Compile one form in a block. In tail position the code returns the form's value.
-	-- (pick-values n expr) as forms Taro already compiles: `single` where one value is
-	-- wanted, otherwise where all n values are, in tail position or a multiple binding.
-	local function pickForm(node: Node, single: boolean): Node
-		local items = node.items
-		local n, value = pickCount(node), items[3]
-		local function form(head: string, ...: Node): Node
-			local copy = table.clone(node)
-			copy.items = { rename(items[1], head), ... }
-			return copy
-		end
-		if n == 0 then
-			-- Run it for its effects; no values, or nil where one is wanted.
-			return form("do", value, if single then rename(items[1], "nil") else form("values"))
-		elseif single and not isForm(value, "values") then
-			-- A call in an expression already gives one value.
-			return value
-		end
-		local names: {Node} = {}
-		for i = 1, n do
-			state.gensyms += 1
-			local name = rename(items[1], "__taro_g" .. state.gensyms .. "_pick")
-			name.gensym = true
-			names[i] = name
-		end
-		local binding = table.clone(node)
-		binding.items = names
-		local vector = table.clone(node)
-		vector.kind = "vector"
-		vector.items = { binding, value }
-		return form("let", vector, if single then names[1] else form("values", table.unpack(names)))
-	end
-
 	statement = function(node: Node, env: Env, tail: Tail): string
 		local function finish(code: string, value: string): string
 			if tail == true then

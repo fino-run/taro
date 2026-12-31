@@ -218,10 +218,15 @@
 (type-fn arrayOf [item]
   (types.newtable nil {:index types.number :readresult item :writeresult item}))
 
-; The types of (keys t) and (vals t). They are of the whole array, since Luau does not look into
+; The types of (keys t), (vals t) and (entries t). They are of the whole array, since Luau does not look into
 ; [(of F T)] for the type of an item.
 (export-type-fn Keys [t] (arrayOf (keyType t)))
 (export-type-fn Vals [t] (arrayOf (valueType t)))
+(export-type-fn Entries [t]
+  (local entry (types.newtable))
+  (entry:setproperty (types.singleton "key") (keyType t))
+  (entry:setproperty (types.singleton "value") (valueType t))
+  (arrayOf entry))
 
 ;; The types of dissoc, select-keys and update.
 
@@ -613,9 +618,9 @@ which it is nil."
     (tset result new-key value))
   result)
 
-(fn entries<T> [t: T] -> [{:key (of Keys T) :value (of Vals T)}]
+(fn entries<T> [t: T] -> (of Entries T)
   "An array of {:key k :value v} for each entry of t, in the order that pairs gives them."
-  (icollect [key value (pairs (:: t any))] {: key : value}))
+  (:: (icollect [key value (pairs (:: t any))] {: key : value}) any))
 
 (fn invert<K,V> [t: {[K] V}] -> {[V] K}
   "A table mapping each value of t to its key."

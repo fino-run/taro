@@ -1,6 +1,6 @@
 # Taro language reference
 
-Taro compiles to a standalone [Luau](https://luau.org) module with `--!strict`. This page lists every form the compiler accepts. For planned features, see the [roadmap issues](https://github.com/joshrotenberg/taro/issues). If you know Fennel, Clojure or Luau, read [Coming from Fennel, Clojure or Luau](#coming-from-fennel-clojure-or-luau) first: it lists the guesses from those languages that compile to something else, or fail with an error that does not say what to write.
+Taro compiles to a standalone [Luau](https://luau.org) module with `--!strict`. This page lists every form the compiler accepts. For planned features, see the [roadmap issues](https://github.com/fino-run/taro/issues). If you know Fennel, Clojure or Luau, read [Coming from Fennel, Clojure or Luau](#coming-from-fennel-clojure-or-luau) first: it lists the guesses from those languages that compile to something else, or fail with an error that does not say what to write.
 
 ## Compiler API
 
@@ -757,7 +757,7 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 | Diagnostic | Source | Fix |
 | --- | --- | --- |
 | `Expected this to be 'string', but got 'nil'` | A function that gives a string in one branch and `nil` in another, such as `(case x :a "one" _ nil)` or a `when` whose body has several forms. Luau takes the first `return` as the result type | Declare the result: `(fn f [x: string] -> string? ...)` |
-| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` gives the same error, and so does a body like this for a type whose result is `(values)` | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/joshrotenberg/taro/issues/106)) |
+| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case` or `match`, or an `if` or `when` with a branch of several forms, whose branches end in calls that return nothing, such as `(case x 1 (print "one") 2 (print "two"))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return print(...)`. A catch-all `_ nil` gives the same error, and so does a body like this for a type whose result is `(values)` | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (print "one") 2 (print "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/fino-run/taro/issues/106)) |
 | `Expected this to be 'nil', but got '()'` | A result declared as `nil` for a function that ends in a call that returns nothing, such as `(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))` or `(fn f [x: number] -> nil (print x))` | Declare the empty pack: `(-> [number] (values))`, `(fn f [x: number] -> (values) (print x))`. Or keep `nil` and end the function with `nil` |
 | `Expected the indexer result to be exactly { kind: string, value: number }` | `(table.insert toks {:kind :num :value 1})`, where `toks` is `[Token]` and `Token` is a union of tables with a singleton `kind`. Luau infers `kind: string` for the literal | Give the literal a typed place first: `(local t: Token {:kind :num :value 1})`, or pass it to `(fn push [t: Token] (table.insert toks t))` |
 | `Operator '+' could not be applied` to an `unknown` operand, `Consider annotating the return`, `Consider placing the following annotations on the arguments` | A hash function that applies arithmetic or `..` to its arguments, passed to a generic function, such as `(c.map #(* 2 $.n) xs)`, `(c.reduce #(+ $1 $2.n) 0 xs)` or `(c.sort-by #(- $.n) xs)`. Luau does not infer a function literal's parameters from the generic function's other arguments | Type the parameters: `(c.map (fn [x: Item] (* 2 x.n)) xs)` |
@@ -848,6 +848,48 @@ A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is 
 
 `macrodebug` gives a string, so print it or evaluate it in the REPL to see the expansion. It prints `(+ (- 5 1) 1)` here. Fennel's `(macrodebug form)` compiles to a `print` of the expansion instead; in Taro, write `(macrodebug form false)` for that. A second argument other than `true`, `false` or `nil` is a compile error.
 
+**Source as forms.** A macro sees source as these forms. `x.kind` and `(view x)` in a macro body show what any other source gives:
+
+| Source | Form |
+| --- | --- |
+| `name`, `x.y`, `obj:method`, `...` | One symbol with that text. `multi-sym?` splits `x.y` and `obj:method` |
+| `:name` | A symbol whose `value` is `":name"`, not a string form |
+| `"name"` | A string form whose `value` is `name` |
+| `true`, `false`, `nil` | A symbol, so a written `false` or `nil` is truthy in the macro body; compare `x.value`. A parameter with no argument is `nil` itself |
+| `1.5`, `1e3`, `0x10` | A number form whose `value` is the text, such as `"1e3"` |
+| `name: string` | Two forms, the symbol `name:` and the type form `string`, so `[a: number b]` has three items. Without the space, `a:number` is one symbol |
+| `number?` | One symbol, `number?` |
+| `[number]`, `(\| :a :b)` | As outside a type: a vector, and a list whose head is the symbol `\|` |
+| `{:x number}` | A map form whose `items` alternate keys and values |
+| `{: x}` | A map form whose `items` are the symbols `:` and `x` |
+| `#(+ $ 1)`, `'x`, `` `x ``, `,x`, `,@x` | Lists headed by `hashfn`, `quote`, `quasiquote`, `unquote` and `unquote-splicing` |
+
+There is no `keyword?` helper: a keyword is a symbol whose name is `:` and at least one more character. To test for one keyword, compare `value` with its text, colon included. To put a Luau array in a template, splice it into a vector, `[,@xs]`, or into a table when it alternates keys and values, `{,@items}`; `,xs` is an error, because an array is not a form.
+
+```clojure
+(macros
+  (let [keyword? (fn [x] (and (sym? x) (not= (x.value:match "^:.") nil)))]
+    {:tags (fn [...]
+             (let [names []]
+               (each [_ k (ipairs [...])]
+                 (assert-compile (keyword? k) "tags expects keywords" k)
+                 (table.insert names (k.value:sub 2)))
+               `[,@names]))
+     :choose (fn [test value other default]
+               (assert-compile (and (sym? other) (= other.value ":else")) "expected :else" other)
+               `(if ,test ,value ,default))}))
+
+(local labels (tags :draft :docs))
+(print (choose (> (# labels) 1) "many" :else "one"))
+```
+
+compiles to:
+
+```luau
+local labels = {"draft", "docs"}
+return print((if ((# labels) > 1) then "many" else "one"))
+```
+
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 
 **Positions.** Forms built by a macro, with a template, a helper or as a table, carry the position of the macro call, and arguments keep their own, so compile errors and `check` diagnostics point at the call or at the argument.
@@ -879,16 +921,9 @@ Each row gives the Taro to write, the Luau it compiles to, the guess it replaces
 
 `=` compares tables by identity, as in Fennel and Luau, so `(= [1] [1])` is `false`.
 
-A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form ([#112](https://github.com/joshrotenberg/taro/issues/112)):
+A keyword such as `:name` reaches a macro as a symbol whose name starts with `:`, not as a string form; see **Source as forms** in [Macros](#macros).
 
-```clojure
-(macro key-name [k]
-  (assert-compile (and (sym? k) (= (k.value:sub 1 1) ":")) "expected a keyword" k)
-  (k.value:sub 2))
-(print (key-name :clean))
-```
-
-A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made, so run scripts with `taro` ([#125](https://github.com/joshrotenberg/taro/issues/125)).
+A script reads its arguments from `...` when `taro file.taro` runs it, but `...` is empty when Lune runs the file that `taro build` made, so run scripts with `taro` ([#125](https://github.com/fino-run/taro/issues/125)).
 
 ### From Luau
 

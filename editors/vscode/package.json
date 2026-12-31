@@ -9,7 +9,7 @@
   "icon": "icons/taro.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/joshrotenberg/taro",
+    "url": "https://github.com/fino-run/taro",
     "directory": "editors/vscode"
   },
   "engines": {

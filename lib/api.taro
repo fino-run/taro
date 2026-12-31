@@ -49,6 +49,49 @@
     (tset headers (string.lower name) value))
   (:: {:url (string.gsub given.url "/+$" "") : headers} any))
 
+; What `all` knows of the pages of a list: the address of the next one, and how many requests the
+; client of the list has made for this one.
+(type-alias Paging {:next string? :asked number})
+(local pagings (:: (setmetatable {} {:__mode "k"}) {[Client] Paging}))
+
+; The address of the next page: the one that the answer to a request links to as `next`.
+(fn next-page [url: string link: string] -> string?
+  (local found: string?
+    (accumulate [found nil target params (string.gmatch link "<([^>]*)>([^<]*)") &until found]
+      (let [rel (string.match (string.lower (tostring params)) ";%s*rel%s*=%s*\"?([^\";,]*)")]
+        (if (and rel (string.find (.. " " rel " ") "%snext%s")) target nil))))
+  (local (site path) (string.match url "^(%a+://[^/?#]+)([^?#]*)"))
+  (local next: string?
+    (if (= found nil) nil
+        (string.find found "^%a+://") found
+        (string.find found "^/[^/]") (.. (tostring site) found)
+        (string.find found "^%?") (.. (tostring site) (tostring path) found)
+        (error (.. "cannot follow the link to the next page, " found) 0)))
+  ; The headers can hold a key, so they go to no other address.
+  (when (and next (~= (string.lower (tostring (string.match next "^%a+://[^/?#]+"))) (string.lower (tostring site))))
+    (error (.. "the next page is at another address, " next) 0))
+  (when (= next url) (error "the next page is the same one" 0))
+  next)
+
+(fn all<T> [client: Client list: (-> [Client] [T]) options: (| {:limit number?} nil)] -> [T]
+  "The items of a list that an API gives in pages, from every page or up to a limit. `list` makes the
+request with the client that it gets and gives the items of one page. Each next page is at the address
+that the `link` header of the one before has for it."
+  (local limit (or (?. options :limit) math.huge))
+  (local found: [T] [])
+  (local paging: Paging {:next nil :asked 0})
+  (local inner (table.clone client))
+  (tset pagings inner paging)
+  (var more (> limit 0))
+  (while more
+    (set paging.asked 0)
+    (local page (list inner))
+    (when (~= paging.asked 1)
+      (error "api.all: the function has to make one request with the client that it gets" 2))
+    (table.move page 1 (math.min (# page) (- limit (# found))) (+ (# found) 1) found)
+    (set more (and (~= nil paging.next) (< (# found) limit))))
+  found)
+
 ; An argument as the text of a path or a query.
 (fn text-of [value: any] -> string
   (if (and (= (type value) "number") (= value (math.floor value)) (< (math.abs value) 1e15)) (string.format "%d" value)
@@ -203,12 +246,19 @@ server answers, nil where the answer is empty. Raises an error for a status that
                   (tostring content))))
   (local server endpoint.server)
   (local address (if (and server (= server.of api.url)) server.url api.url))
-  (local (sent answer) (pcall http.request {:url (.. address path (query-of endpoint args)) :method endpoint.method : headers : body}))
+  (local paging (. pagings api))
+  (local url (or (?. paging :next) (.. address path (query-of endpoint args))))
+  (local (sent answer) (pcall http.request {: url :method endpoint.method : headers : body}))
   (when (not sent)
     (fail (. (string.split (tostring answer) "\n") 1)))
   (when (not answer.ok)
     (local why (reason answer.body))
     (fail (.. (tostring answer.status) " " answer.message (if (= why "") "" (.. ": " why)))))
+  (when paging
+    (local (ok next) (pcall next-page url (or answer.headers.link "")))
+    (when (not ok) (fail (tostring next)))
+    (set paging.next next)
+    (set paging.asked (+ paging.asked 1)))
   (local kind (string.lower (or answer.headers.content-type "")))
   (if (= answer.body "") nil
       (string.find kind "json" 1 true)
@@ -216,4 +266,4 @@ server answers, nil where the answer is empty. Raises an error for a status that
         (if ok decoded (fail "the answer is not JSON")))
       answer.body))
 
-{: client : file : call}
+{: client : file : all : call}

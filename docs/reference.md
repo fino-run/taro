@@ -769,11 +769,22 @@ To upload a file to a GitHub release:
 
 A file is read into memory as a whole, and so is an answer.
 
+`api.all` reads a list that comes in pages. It takes a function that makes the request, with the client that the function gets, and gives the items of one page:
+
+```text
+(each [_ issue (ipairs (api.all github #(issues.list-for-repo $ {:owner "fino-run" :repo "taro" :per_page 100})))]
+  (print issue.number issue.title))
+
+(local runs (api.all github #(. (actions.list-workflow-runs-for-repo $ {:owner "fino-run" :repo "taro"}) :workflow_runs) {:limit 50}))
+```
+
+It asks for one page after the other and gives all items as one array, or the first `:limit` of them. The next page is at the address in the `link` header of the answer, with `rel="next"`, as at GitHub and GitLab; one at another host is an error, since the headers of the client can hold a key. An answer without the header is the last page, so for an API that says it another way, such as a cursor in the body, `api.all` gives the first page only; write a loop for it.
+
 At an `https` address, Lune follows a redirect and sends it the same headers, also to another host. At an `http` one a redirect is an error, and a proxy is not used.
 
 Run `taro add api src/github` again, without the file, to read the same description again. It writes the modules again and shows what differs, as [`taro add mcp`](#mcp-servers) does. It replaces a file only if `taro add api` wrote it, and does not delete the module of a tag that is gone.
 
-Endpoints that take a form without named fields are left out, and cookies are not sent. Pages, retries and OAuth are up to the program.
+Endpoints that take a form without named fields are left out, and cookies are not sent. Retries and OAuth are up to the program.
 
 ## Language
 

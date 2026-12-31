@@ -1,6 +1,7 @@
 """End-to-end checks against the Luau analyzer and native backend."""
 
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -949,6 +950,66 @@ class CodegenTests(unittest.TestCase):
             ("m", "repl:1:1: unknown name m"),
             ("(w 1)", "repl:1:2: unknown name w"),
         ])
+
+    def protocol(self, *requests):
+        """The replies of `taro repl --json`, run in self.directory, to requests given as objects or text."""
+        lines = [request if isinstance(request, str) else json.dumps(request) for request in requests]
+        result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), "repl", "--json"], cwd=self.directory, check=True,
+                                input="".join(line + "\n" for line in lines).encode(), capture_output=True)
+        self.assertEqual(result.stderr, b"")
+        return [json.loads(line) for line in result.stdout.decode().splitlines()]
+
+    def test_protocol(self):
+        def error(message, file="repl", line=1, column=1, **more):
+            return {"error": {"message": message, "file": file, "line": line, "column": column, **more}}
+
+        (self.directory / "src").mkdir()
+        (self.directory / "src/dep.taro").write_text('(print "loading")\n{:v 5 :go (fn [] (error "deep"))}\n', newline="\n")
+        ops = ["eval", "doc", "find", "complete", "compile", "reload", "reset", "describe"]
+        version = run("lune", "run", "cli.luau", "--version").stdout.split()[-1]
+        at = {"file": "src/main.taro", "line": 10, "column": 3}
+        cases = [
+            ({"op": "describe"}, {"protocol": 1, "version": version, "ops": ops}),
+            ({"op": "eval", "code": "(+ 1 2)"}, {"values": ["3"]}),
+            ({"op": "eval", "code": '(print "hi" 1 nil) (stdio.write "w") (stdio.ewrite "e") (values "x\\n" nil)'},
+             {"values": ['"x\\\n"', "nil"], "out": "hi 1 nil\nw", "err": "e"}),
+            # Code from a file: relative requires start there, and positions are in it.
+            ({"op": "eval", "code": "(local d (require :./dep)) d.v", **at}, {"values": ["5"], "out": "loading\n"}),
+            ({"op": "eval", "code": "(d.go)"}, error("deep", "src/dep.taro", 2, 18)),
+            ({"op": "eval", "code": "(foo)", **at}, error("unknown name foo", "src/main.taro", 10, 4)),
+            ({"op": "eval", "code": '\n(error "e")', **at}, error("e", "src/main.taro", 11, 1)),
+            ({"op": "eval", "code": '(fn sq [x] "Squares." (* x x)) (sq :a)', **at},
+             error("attempt to perform arithmetic (mul) on string", "src/main.taro", 10, 25)),
+            ({"op": "doc", "code": "sq"}, {"doc": "(fn sq [x])\n  Squares."}),
+            ({"op": "find", "code": "sq"}, at),
+            ({"op": "complete", "code": "sq"}, {"names": ["sq"]}),
+            ({"op": "complete", "code": "zzz"}, {"names": []}),
+            ({"op": "compile", "code": "(sq 2)"}, {"luau": "return sq(2)"}),
+            ({"op": "compile", "code": "(sq", **at}, error("unclosed list, expected )", "src/main.taro", 10, 3, incomplete=True)),
+            ({"op": "reload", "code": "d"}, {"result": "reloaded src/dep.taro", "out": "loading\n"}),
+            ({"op": "eval", "code": "(+ 1"}, error("unclosed list, expected )", incomplete=True)),
+            # What a program prints stays out of the replies, and it cannot read the requests.
+            ({"op": "eval", "code": '(process.exec "lune" ["--version"] {:stdio "inherit"}) (stdio.readLine)'},
+             {**error("standard input holds the editor's requests", column=56), "out": run("lune", "--version").stdout}),
+            ({"op": "eval", "code": '(stdio.write "\\xff\\0é")'}, {"values": [], "out": "\ufffd\0é"}),
+            ({"op": "eval", "code": "(error (setmetatable {} {:__tostring (fn [] (error :no))}))"},
+             {"error": {"message": "an error value that cannot be shown"}}),
+            ({"op": "reset"}, {}),
+            ({"op": "eval", "code": "d"}, error("unknown name d")),
+            ({"op": "nope"}, {"error": {"message": "op must be one of " + ", ".join(ops)}}),
+            ({"op": "eval"}, {"error": {"message": "eval takes a string, code"}}),
+            ({"op": "doc", "code": "(f)"}, {"error": {"message": "doc takes a name as code"}}),
+            ({"op": "eval", "code": "1", "line": 0}, {"error": {"message": "line must be a whole number from 1"}}),
+            ({"op": "eval", "code": "1", "file": 1}, {"error": {"message": "file must be a string"}}),
+        ]
+        requests = [{"id": number, **request} for number, (request, _) in enumerate(cases)]
+        replies = self.protocol(*requests, "not json", "", "[1]", {"id": "a", "op": "reset"}, {"id": [1], "op": "reset"})
+        self.assertEqual(len(replies), len(cases) + 4)
+        for number, (request, expected) in enumerate(cases):
+            with self.subTest(request):
+                self.assertEqual(replies[number], {"id": number, **expected})
+        self.assertEqual(replies[-4:], [{"error": {"message": "a request is a JSON object on one line"}},
+                                        {"error": {"message": "op must be one of " + ", ".join(ops)}}, {"id": "a"}, {}])
 
     def test_repl(self):
         session = (

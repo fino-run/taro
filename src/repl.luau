@@ -14,8 +14,8 @@ export type Host = {
 	globals: {string},
 	-- The value of an expression in the session, or an error.
 	evaluate: (source: string) -> any,
-	-- The Luau that a form compiles to, leaving the session as it is.
-	compile: (source: string) -> string,
+	-- The Luau that a form compiles to, without the first line, leaving the session as it is.
+	compile: (source: string, file: string?) -> string,
 	-- The positions that line `line` of the chunk named `chunk` comes from, or none for code that
 	-- did not come from a file or an entry.
 	locate: (chunk: string, line: number) -> {Place},
@@ -150,16 +150,25 @@ local function doc(host: Host, name: string): string
 	return table.concat(lines, "\n")
 end
 
-local function find(host: Host, name: string): string
+-- Where a function or macro was defined, or an error.
+local function find(host: Host, name: string): Place
 	local place = define(host, name).place
 	if forms[name] then
 		error(name .. " is a form of the language; ,doc " .. name .. " describes it", 0)
 	elseif not place then
 		error("no definition found for " .. name, 0)
 	end
-	assert(place)
-	local text = place.source:split("\n")[place.line] or ""
-	return ("%s:%d:%d: %s"):format(place.path, place.line, place.column, (text:gsub("^%s+", ""):gsub("%s+$", "")))
+	return place :: Place
+end
+
+-- Loads a module again, by its path or the name it is bound to, and says what that did.
+local function reload(host: Host, module: string): string
+	local path = module:match("^:?(%.%.?/.*)$") or module:match("^:?(@.*)$")
+	local reloaded = host.reload(path, if path then nil else host.evaluate(module))
+	if not reloaded then
+		error(module .. " is not a loaded module", 0)
+	end
+	return reloaded :: string
 end
 
 -- The names that start with `prefix`, sorted: names in scope, or for a prefix such as t.na or
@@ -219,7 +228,15 @@ local commands: {[string]: Command} = {}
 local order = { "doc", "find", "complete", "compile", "reload", "reset", "help" }
 
 commands.doc = { argument = "name", doc = "Show how to use a form, macro or function, and its docstring", run = doc }
-commands.find = { argument = "name", doc = "Show where a function or macro was defined", run = find }
+commands.find = {
+	argument = "name",
+	doc = "Show where a function or macro was defined",
+	run = function(host: Host, name: string): string
+		local place = find(host, name)
+		local text = place.source:split("\n")[place.line] or ""
+		return ("%s:%d:%d: %s"):format(place.path, place.line, place.column, (text:gsub("^%s+", ""):gsub("%s+$", "")))
+	end,
+}
 commands.complete = {
 	argument = "prefix",
 	doc = "List the names that start with prefix, such as ma or table.",
@@ -232,20 +249,13 @@ commands.compile = {
 	argument = "form",
 	doc = "Show the Luau that a form compiles to, without running it",
 	run = function(host: Host, source: string): string
-		return (host.compile(source):gsub("^%-%-!strict\n", ""):gsub("\n$", ""))
+		return host.compile(source)
 	end,
 }
 commands.reload = {
 	argument = "module",
 	doc = "Load a module again, by its path, such as ./calc, or the name it is bound to",
-	run = function(host: Host, module: string): string
-		local path = module:match("^:?(%.%.?/.*)$") or module:match("^:?(@.*)$")
-		local reloaded = host.reload(path, if path then nil else host.evaluate(module))
-		if not reloaded then
-			error(module .. " is not a loaded module", 0)
-		end
-		return reloaded :: string
-	end,
+	run = reload,
 }
 commands.reset = {
 	doc = "Forget the session's names, macros and loaded modules",
@@ -297,4 +307,7 @@ local function run(host: Host, input: string): string?
 	return command.run(host, trimmed)
 end
 
-return { parse = parse, run = run, complete = complete }
+return {
+	parse = parse, run = run, isName = isName,
+	doc = doc, find = find, complete = complete, reload = reload,
+}

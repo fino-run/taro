@@ -1,10 +1,12 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
+local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
 local taro = require("./src/taro")
 local Format = require("./src/format")
 local Repl = require("./src/repl")
+local Protocol = require("./src/protocol")
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.2.0" -- x-release-please-version
@@ -22,7 +24,8 @@ Usage:
   taro -c [--native] <file.taro> [-o <out.luau>]
                                                 Compile a file to stdout, or to <out.luau>
   taro run [--native] <file.taro> [args...]     Compile and run a file, as taro <file.taro> does
-  taro repl [--native]                          Start an interactive session
+  taro repl [--native] [--json]                 Start an interactive session; --json is for editors,
+                                                with a JSON request and reply on each line
   taro build [--native] <src> -o <out>          Compile a file, or every .taro file under a directory
   taro check [--native] <paths...>              Type-check files and the .taro files under directories
                                                 with luau-analyze, reporting .taro positions
@@ -79,6 +82,8 @@ local paths: {string} = {}
 local testMatch: string? = nil
 -- taro task --quiet: no task: and $ lines on standard error.
 local quiet = false
+-- taro repl --json: requests and replies for editors, in place of a prompt.
+local json = false
 -- -i gives the program the lines of standard input as `lines`; -o prints its result line by line.
 local readLines = false
 local writeLines = false
@@ -98,6 +103,8 @@ while i <= #args do
 		native = true
 	elseif arg == "--quiet" and command == "task" and not quiet then
 		quiet = true
+	elseif arg == "--json" and command == "repl" and not json then
+		json = true
 	elseif arg == "--check" and command == "fmt" then
 		checkOnly = true
 	elseif arg == "-" and (command == "fmt" or command == "default") and not given then
@@ -382,10 +389,51 @@ local function modulePath(from: string, required: string): string?
 	return resolve(from, required)
 end
 
+-- With --json, standard output holds the replies, so what a program writes goes to these, for
+-- the next reply, and the Lune modules that write or read the terminal are replaced.
+local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
+local hostModules: {[string]: any} = {}
+if json then
+	local function push(stream: {string}): (text: string) -> ()
+		return function(text: string)
+			table.insert(stream, text)
+		end
+	end
+	local function unavailable()
+		error("standard input holds the editor's requests", 2)
+	end
+	local terminal: any = table.clone(stdio :: any)
+	terminal.write, terminal.ewrite = push(printed.out), push(printed.err)
+	terminal.readLine, terminal.readToEnd, terminal.prompt = unavailable, unavailable, unavailable
+	hostModules["@lune/stdio"] = terminal
+	local programs: any = table.clone(process :: any)
+	programs.exec = function(program: string, arguments: {string}?, options: any): any
+		local given = if options then options.stdio else nil
+		local streams: any = if type(given) == "table" then table.clone(given) else { stdout = given, stderr = given }
+		local kinds = { stdout = streams.stdout, stderr = streams.stderr }
+		for name, kind in kinds do
+			if kind == "forward" or kind == "inherit" then
+				streams[name] = "default"
+			end
+		end
+		local settings: any = table.clone(options or {})
+		settings.stdio = streams
+		local result: any = table.clone(process.exec(program, arguments, settings) :: any)
+		for name, stream in { stdout = printed.out, stderr = printed.err } do
+			if kinds[name] == "forward" or kinds[name] == "inherit" then
+				table.insert(stream, result[name])
+				result[name] = if kinds[name] == "forward" then "" else result[name]
+			end
+		end
+		return result
+	end
+	hostModules["@lune/process"] = programs
+end
+
 local function requireFrom(from: string): (string) -> any
 	return function(required: string): any
 		if not (isLibrary(required) or required:match("^%.%.?/") or required:match("^@self/")) then
-			return require(required)
+			return hostModules[required] or require(required)
 		end
 		local path = modulePath(from, required)
 		if not path then
@@ -429,6 +477,15 @@ end
 -- The globals of loaded code, starting from `environment`.
 local function runtimeGlobals(environment: {[string]: any}, from: string): {[string]: any}
 	environment.require = requireFrom(from)
+	if json then
+		environment.print = function(...: any)
+			local shown: {string} = {}
+			for at = 1, select("#", ...) do
+				table.insert(shown, stdio.format((select(at, ...))))
+			end
+			table.insert(printed.out, table.concat(shown, " ") .. "\n")
+		end
+	end
 	environment.pcall = locatingPcall
 	environment.xpcall = locatingXpcall
 	return environment
@@ -466,12 +523,15 @@ loadFile = function(path: string, script: boolean?, chunk: string?): (...any) ->
 	return luau.load(code, { debugName = ('=[string "%s"]'):format(name), environment = environment })
 end
 
+local function shownValue(value: any): string
+	return if type(value) == "string" then ("%q"):format(value) else stdio.format(value)
+end
+
 -- Values from `first` on, as the REPL shows them: strings quoted, separated by tabs.
 local function shownValues(values: {n: number, [number]: any}, first: number): string
 	local shown: {string} = {}
 	for at = first, values.n do
-		local value = values[at]
-		table.insert(shown, if type(value) == "string" then ("%q"):format(value) else stdio.format(value))
+		table.insert(shown, shownValue(values[at]))
 	end
 	return table.concat(shown, "\t")
 end
@@ -499,17 +559,23 @@ end
 
 if command == "repl" then
 	local state: taro.Repl = { bindings = {}, macros = {} }
-	local environment = runtimeGlobals({ __taro_repl = {} }, "repl")
+	-- The values of top-level names, in each environment: one for each file that entries come
+	-- from, since a relative require starts there.
+	local values: {[string]: any} = {}
+	local environments: {[string]: any} = {}
 	local inputs = 0
 	-- Compiles an entry and gives a function that runs it. Each has its own chunk name, since a
-	-- later entry can call a function from an earlier one. locateError shows them all as "repl".
-	local function enter(source: string): () -> ...any
-		local code, map = taro.compileWithMap(source, "repl",
+	-- later entry can call a function from an earlier one. locateError shows the name of its file,
+	-- "repl" for what was typed.
+	local function enter(source: string, file: string?): () -> ...any
+		local path = if file then trim(file) else "repl"
+		local code, map = taro.compileWithMap(source, path,
 			{ native = native, readModule = readModule, repl = state, requires = luneLibraries })
 		inputs += 1
 		local name = "repl#" .. inputs
-		maps[name], loadedSources[name], chunkFiles[name] = map, source, "repl"
-		return luau.load(code, { debugName = name, environment = environment })
+		maps[name], loadedSources[name], chunkFiles[name] = map, source, path
+		environments[path] = environments[path] or runtimeGlobals({ __taro_repl = values }, path)
+		return luau.load(code, { debugName = name, environment = environments[path] })
 	end
 	-- Gives a table the contents and metatable of another, so that names bound to it see them.
 	-- false, with no change, if either is not a table that allows this.
@@ -540,13 +606,14 @@ if command == "repl" then
 		evaluate = function(source: string): any
 			return (enter(source)())
 		end,
-		compile = function(source: string): string
-			return (taro.compile(source, "repl", {
+		compile = function(source: string, file: string?): string
+			local code = taro.compile(source, if file then trim(file) else "repl", {
 				native = native,
 				readModule = readModule,
 				repl = { bindings = state.bindings, macros = state.macros, session = state.session, preview = true },
 				requires = luneLibraries,
-			}))
+			})
+			return (code:gsub("^%-%-!strict\n", ""):gsub("\n$", ""))
 		end,
 		locate = function(chunk: string, line: number): {Repl.Place}
 			local name = chunk:match('^%[string "(.*)"%]$') or ""
@@ -582,9 +649,47 @@ if command == "repl" then
 			table.clear(state.bindings)
 			table.clear(state.macros)
 			table.clear(loaded)
-			environment.__taro_repl = {}
+			table.clear(values)
 		end,
 	}
+	if json then
+		local editorHost: any = table.clone(host :: any)
+		editorHost.version = version
+		editorHost.decodeJson = function(text: string): any
+			return serde.decode("json", text)
+		end
+		editorHost.run = function(source: string, file: string?): {string}
+			local compiled, chunk = pcall(enter, source, file)
+			if not compiled then
+				error({ taroProblem = chunk }, 0)
+			end
+			local results = table.pack(chunk())
+			local shown: {string} = {}
+			for at = 1, results.n do
+				table.insert(shown, shownValue(results[at]))
+			end
+			return shown
+		end
+		editorHost.printed = function(): (string, string)
+			local out, err = table.concat(printed.out), table.concat(printed.err)
+			table.clear(printed.out)
+			table.clear(printed.err)
+			return out, err
+		end
+		editorHost.describe = function(problem: any): string
+			return locateError(tostring(problem), maps)
+		end
+		editorHost.incomplete = incomplete
+		while true do
+			local line = stdio.readLine()
+			if line == "" then
+				break
+			elseif line:find("%S") then
+				stdio.write(Protocol.reply(editorHost :: Protocol.Host, line) .. "\n")
+			end
+		end
+		process.exit(0)
+	end
 	stdio.write("Taro " .. version .. " (Ctrl-D to exit, ,help for commands)\n")
 	local buffer = ""
 	while true do

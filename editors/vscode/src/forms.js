@@ -49,7 +49,7 @@ function readForms(text) {
       marks = -1;
       // A bracket that closes no open form is skipped; one that closes an outer form also ends
       // the unclosed forms inside it.
-      const open = stack.findLastIndex((form) => form.closer === ch);
+      const open = lastIndex(stack, (form) => form.closer === ch);
       if (open > 0) {
         stack[open].end = at;
         dropUnclosed(stack, open + 1);
@@ -79,12 +79,23 @@ function lineEnd(text, at) {
   return end < 0 ? text.length : end;
 }
 
-// Puts the items of the forms in `stack` from `first` on in place of those forms.
+// Puts the items of the forms in `stack` from `first` on in place of those forms, each of which
+// is the last item of the one before.
 function dropUnclosed(stack, first) {
   for (let depth = stack.length - 1; depth >= first; depth -= 1) {
     const { items } = stack[depth - 1];
-    items.splice(items.indexOf(stack[depth]), 1, ...stack[depth].items);
+    items.pop();
+    stack[depth].items.forEach((form) => items.push(form));
   }
+}
+
+// As Array.prototype.findLastIndex, which Node 16, in older remote hosts, does not have.
+function lastIndex(items, matches) {
+  let at = items.length - 1;
+  while (at >= 0 && !matches(items[at])) {
+    at -= 1;
+  }
+  return at;
 }
 
 /**
@@ -101,7 +112,7 @@ function formAt(text, offset) {
     const next = items.find((form) => form.end === offset)
       ?? items.find((form) => form.start <= offset && offset < form.end);
     if (!next) {
-      return found ?? items.findLast((form) => form.end < offset);
+      return found ?? items[lastIndex(items, (form) => form.end < offset)];
     }
     found = next;
     // At an edge of a form, that form is meant and not one inside it.
@@ -121,7 +132,7 @@ function formAt(text, offset) {
 function topLevelFormAt(text, offset) {
   const forms = readForms(text);
   return forms.find((form) => form.start <= offset && offset <= form.end)
-    ?? forms.findLast((form) => form.end < offset);
+    ?? forms[lastIndex(forms, (form) => form.end < offset)];
 }
 
 module.exports = { readForms, formAt, topLevelFormAt };

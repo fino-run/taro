@@ -19,12 +19,14 @@ test("evaluates code in one session", { skip }, async () => {
   const replies = await Promise.all([
     session.request({ op: "eval", code: '(fn half [x] (/ x 2)) (print "é")' }),
     session.request({ op: "eval", code: "(half 5)" }),
+    session.request({ op: "eval", code: '"\u2028"' }),
     session.request({ op: "eval", code: "(nope)", file: "examples/words.taro", line: 3, column: 2 }),
   ]);
   assert.deepEqual(replies, [
     { id: 1, values: [], out: "é\n" },
     { id: 2, values: ["2.5"] },
-    { id: 3, error: { message: "unknown name nope", file: "examples/words.taro", line: 3, column: 3 } },
+    { id: 3, values: ['"\u2028"'] },
+    { id: 4, error: { message: "unknown name nope", file: "examples/words.taro", line: 3, column: 3 } },
   ]);
   session.dispose();
   await assert.rejects(session.request({ op: "eval", code: "1" }), { message: "the Taro session has ended" });
@@ -36,6 +38,19 @@ test("stops a program that does not end", { skip }, async () => {
   const endless = session.request({ op: "eval", code: "(while true nil)" });
   setTimeout(() => session.dispose(), 50);
   await assert.rejects(endless, { message: "the Taro session was stopped" });
+});
+
+test("stops the program that a launcher runs", { skip: skip || process.platform === "win32" }, async () => {
+  const launcher = ["sh", "-c", 'lune run "$0" "$@"; exit', join(root, "cli.luau")];
+  const session = new Session(launcher, { cwd: root });
+  const { values } = await session.request({ op: "eval", code: '(. (process.exec "sh" ["-c" "echo $PPID"]) :stdout)' });
+  const pid = values[0].match(/\d+/)[0];
+  const endless = session.request({ op: "eval", code: "(while true nil)" });
+  session.dispose();
+  await assert.rejects(endless);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  // Gone, or a zombie that its new parent has not collected.
+  assert.match(spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" }).stdout, /^(Z.*)?\s*$/);
 });
 
 test("says why a session did not start", async () => {
@@ -73,6 +88,7 @@ test("finds the form at the cursor", () => {
   finds(formAt, "|#(+ $1 1)|", "#(+ $1 1)");
   finds(formAt, "(a [b) |(c)|", "(c)");
   finds(formAt, "(a |(b)|", "(b)");
+  finds(formAt, `[${"1 ".repeat(200000)}\n|(b)|`, "(b)");
   finds(formAt, "#!/usr/bin/env taro|\n; |note", undefined);
 });
 

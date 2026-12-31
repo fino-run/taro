@@ -39,7 +39,7 @@ The command runs in the document's workspace folder. If the document does not pa
 | Taro: Evaluate File | | The whole file |
 | Taro: Restart Session | | Nothing: it stops the session, and with it a program that does not end |
 
-The result or the error is shown after the code until the document changes, and in the Taro output channel with what the code prints. The code runs in a REPL session, `taro repl --json` with the command line of `taro.command`, started in the workspace folder by the first evaluation: a name defined by one evaluation is there for the next. Relative requires start from the file, and errors give positions in it. This needs a Taro later than 0.2.0.
+The result is shown after the code, and an error at the end of its line, until the document changes or its tab is hidden. Both are also in the status bar for a moment, and in the Taro output channel with what the code prints. The code runs in a REPL session, `taro repl --json` with the command line of `taro.command`, started in the workspace folder by the first evaluation: a name defined by one evaluation is there for the next. Relative requires start from the file, and errors give positions in it. This needs a Taro later than 0.2.0.
 
 ## What it highlights
 

@@ -30,12 +30,12 @@ function registerEvaluation(context, output, directoryOf) {
     }
   }
 
-  function show(editor, range, kind, text) {
+  function show(editor, position, kind, text) {
     clear(editor);
     const line = text.replace(/\s+/g, " ");
     const contentText = line.length > shownLength ? `${line.slice(0, shownLength)}…` : line;
     editor.setDecorations(decorations[kind], [{
-      range: new vscode.Range(range.end, range.end),
+      range: new vscode.Range(position, position),
       hoverMessage: new vscode.MarkdownString().appendCodeblock(text, "text"),
       renderOptions: { after: { contentText } },
     }]);
@@ -57,24 +57,31 @@ function registerEvaluation(context, output, directoryOf) {
     let kind = "result";
     let text;
     let printed = "";
+    const code = document.getText(range);
+    let position = document.positionAt(document.offsetAt(range.start) + code.trimEnd().length);
     try {
       const { session, cwd } = sessionFor(document);
+      const name = document.uri.scheme === "file"
+        ? path.relative(cwd ?? process.cwd(), document.uri.fsPath).split(path.sep).join("/") : undefined;
       const before = document.lineAt(range.start.line).text.slice(0, range.start.character);
       const reply = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: "Taro: evaluating" },
         () => session.request({
           op: "eval",
-          code: document.getText(range),
+          code,
           // Columns count bytes of UTF-8.
           line: range.start.line + 1,
           column: Buffer.byteLength(before, "utf8") + 1,
-          ...(document.uri.scheme === "file" && { file: path.relative(cwd ?? process.cwd(), document.uri.fsPath) }),
+          file: name,
         }),
       );
       printed = (reply.out ?? "") + (reply.err ?? "");
       if (reply.error) {
         const { message, file, line, column } = reply.error;
         kind = "error";
+        if (line !== undefined && file === (name ?? "repl") && line <= document.lineCount) {
+          position = document.lineAt(line - 1).range.end;
+        }
         const place = [file, line, column].filter((part) => part !== undefined);
         text = place.length > 0 ? `${place.join(":")}: ${message}` : message;
       } else {
@@ -89,8 +96,10 @@ function registerEvaluation(context, output, directoryOf) {
       output.show(true);
     }
     output.appendLine(text);
+    // Also in the status bar, since the place after the code can be out of view.
+    vscode.window.setStatusBarMessage(`Taro: ${text.split("\n", 1)[0]}`, 5000);
     if (document.version === version) {
-      show(editor, range, kind, text);
+      show(editor, position, kind, text);
     }
   }
 
@@ -124,6 +133,11 @@ function registerEvaluation(context, output, directoryOf) {
     vscode.commands.registerCommand("taro.restartSession", () => {
       stop();
       vscode.window.visibleTextEditors.forEach(clear);
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("taro.command")) {
+        stop();
+      }
     }),
     // A result stays until the document changes.
     vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {

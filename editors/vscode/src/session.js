@@ -1,8 +1,9 @@
 // A `taro repl --json` session: a request and a reply on each line. Kept apart from the VS Code
 // API so it can be tested with plain Node. docs/reference.md describes the protocol.
 const { spawn } = require("node:child_process");
-const { createInterface } = require("node:readline");
 const { split, startError } = require("./run");
+
+const windows = process.platform === "win32";
 
 class Session {
   /**
@@ -15,11 +16,22 @@ class Session {
     this.waiting = new Map();
     this.requests = 0;
     this.closed = false;
-    this.child = spawn(executable, [...args, "repl", "--json"], { cwd: options.cwd, windowsHide: true });
+    this.child = spawn(executable, [...args, "repl", "--json"], {
+      cwd: options.cwd,
+      windowsHide: true,
+      detached: !windows, // in a process group, which dispose ends
+    });
     const stderr = [];
     this.child.stderr.on("data", (chunk) => stderr.push(chunk));
     this.child.stdin.on("error", () => {}); // reported through close or error
-    createInterface({ input: this.child.stdout }).on("line", (line) => this.receive(line));
+    // Not node:readline, which in some versions also splits at U+2028, as JSON strings may hold.
+    let partial = "";
+    this.child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      const lines = chunk.split("\n");
+      lines[0] = partial + lines[0];
+      partial = lines.pop();
+      lines.forEach((line) => this.receive(line));
+    });
     this.child.on("error", (error) => this.end(startError(executable, error)));
     this.child.on("close", (code, signal) => {
       const message = Buffer.concat(stderr).toString("utf8").trim();
@@ -69,7 +81,20 @@ class Session {
   /** Ends the session, and with it a program that does not stop. */
   dispose() {
     this.end(new Error("the Taro session was stopped"));
-    this.child.kill();
+    const { pid } = this.child;
+    if (pid === undefined || this.child.exitCode !== null || this.child.signalCode !== null) {
+      return;
+    }
+    // The command can be a launcher that runs Taro as a child, so end that too.
+    if (windows) {
+      spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true }).on("error", () => this.child.kill());
+      return;
+    }
+    try {
+      process.kill(-pid);
+    } catch {
+      // It has just ended.
+    }
   }
 }
 

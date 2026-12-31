@@ -3,9 +3,18 @@ local Reader = require("./reader")
 local Types = require("./types")
 local Macros = require("./macros")
 local Tags = require("./tags")
+local Signatures = require("./signatures")
 type Node = Reader.Node
 -- `used` is set when code refers to the name, so case can skip binding unused pattern names.
-type Binding = { target: string, mutable: boolean, used: boolean? }
+-- `signature` is the declared type of a function, and `module` those of a table's functions,
+-- by name; `library` is set when the table is one of the modules that ship with Taro.
+-- `external` is set for the value of a require. `settled` is set when Luau knows the value's
+-- type where it is bound; see `settled` and `settle`. `plain` is "number" or "string".
+type Binding = {
+	target: string, mutable: boolean, used: boolean?,
+	signature: Signatures.Signature?, module: {[string]: Signatures.Signature}?,
+	library: boolean?, external: boolean?, settled: ("typed" | "open")?, plain: string?,
+}
 type Env = {[string]: Binding}
 -- `readModule` finds the file an `(import-macros :path)` names, relative to the importing file,
 -- and returns its source and filename.
@@ -93,6 +102,10 @@ for name in ("if when fn do let local var set while for each icollect collect fc
 end
 -- Statement forms that need a function body when they appear inside an expression.
 local blockForms: {[string]: boolean} = {}
+-- Types whose Taro and Luau spellings are the same.
+local plainTypes: {[string]: boolean} = {
+	string = true, number = true, boolean = true, any = true, unknown = true, thread = true, buffer = true,
+}
 for name in ("do let when while for each icollect collect fcollect accumulate faccumulate set tset case match ?. -?> -?>> doto"):gmatch("%S+") do
 	blockForms[name] = true
 end
@@ -368,6 +381,17 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		error(("%s:%d:%d: %s"):format(path, node.line, node.column, message), 0)
 	end
 
+	-- `code` without the source position markers before it.
+	local function unmarked(code: string): string
+		while code:sub(1, 1) == "\1" do
+			code = code:sub((code:find("\2", 1, true) :: number) + 1)
+		end
+		return code
+	end
+
+	-- The types of function literals' parameters that the call they are in decides.
+	local parameterTypes: {[Node]: string} = {}
+
 	local function mark(node: Node): string
 		return "\1" .. node.line .. ":" .. node.column .. "\2"
 	end
@@ -419,6 +443,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return value
 	end
 
+	-- The names that `inferLiterals` has added to the function being compiled. Luau allows a
+	-- function 200 locals, so past a limit the literals stay without types.
+	local inferenceNames = 0
+
 	-- Compile items[start..] as a block. A tail block returns the value of its last form.
 	local function body(items: {Node}, start: number, env: Env, tail: Tail): string
 		local lines: {string} = {}
@@ -426,10 +454,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if i < #items and (isForm(items[i], "break") or isForm(items[i], "continue")) then
 				fail(items[i + 1], "unreachable form after (" .. items[i].items[1].value .. ")")
 			end
+			local names = inferenceNames
 			local prelude, code = capture(function()
 				return statement(items[i], env, if i == #items then tail else false)
 			end)
 			code = withPrelude(prelude, code)
+			if inferenceNames > names and (i < #items or tail == false) and isCall(items[i]) then
+				-- The names end with the statement, so that they do not add up in a long body.
+				code = block("do", code)
+				inferenceNames = names
+			end
 			if code ~= "" then
 				table.insert(lines, mark(items[i]) .. code)
 			end
@@ -677,6 +711,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if node.value:match("^:.") then
 				return true
 			end
+			local owner, field = node.value:match("^([^.]+)%.([^.]+)$")
+			local module = if owner and env[owner] and env[owner].library then env[owner].module else nil
+			if module and field and module[field] then
+				return true -- a function of one of Taro's own libraries
+			end
 			-- A field such as t.x can change.
 			return not node.value:find(".", 1, true) and (binding == nil or not binding.mutable)
 		end
@@ -848,6 +887,116 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return if candidate and candidate.kind == "symbol" then candidate else nil
 	end
 
+	-- Record that Luau knows the types of the names that `pattern` binds. `open` is set for a
+	-- table literal bound without a type, whose fields later code may still add.
+	local function settle(pattern: Node, env: Env, open: boolean?)
+		if pattern.kind == "symbol" then
+			local binding = env[pattern.value]
+			if binding and not binding.mutable then
+				binding.settled = if open then "open" else "typed"
+			end
+		end
+		for _, item in pattern.items do
+			settle(item, env)
+		end
+	end
+
+	-- What a literal is: number, string or boolean, or a table with the shapes of its items.
+	-- "?" for anything else.
+	local function shape(node: Node): string
+		if node.kind == "map" or node.kind == "vector" then
+			local parts: {string} = {}
+			for i = 1, #node.items, if node.kind == "map" then 2 else 1 do
+				local item = node.items[i]
+				table.insert(parts, if node.kind == "vector" then shape(item)
+					elseif node.items[i + 1] then item.value .. " " .. shape(node.items[i + 1]) else "")
+			end
+			table.sort(parts)
+			return node.kind .. "(" .. table.concat(parts, " ") .. ")"
+		end
+		return if node.kind == "string" or node.value:match("^:.") then "string"
+			elseif node.kind == "number" then "number"
+			elseif node.value == "true" or node.value == "false" then "boolean"
+			else "?"
+	end
+
+	-- The signature of the function that `head` names: one of this file, or a function of a
+	-- required module, as in c.map.
+	local function signatureOf(head: Node, env: Env): Signatures.Signature?
+		if head.kind ~= "symbol" then
+			return nil
+		end
+		local binding = env[head.value]
+		if binding then
+			return binding.signature
+		end
+		local owner, field = head.value:match("^([^.:]+)%.([^.:]+)$")
+		local module = if owner and env[owner] then env[owner].module else nil
+		return if module and field then module[field] else nil
+	end
+
+	local threaded: (Node) -> Node
+
+	-- Whether Luau knows the type of `node`'s value where it is written. It does not know what
+	-- a loop puts in a table, or what an unannotated parameter is, until the function ends, and
+	-- a type written from such a value would be `unknown`.
+	local function settled(node: Node, env: Env): boolean
+		local items = node.items
+		if node.kind == "symbol" then
+			local name = node.value
+			if literals[name] or name:match("^:.") then
+				return name ~= "nil"
+			end
+			local owner = env[name:match("^[^.]+") or ""]
+			return if env[name] then env[name].settled ~= nil else owner ~= nil and owner.settled == "typed"
+		elseif node.kind == "vector" or node.kind == "map" then
+			local step = if node.kind == "map" then 2 else 1
+			for i = step, #items, step do
+				if not isForm(items[i], "fn") and not settled(items[i], env) then
+					return false
+				elseif step == 1 and shape(items[i]) ~= shape(items[1]) then
+					-- Luau gives the first of [{:a 1 :b 2} {:a 1}] a type of its own.
+					return false
+				end
+			end
+			return #items > 0
+		elseif node.kind ~= "list" then
+			return true
+		end
+		local head = items[1]
+		local op = if head and head.kind == "symbol" then head.value else ""
+		if op == "::" then
+			return true
+		elseif op == "->" or op == "->>" then
+			return #items > 1 and settled(threaded(node), env)
+		elseif op == "." then
+			local first = items[2]
+			local binding = if first and first.kind == "symbol" then env[first.value] else nil
+			return first ~= nil and settled(first, env) and not (binding and binding.settled == "open")
+		elseif op == "" or (special[op] and not infix[op] and op ~= "not" and op ~= "#") then
+			return false
+		end
+		if not infix[op] and not special[op] then
+			local signature = signatureOf(head, env)
+			local owner = env[op:match("^[^.:]+") or ""]
+			if signature then
+				if not signature.result or not next(signature.generics) then
+					return signature.result ~= nil
+				end
+			elseif op:find(":", 1, true) or (owner and not owner.external) then
+				return false
+			end
+		end
+		-- An operator, and a function of Luau's or of another module, gives a known type when
+		-- its operands have one.
+		for i = 2, #items do
+			if not isForm(items[i], "fn") and not settled(items[i], env) then
+				return false
+			end
+		end
+		return true
+	end
+
 	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
 	local function fn(node: Node, env: Env, header: string, generics: string, named: boolean, method: boolean,
 		explicitSelf: boolean?): string
@@ -882,6 +1031,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local i = 1
 		while i <= #params.items do
 			local param, annotation, nextIndex = bindingEntry(params.items, i)
+			if annotation == "" and parameterTypes[param] then
+				annotation = ": " .. parameterTypes[param]
+			end
 			local target: string
 			if token(param, "...") then
 				if nextIndex <= #params.items then
@@ -899,6 +1051,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				seen[target] = true
 				doubted[target] = nil
+			end
+			if annotation ~= "" then
+				settle(param, scope)
 			end
 			table.insert(names, target .. annotation)
 			i = nextIndex
@@ -935,7 +1090,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			start += 1
 		end
 		local prefix = if native then "@native " else ""
+		local outerNames = inferenceNames
+		inferenceNames = 0
 		local inner = withPrelude(prelude, body(items, start, scope, true))
+		inferenceNames = outerNames
 		doubted, compared = outerDoubted, outerCompared
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
 	end
@@ -1087,7 +1245,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Expand (-> x (f a) g) into (g (f x a)), and (->> x (f a) g) into (g (f a x)).
-	local function threaded(node: Node): Node
+	threaded = function(node: Node): Node
 		local items = node.items
 		local op = items[1].value
 		if #items < 2 then
@@ -1123,6 +1281,377 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return if values == "" then "" else mark(part) .. values
 		end
 		return nil
+	end
+
+	-- Whether a function literal's result, `node`, is of the kind that `initial` is, so that an
+	-- accumulator keeps the type of its initial value. The names in `same` hold the accumulator.
+	-- `kind` is a number, a string or a record literal, or "?" for a value of some other type.
+	local function givesLike(node: Node, initial: Node, kind: string, same: {[string]: boolean}): boolean
+		if node.kind == "symbol" then
+			local field = node.value:match("%.(.+)$")
+			if same[node.value] then
+				return true
+			elseif field and same[node.value:match("^[^.]+") :: string] then
+				-- A field of the accumulator, for the same field of the result.
+				return initial.value == ":" .. field
+			end
+		end
+		if node.kind == "map" then
+			if initial.kind ~= "map" or #node.items ~= #initial.items then
+				return false
+			end
+			for i = 1, #node.items - 1, 2 do
+				local key, value = node.items[i], nil :: Node?
+				for j = 1, #initial.items - 1, 2 do
+					value = if initial.items[j].value == key.value then initial.items[j + 1] else value
+				end
+				-- A name for the field, so that $1.n counts as the type of :n.
+				local item = node.items[i + 1]
+				local own = item.kind == "symbol" and same[item.value:match("^([^.]+)%.") or ""]
+					and item.value:match("%.(.+)$") == key.value:gsub("^:", "")
+				if not value or not (own or givesLike(item, value, shape(value), {})) then
+					return false
+				end
+			end
+			return #node.items > 0
+		elseif node.kind ~= "list" then
+			return kind ~= "?" and shape(node) == kind
+		end
+		local op = if node.items[1] then node.items[1].value else ""
+		if op == "if" then
+			for i = 3, #node.items, 2 do
+				if not givesLike(node.items[i], initial, kind, same) then
+					return false
+				end
+			end
+			return #node.items % 2 == 0 and givesLike(node.items[#node.items], initial, kind, same)
+		elseif op == "do" or op == "let" then
+			local names = if op == "let" then node.items[2] else nil
+			for _, item in if names then names.items else {} do
+				if same[item.value] or same[(item.value:gsub(":$", ""))] then
+					return false
+				end
+			end
+			return #node.items > 1 and givesLike(node.items[#node.items], initial, kind, same)
+		elseif op == ".." then
+			return kind == "string"
+		elseif op == "+" or op == "-" or op == "*" or op == "/" or op == "//" or op == "%" or op == "^" or op == "#" then
+			return kind == "number"
+		end
+		return false
+	end
+
+	-- A type known without compiling the value: that of a Luau name or path, an array of
+	-- `item`, or the type `text`.
+	type Known = { path: string?, item: Known?, text: string? }
+
+	local function typeText(known: Known): string
+		return if known.path then "typeof(" .. known.path .. ")"
+			elseif known.item then "{" .. typeText(known.item) .. "}"
+			else known.text :: string
+	end
+
+	-- Record in `found` the type variables that a value of type `known` gives for the declared
+	-- type `form`.
+	local function learn(form: Node, known: Known, generics: {[string]: boolean}, found: {[string]: Known})
+		if form.kind == "symbol" and generics[form.value] then
+			found[form.value] = found[form.value] or known
+		elseif form.kind == "vector" and #form.items == 1 then
+			local item: Known? = if known.path then { path = known.path .. "[1]" } else known.item
+			if item then
+				learn(form.items[1], item, generics, found)
+			end
+		end
+	end
+
+	-- A declared type with its variables filled in, or nil when one is not known.
+	local function filled(form: Node, generics: {[string]: boolean}, found: {[string]: Known}): Known?
+		if form.kind == "symbol" then
+			if generics[form.value] then
+				return found[form.value]
+			end
+			return if plainTypes[form.value:gsub("%?$", "")] then { text = form.value } else nil
+		elseif form.kind == "vector" and #form.items == 1 then
+			local item = filled(form.items[1], generics, found)
+			return if item then { item = item } else nil
+		end
+		return nil
+	end
+
+	local describe: (Node, Env) -> Known?
+
+	-- The variables of a signature that the arguments `parts[2]` on give, without those that a
+	-- function passed to it decides.
+	local function solve(signature: Signatures.Signature, parts: {Node}, env: Env): {[string]: Known}
+		local found: {[string]: Known}, decided: {[string]: boolean} = {}, {}
+		local function mark_(form: Node)
+			decided[form.value] = true
+			for _, item in form.items do
+				mark_(item)
+			end
+		end
+		for _, parameter in signature.parameters do
+			if parameter.type and isForm(parameter.type, "->") and parameter.type.items[3] then
+				mark_(parameter.type.items[3])
+			end
+		end
+		for i, parameter in signature.parameters do
+			local part = parts[i + 1]
+			if part and parameter.type and not parameter.rest and not isForm(parameter.type, "->") then
+				local known = describe(part, env)
+				if known then
+					learn(parameter.type, known, signature.generics, found)
+				end
+			end
+		end
+		for name in decided do
+			found[name] = nil
+		end
+		return found
+	end
+
+	-- The type of a value whose code has nothing to run, or that a declared type gives.
+	describe = function(node: Node, env: Env): Known?
+		local kind = shape(node)
+		if kind == "number" or kind == "string" then
+			return { text = kind }
+		elseif node.kind == "symbol" then
+			local binding = env[node.value] or env[node.value:match("^[^.]+") or ""]
+			local code = if binding and settled(node, env) then unmarked(symbol(node, env)) else ""
+			return if code:match("^[%a_][%w_.]*$") then { path = code } else nil
+		elseif node.kind == "vector" and settled(node, env) then
+			return if shape(node.items[1]) == "number" then { item = { text = "number" } } else nil
+		elseif isForm(node, "->") or isForm(node, "->>") then
+			return if #node.items > 1 then describe(threaded(node), env) else nil
+		end
+		local signature = if node.kind == "list" and node.items[1] then signatureOf(node.items[1], env) else nil
+		return if signature and signature.result
+			then filled(signature.result, signature.generics, solve(signature, node.items, env)) else nil
+	end
+
+	-- How to compile the arguments of a call whose function literals get their parameters'
+	-- types from the other arguments. `later` holds the literals, `named` the arguments to save
+	-- to a name for their type; `name` takes the code of one of those and returns what to pass,
+	-- and `finish` compiles the literals.
+	type Inference = {
+		later: {[number]: boolean}, named: {[number]: boolean},
+		name: (number, string) -> string, finish: ({string}) -> (),
+	}
+	-- Luau does not infer the parameters of a function literal passed to a generic function,
+	-- such as #(+ $ 1) in (c.map #(+ $ 1) xs). The declared type of the function called says
+	-- how they follow from the other arguments: with [f: (-> [T] U) xs: [T]], $ is an item of
+	-- xs, typeof(xs[1]). A literal gets types for all its parameters or for none, since one
+	-- with some is generic, which the function called may not take.
+	local function inferLiterals(parts: {Node}, env: Env): Inference?
+		local signature = signatureOf(parts[1], env)
+		if not signature or not next(signature.generics) then
+			return nil
+		end
+		local generics, declared = signature.generics, signature.parameters
+		local function declaredAt(i: number): Node?
+			local parameter = declared[i - 1]
+			return if i > 1 and parameter and not parameter.rest then parameter.type else nil
+		end
+
+		local literalAt: {[number]: {vector: Node, wanted: {Node}, given: {Signatures.Parameter}}} = {}
+		local found: {[string]: Known} = {}
+		for i, part in parts do
+			local form = declaredAt(i)
+			local wanted = if form and isForm(form, "->") then form.items[2] else nil
+			local given = if wanted and wanted.kind == "vector" and isForm(part, "fn") and not fnName(part)
+				then Signatures.ofFn(part) else nil
+			if not wanted or not given or isForm(part.items[#part.items], "values") then
+				continue
+			end
+			for at, parameter in given.parameters do
+				local item = wanted.items[at]
+				if item and parameter.type and generics[item.value] and not found[item.value] then
+					local ok, text = pcall(Types.emit, parameter.type, path, false)
+					found[item.value] = if ok then { text = text } else nil
+				elseif item and not parameter.type and not parameter.rest then
+					local vector = part.items[if token(part.items[2], "@native") then 3 else 2]
+					literalAt[i] = { vector = vector, wanted = wanted.items, given = given.parameters }
+				end
+			end
+		end
+		if not next(literalAt) then
+			return nil
+		end
+
+		-- The kind of an accumulator's initial value.
+		local function kindOf(part: Node): string
+			local binding = if part.kind == "symbol" then env[part.value] else nil
+			return if binding and binding.plain then binding.plain else shape(part)
+		end
+		-- Whether each literal whose result has the type `name` gives a value like `initial`, as
+		-- #(+ $1 $2) does for the 0 of (c.reduce #(+ $1 $2) 0 xs). Where one does not, the
+		-- variable's type is wider than the argument's.
+		local function keeps(name: string, initial: Node): boolean
+			for i, literal in literalAt do
+				local form = declaredAt(i) :: Node
+				if token(form.items[3], name) then
+					local same: {[string]: boolean} = {}
+					for at, item in literal.wanted do
+						local param = literal.vector.items[at]
+						if param and token(item, name) and #literal.vector.items == #literal.given then
+							same[param.value] = true
+						end
+					end
+					if not givesLike(parts[i].items[#parts[i].items], initial, kindOf(initial), same) then
+						return false
+					end
+				end
+			end
+			return true
+		end
+		-- A call in last place passes every value it gives, so it can be saved to one name only
+		-- if it gives one value, or the function called takes no more.
+		local function single(i: number): boolean
+			local called = if parts[i].kind == "list" then signatureOf(parts[i].items[1], env) else nil
+			return i < #parts or i > #declared or not isCall(parts[i])
+				or (called ~= nil and called.result ~= nil and not isForm(called.result, "values"))
+		end
+		local later: {[number]: boolean}, open: {number} = {}, {}
+		-- A lone number or string says less than an array of its type, so it comes last.
+		for _, scalars in { false, true } do
+			for i, part in parts do
+				local form = declaredAt(i)
+				later[i] = if literalAt[i] then true else nil
+				if form and not isForm(form, "->") then
+					local known = describe(part, env)
+					local scalar = known ~= nil and known.text ~= nil and form.kind == "symbol"
+					if scalar == scalars and not (generics[form.value] and not keeps(form.value, part)) then
+						if known then
+							learn(form, known, generics, found)
+						elseif settled(part, env) and single(i) then
+							table.insert(open, i)
+						end
+					end
+				end
+			end
+		end
+
+		-- Save an argument to a name only for a variable that a literal needs and nothing else
+		-- gives.
+		local named: {[number]: boolean} = {}
+		local needed: {[string]: boolean} = {}
+		local function need(form: Node)
+			needed[form.value] = if generics[form.value] and not found[form.value] then true else needed[form.value]
+			for _, item in form.items do
+				need(item)
+			end
+		end
+		for _, literal in literalAt do
+			for at, parameter in literal.given do
+				if not parameter.type and literal.wanted[at] then
+					need(literal.wanted[at])
+				end
+			end
+		end
+		for _, i in open do
+			local gives: {[string]: Known} = {}
+			learn(declaredAt(i) :: Node, { path = "" }, generics, gives)
+			for variable in gives do
+				if needed[variable] and hoist and inferenceNames < 60 then
+					needed[variable] = nil
+					named[i] = true
+				end
+			end
+		end
+
+		local function name(i: number, code: string): string
+			local text = unmarked(code)
+			local buffer = hoist
+			if buffer and not text:match("^__taro_tmp%d+$") then
+				text = temporary()
+				inferenceNames += 1
+				table.insert(buffer, "local " .. text .. " = " .. code)
+			end
+			learn(declaredAt(i) :: Node, { path = text }, generics, found)
+			return text
+		end
+		local function finish(codes: {string})
+			for i, literal in literalAt do
+				local texts: {[Node]: string} = {}
+				local all, at = true, 1
+				for position, parameter in literal.given do
+					local param = literal.vector.items[at]
+					if parameter.type then
+						at += if param.kind == "symbol" then 2 else 3
+					elseif not parameter.rest then
+						local form = literal.wanted[position]
+						local known = if form then filled(form, generics, found) else nil
+						if known then
+							texts[param] = typeText(known)
+						else
+							all = false
+						end
+						at += 1
+					end
+				end
+				for param, text in texts do
+					parameterTypes[param] = if all then text else nil
+				end
+				codes[i] = emit(parts[i], env)
+				for param in texts do
+					parameterTypes[param] = nil
+				end
+			end
+		end
+		return { later = later, named = named, name = name, finish = finish }
+	end
+
+	-- Give the names that `pattern` binds to a module, or to its functions, their signatures.
+	local function bindModule(pattern: Node, signatures: {[string]: Signatures.Signature}, library: boolean, env: Env)
+		if pattern.kind == "symbol" then
+			env[pattern.value].module, env[pattern.value].library = signatures, library
+		elseif pattern.kind == "map" then
+			for i = 1, #pattern.items - 1, 2 do
+				local key, child = pattern.items[i], pattern.items[i + 1]
+				if child.kind == "symbol" and env[child.value] then
+					local field = if token(key, ":") then child.value else key.value:gsub("^:", "")
+					env[child.value].signature = signatures[field]
+				end
+			end
+		end
+	end
+
+	-- The signatures of the functions that a required .taro module gives, or nil, and whether
+	-- the module ships with Taro.
+	local function moduleSignatures(value: Node, env: Env): ({[string]: Signatures.Signature}?, boolean)
+		local readModule = options and options.readModule
+		if not readModule or env.require or not isForm(value, "require") or #value.items ~= 2 then
+			return nil, false
+		end
+		local target = value.items[2]
+		local required = if target.kind == "string" then target.value else target.value:match("^:(.+)$")
+		if not required then
+			return nil, false
+		end
+		local found, source, file = pcall(readModule, required, path)
+		if not found then
+			return nil, false
+		end
+		local read, forms = pcall(Reader.read, source, file)
+		return if read then Signatures.ofModule(forms) else nil, required:sub(1, 6) == "@taro/"
+	end
+
+	-- Record what the value of a `local` or `let` says about the names it binds. `known` tells
+	-- whether Luau knows the value's type.
+	local function learnBinding(pattern: Node, annotation: string, value: Node, known: boolean, env: Env)
+		if known then
+			settle(pattern, env, annotation == "" and value.kind == "map")
+		end
+		local signatures, library = moduleSignatures(value, env)
+		if signatures then
+			bindModule(pattern, signatures, library, env)
+		end
+		if pattern.kind == "symbol" then
+			local binding = env[pattern.value]
+			local kind = if annotation ~= "" then annotation:sub(3) else shape(value)
+			binding.plain = if kind == "number" or kind == "string" then kind else nil
+			binding.external = isForm(value, "require") and not env.require
+		end
 	end
 
 	-- A call without the surrounding parentheses, so it can be a statement or keep every result.
@@ -1169,10 +1698,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			parts[1] = head
 		end
 		table.move(items, first, #items, 2, parts)
+		local inference = if method then nil else inferLiterals(parts, env)
 		local codes = sequence(parts, env, function(part, i)
+			if inference and inference.later[i] then
+				return "nil" -- replaced below, when the other arguments' types are known
+			elseif inference and inference.named[i] then
+				return inference.name(i, emit(part, env))
+			end
 			return if i == 1 and method and part.kind == "symbol" then symbol(part, env)
 				else spread(part, i > 1 and i == #parts, env) or emit(part, env)
 		end)
+		if inference then
+			inference.finish(codes)
+		end
 		local callee = prefixExpression(codes[1]) .. (if method then ":" .. method else "")
 		return callee .. "(" .. table.concat(codes, ", ", 2) .. ")"
 	end
@@ -1356,7 +1894,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if pattern.kind == "list" then
 				multiBind(pattern, multiValue(bindings.items[valueAt], scope), scope, false, lines)
 			else
-				destructure(pattern, emit(bindings.items[valueAt], scope), annotation, scope, false, lines, {}, false)
+				local value = bindings.items[valueAt]
+				local known = annotation ~= "" or settled(value, scope)
+				destructure(pattern, emit(value, scope), annotation, scope, false, lines, {}, false)
+				learnBinding(pattern, annotation, value, known, scope)
 			end
 			i = valueAt + 1
 		end
@@ -2271,6 +2812,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end)
 		local scope = table.clone(env)
 		local target = bind(id, scope, false)
+		settle(id, scope)
 		return block("for " .. target .. annotation .. " = " .. table.concat(bounds, ", ") .. " do",
 			loopBody(node, scope, {}, condition, inner))
 	end
@@ -2304,6 +2846,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(spec, name .. " expects [name ... iterator]")
 		end
 		-- An unparenthesized call keeps every result, such as the three that pairs returns.
+		local known = settled(spec.items[count], env)
 		local iterator = rawExpression(spec.items[count], env)
 		local scope = table.clone(env)
 		local names: {string}, seen: {[string]: boolean}, prelude: {string} = {}, {}, {}
@@ -2324,6 +2867,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					doubted[target] = true
 				end
 			end
+			if known or entry.annotation ~= "" then
+				settle(entry.name, scope)
+			end
 			table.insert(names, target .. entry.annotation)
 		end
 		return block("for " .. table.concat(names, ", ") .. " in " .. iterator .. " do",
@@ -2333,14 +2879,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- A local or global name, which can be read twice instead of saved in a temporary.
 	local function plainName(text: string): boolean
 		return text:match("^[%a_][%w_]*$") ~= nil and not literals[text]
-	end
-
-	-- `code` without the source position markers before it.
-	local function unmarked(code: string): string
-		while code:sub(1, 1) == "\1" do
-			code = code:sub((code:find("\2", 1, true) :: number) + 1)
-		end
-		return code
 	end
 
 	-- icollect, collect, fcollect, accumulate and faccumulate: a loop that builds a value in
@@ -2610,6 +3148,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local owner, separator, key = id.value:match("^(.+)([.:])([^.:]+)$")
 		if not owner or not separator or not key then
 			local name = bind(id, env, false)
+			env[id.value].signature = (Signatures.ofFn(node))
+			settle(id, env)
 			local header = if isField(name) then "function " .. name else "local function " .. name
 			return fn(node, env, header, generics, true, false), name
 		end
@@ -2622,6 +3162,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local base = symbol(rename(id, owner), env)
 		local method = separator == ":"
+		local holder, signature = env[owner], (Signatures.ofFn(node))
+		if holder and signature and not method and not holder.library then
+			local functions = holder.module or {}
+			functions[key] = signature
+			holder.module = functions
+		end
 		local valid = isIdentifier(key)
 		for _, segment in base:split(".") do
 			valid = valid and isIdentifier(segment)
@@ -2680,7 +3226,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if pattern.kind == "list" then
 				multiBind(pattern, multiValue(node.items[valueAt], env), env, op == "var", lines)
 			else
-				destructure(pattern, emit(node.items[valueAt], env), annotation, env, op == "var", lines, {}, false)
+				local value = node.items[valueAt]
+				local known = annotation ~= "" or settled(value, env)
+				destructure(pattern, emit(value, env), annotation, env, op == "var", lines, {}, false)
+				if op == "local" then
+					learnBinding(pattern, annotation, value, known, env)
+				end
 			end
 			return finish(table.concat(lines, "\n"), "nil")
 		elseif declared then

@@ -192,6 +192,9 @@
     (table.insert result line))
   (when (and (> (# result) 0) (= (. result (# result)) "") (or (= s "") (ends-with? s "\n")))
     (table.remove result))
+  ; The loop took a final \r for part of the \n added to s.
+  (when (ends-with? s "\r")
+    (tset result (# result) (.. (. result (# result)) "\r")))
   result)
 
 ; Sets

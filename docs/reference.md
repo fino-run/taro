@@ -727,10 +727,11 @@ A name must be bound before it is used, as a local, a parameter or a pattern nam
 | `lines` | `taro -i` |
 | Any name in the `globals` compiler option | The host, such as `game` on Roblox |
 
-Any other name is a compile error, with a hint where it is a form from another language:
+Any other name is a compile error, with a hint where it is a form from another language or a function of [`@taro/core`](#core):
 
 ```text
 e.taro:1:2: unknown name defn; define a function with (fn name [params] ...)
+e.taro:1:2: unknown name map; it is in @taro/core: (local {: map} (require :@taro/core))
 ```
 
 Reach any other global through `_G`, as in `(set _G.answer 42)` and `(print _G.answer)`. A function that calls one defined after it needs a `var` declared first; see [Coming from Fennel, Clojure or Luau](#coming-from-fennel-clojure-or-luau).
@@ -1301,5 +1302,6 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 | `(fn f [x: number] -> number x)` | `local function f(x: number): number` | `(fn f [x: number]: number ...)` | `invalid or unbound symbol :` |
 | `(:: n number)` | `(n :: number)` | `(n :: number)` | Calls `n`: `::` reads as the keyword `:` |
 | `(# xs)` | `(# xs)` | `#xs` | A hash function that returns `xs` |
+| `(fn half [n: number] (if (= n 0) 0 (/ n 2)))` | `return (if (n == 0) then 0 else (n / 2))` | `(when (= n 0) (return 0))` before the rest | `unknown name return; a function gives its last form, so put the rest in the other branch of an if` |
 | `(. xs 1)` | `xs[1]` | `xs[1]` | Two values, `xs` and the array `[1]` |
 | `(.. "n=" (tostring n))` | `("n=" .. tostring(n))` | `` `n={n}` `` | `` ` `` is quasiquote; there is no string interpolation |

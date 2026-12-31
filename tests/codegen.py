@@ -1284,6 +1284,13 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", "cli.luau", "-e", "(require :@self)", check=False)
         self.assertEqual((result.returncode, result.stderr), (1, "-e:1:1: -e: cannot find module @self\n"))
 
+    def test_unknown_name_in_core(self):
+        # The hint reads the names from the library itself (#206).
+        for name in ["map", "assoc-in", "blank?"]:
+            result = run("lune", "run", "cli.luau", "-e", f"({name})", check=False)
+            self.assertEqual((result.returncode, result.stderr.strip()),
+                             (1, f"-e:1:2: unknown name {name}; it is in @taro/core: (local {{: {name}}} (require :@taro/core))"))
+
     def test_library_errors(self):
         # Luau shows a chunk name that starts with @ or = without the [string "..."] around it.
         # An error in a library, or in a module under a directory named so, still names its .taro line.

@@ -1759,6 +1759,23 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for i, text in paths do
 				codes[i] = "((" .. codes[i] .. " :: any) :: " .. text .. ")"
 			end
+			-- Luau says of a parameter without a type that it is unknown, and rejects most of what the
+			-- literal does with it. `any` allows it.
+			local function open(form: Node)
+				if generics[form.value] and not found[form.value] then
+					found[form.value] = { text = "any" }
+				end
+				for _, item in form.items do
+					open(item)
+				end
+			end
+			for _, literal in literalAt do
+				for position, parameter in literal.given do
+					if not parameter.type and not parameter.rest and literal.wanted[position] then
+						open(literal.wanted[position])
+					end
+				end
+			end
 			for i, literal in literalAt do
 				local texts: {[Node]: string} = {}
 				local all, at = true, 1
@@ -4484,7 +4501,27 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 	end
-	local code = body(expanded, 1, top, true)
+	-- A script can end with a form that prints in its branches. As the module's value, a branch that
+	-- calls print would be a return of no value, beside others that return one, which Luau rejects.
+	local function prints(node: Node?): boolean
+		local op = if node and node.kind == "list" and node.items[1] then node.items[1].value else ""
+		local items = if node then node.items else {}
+		if (op == "print" or op == "warn") and not top[op] then
+			return true
+		elseif op == "do" or op == "let" or op == "when" then
+			return prints(items[#items])
+		elseif op == "if" or op == "case" or op == "match" then
+			for i = if op == "if" then 3 else 4, #items, 2 do
+				if prints(items[i]) then
+					return true
+				end
+			end
+			return op == "if" and #items % 2 == 0 and prints(items[#items])
+		end
+		return false
+	end
+	local last = expanded[#expanded]
+	local code = body(expanded, 1, top, not (check and prints(last) and not isForm(last, "print")))
 	if repl then
 		for name, binding in top do
 			if isField(binding.target) then

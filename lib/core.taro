@@ -10,7 +10,8 @@
 ; the type string, so below the top a string also fits a tag.
 (type-fn fits [v p depth: number] -> boolean
   (fn is [name: any] -> boolean (or (v:is name) (p:is name)))
-  (if (or (= v p) (> depth 6) (is :any) (is :unknown) (v:is :never) (is :generic) (is :intersection) (is :negation))
+  ; Not (= v p), which in Luau 0.749 does not compare the names of the fields of two tables.
+  (if (or (and (v:issubtypeof p) (p:issubtypeof v)) (> depth 6) (is :any) (is :unknown) (v:is :never) (is :generic) (is :intersection) (is :negation))
       true
       (v:is :union)
       (accumulate [ok true _ part (ipairs (v:components)) &until (not ok)] (fits part p depth))

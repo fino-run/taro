@@ -57,6 +57,14 @@
   (testing "-- ends the options, and - is an argument"
     (assert-eq {:opts {:a true} :args ["-" "--b"]} (parse-args ["-" :--a :-- :--b]))
     (assert-eq {:opts {:input "-"} :args []} (parse-args [:--input "-"])))
+  (testing "- and a digit start a plain argument"
+    (assert-eq {:opts {} :args [:-12]} (parse-args [:-12]))
+    (assert-eq {:opts {} :args [:-1 :-2.5 :a]} (parse-args [:-1 :-2.5 :a]))
+    (assert-eq {:opts {:by "2"} :args [:-12]} (parse-args [:--by :2 :-12]))
+    (assert-eq {:opts {:by "-3"} :args [:-12]} (parse-args [:--by :-3 :-12]))
+    (assert-eq {:opts {:v true :all true} :args [:-12 :-3]}
+               (parse-args [:-v :-12 :--all :-3] {:flags [:v :all]}))
+    (assert-eq {:opts {:v true} :args [:-5]} (parse-args [:-5 :-v])))
   (testing "coercion"
     (assert-eq {:opts {:count -5 :n 2} :args []}
                (parse-args [:--count :-5 :--n=2] {:coerce {:count :number :n :number}}))

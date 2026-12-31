@@ -1,0 +1,103 @@
+; HTTP requests for @taro/api and `taro add api`. Not meant for programs: use @lune/net.
+;
+; Lune 0.10.4 puts the whole address in the first line of a request, as for a proxy. Python's uvicorn,
+; which runs most servers in Python, answers 404 to that. So a request without TLS, which is mostly one
+; to this machine, goes over a socket. It does not follow a redirect. Servers behind TLS mostly have a
+; proxy in front that takes either form.
+
+(local net (require :@lune/net))
+
+(export-type Request {:url string :method string :headers {[string] string} :body string?})
+; `headers` has the names in lower case.
+(export-type Answer {:status number :message string :ok boolean :headers {[string] string} :body string})
+
+(fn answer-of [status: number message: string headers: {[string] any} body: string] -> Answer
+  {: status : message :ok (and (>= status 200) (< status 300))
+   :headers (collect [name value (pairs headers)] (values (string.lower name) (tostring value))) : body})
+
+; The parts of a body that comes in chunks, or nil where the last one is not there yet.
+(fn unchunked [body: string] -> string?
+  (local parts: [string] [])
+  (var at 1)
+  (var done false)
+  (var missing false)
+  (while (not (or done missing))
+    (local (_ line-end size) (string.find body "^(%x+)[^\r\n]*\r\n" at))
+    (local count (tonumber (or size "") 16))
+    (if (or (= nil count) (= nil line-end)) (set missing true)
+        (= count 0) (set done true)
+        (< (# body) (+ line-end count 2)) (set missing true)
+        (do (table.insert parts (string.sub body (+ line-end 1) (+ line-end count)))
+            (set at (+ line-end count 3)))))
+  (if done (table.concat parts) nil))
+
+(fn plain-request [given: Request] -> Answer
+  (local (address path) (string.match given.url "^[Hh][Tt][Tt][Pp]://([^/?#]*)([^#]*)"))
+  (local authority (tostring address))
+  (local host (or (string.match authority "^%[(.-)%]") (string.match authority "^[^:]*") ""))
+  (local port (or (tonumber (or (string.match authority ":(%d+)$") "80")) 80))
+  (local target (if (= (string.sub (tostring path) 1 1) "/") (tostring path) (.. "/" (tostring path))))
+  (local lines [(.. given.method " " target " HTTP/1.1") (.. "host: " authority) "connection: close"])
+  (each [name: string value: string (pairs given.headers)]
+    (when (string.find (.. name value) "[\r\n]")
+      (error (.. "the header " (tostring (string.match name "^[^\r\n]*")) " has a line break") 0))
+    (table.insert lines (.. name ": " value)))
+  (when (or given.body (~= given.method "GET"))
+    (table.insert lines (.. "content-length: " (tostring (# (or given.body ""))))))
+  (local stream (net.tcp.connect (:: host string) port))
+  (stream:write (.. (table.concat lines "\r\n") "\r\n\r\n" (or given.body "")))
+  ; Adds what comes next to `text`, or gives nil at the end of the answer.
+  (fn more [text: string] -> string?
+    (local chunk (stream:read 65536))
+    (if (or (= nil chunk) (= chunk "")) nil (.. text (:: chunk string))))
+  (fn cut [] -> never
+    (pcall (fn [] (stream:close)))
+    (error "the connection ended before the answer did" 0))
+
+  (var text "")
+  (var status 0)
+  (var message "")
+  (var head "")
+  ; An answer such as 100 Continue comes before the real one.
+  (while (< status 200)
+    (var at (string.find text "\r\n\r\n" 1 true))
+    (while (= nil at)
+      (set text (or (more text) (cut)))
+      (set at (string.find text "\r\n\r\n" 1 true)))
+    (set head (string.sub text 1 (+ (:: at number) 1)))
+    (set text (string.sub text (+ (:: at number) 4)))
+    (local (code reason) (string.match head "^HTTP/%S+ (%d+) ?([^\r\n]*)"))
+    (set status (or (tonumber (or code "")) 999))
+    (set message (tostring reason)))
+  (when (> status 599) (error "the answer is not HTTP" 0))
+  (local headers: {[string] string} {})
+  (each [name value (string.gmatch head "\r\n([^:\r\n]+):[ \t]*([^\r\n]*)")]
+    (tset headers (string.lower (tostring name)) (tostring value)))
+
+  (local size (tonumber (or headers.content-length "")))
+  (local chunked (string.find (string.lower (or headers.transfer-encoding "")) "chunked" 1 true))
+  (local parts: [string] [text])
+  (var received (# text))
+  (var body: string? (if (or (= given.method "HEAD") (= status 204) (= status 304)) "" nil))
+  (while (= nil body)
+    ; The end of a body in chunks is looked for only where it can be.
+    (if (and chunked (string.find (. parts (# parts)) "\r\n$")) (set body (unchunked (table.concat parts)))
+        (and size (not chunked) (>= received size)) (set body (string.sub (table.concat parts) 1 size)))
+    (when (= nil body)
+      (local chunk (more ""))
+      (if chunk (do (table.insert parts chunk) (set received (+ received (# chunk))))
+          (or chunked size) (cut)
+          (set body (table.concat parts)))))
+  (pcall (fn [] (stream:close)))
+  ; A redirect is not followed, since the headers can hold a key.
+  (when (and (>= status 300) (< status 400) headers.location)
+    (set message (.. message " to " (tostring headers.location))))
+  (answer-of status message headers (:: body string)))
+
+(fn request [given: Request] -> Answer
+  "Sends a request and gives the answer, whatever its status. Raises an error where there is none."
+  (if (string.find given.url "^[Hh][Tt][Tt][Pp]:") (plain-request given)
+      (let [got (net.request (:: given any))]
+        (answer-of got.statusCode got.statusMessage (:: got.headers any) got.body))))
+
+{: request}

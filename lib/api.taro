@@ -1,0 +1,153 @@
+; Requests to an HTTP API for the modules that `taro add api` writes.
+; Require it with (local api (require :@taro/api)).
+
+(local net (require :@lune/net))
+(local serde (require :@lune/serde))
+(local s (require :@taro/schema))
+(local http (require :@taro/http))
+(local json (require :@taro/json))
+
+; The address that the paths of an API follow, and headers to send with each request, such as
+; authorization.
+(export-type Options {:url string :headers (| {[string] string} nil)})
+(export-type Client {:url string :headers {[string] string}})
+
+; How to make the request of an endpoint: the arguments that go in the query, those that are joined to
+; one value and with what, those that are tables of fields, and those that are headers. The rest is
+; the body, or `:body` alone where `whole` is true. `body` is :json, :form, or the type of a text, and
+; `arrays` names the places in a JSON body that have an array, such as files/*/lines. `choices` has the
+; schemas of places where an empty table can be either, by the same names. `optional` is whether to
+; send no body where the arguments have nothing for it.
+(export-type Endpoint
+  {:name string :method string :path string :query (| [string] nil) :joined (| {[string] string} nil)
+   :deep (| [string] nil) :headers (| [string] nil) :body string? :content-type string? :whole boolean?
+   :optional boolean? :arrays (| [string] nil) :choices (| {[string] any} nil)})
+
+(fn client<A> [options: (| A Options)] -> (of s.Exact Options A Client)
+  "The API at an address, for the functions of the modules that `taro add api` writes."
+  (local given: Options (:: options any))
+  (local headers: {[string] string} {:accept "application/json, */*;q=0.8"})
+  (each [name value (pairs (:: (or given.headers {}) {[string] string}))]
+    (tset headers (string.lower name) value))
+  (:: {:url (string.gsub given.url "/+$" "") : headers} any))
+
+; An argument as the text of a path or a query.
+(fn text-of [value: any] -> string
+  (if (and (= (type value) "number") (= value (math.floor value)) (< (math.abs value) 1e15)) (string.format "%d" value)
+      (= (type value) "table") (table.concat (icollect [_ item (ipairs value)] (text-of item)) ",")
+      (tostring value)))
+
+(fn pair [name: string value: any] -> string
+  (.. (net.urlEncode name) "=" (net.urlEncode (text-of value))))
+
+(fn array? [value: any] -> boolean
+  (or (~= nil (. value 1)) (= nil (next value))))
+
+; name[key]=value for each value in a table, at any depth.
+(fn nested [name: string value: any pairs-so-far: [string]] -> (values)
+  (if (~= (type value) "table") (table.insert pairs-so-far (pair name value))
+      (array? value)
+      (each [i item (ipairs value)]
+        (nested (if (= (type item) "table") (.. name "[" (tostring (- i 1)) "]") name) item pairs-so-far))
+      (let [keys: [string] (icollect [key _ (pairs value)] (tostring key))]
+        (table.sort keys)
+        (each [_ key (ipairs keys)] (nested (.. name "[" key "]") (. value key) pairs-so-far))))
+  (values))
+
+(fn query-of [endpoint: Endpoint args: any] -> string
+  (local found: [string] [])
+  (each [_ name (ipairs (or endpoint.query []))]
+    (local value (. args name))
+    (local mark: string? (. (:: (or endpoint.joined {}) {[string] string}) name))
+    (if (= nil value) nil
+        (and mark (= (type value) "table"))
+        (table.insert found (pair name (table.concat (icollect [_ item (ipairs value)] (text-of item)) (:: mark any))))
+        (and (= (type value) "table") (or (array? value) (table.find (or endpoint.deep []) name)))
+        (nested name value found)
+        ; The fields of a table are parameters of their own.
+        (= (type value) "table") (each [key item (pairs value)] (table.insert found (pair (tostring key) item)))
+        (table.insert found (pair name value))))
+  (if (= 0 (# found)) "" (.. "?" (table.concat found "&"))))
+
+; A place in a body: the keys that lead there, and the schema of a choice.
+(type-alias Place {:steps [string] :schema any})
+
+; value with a mark for each empty table that is an array.
+(fn marked [value: any places: [Place] depth: number] -> any
+  (local here: any (accumulate [found nil _ place (ipairs places) &until found] (if (= (# place.steps) depth) place nil)))
+  (if (or (~= (type value) "table") (= 0 (# places))) value
+      (and here here.schema) (json.marked here.schema.node value)
+      (and here (= nil (next value))) json.empty-array
+      (collect [key item (pairs value)]
+        (values key (marked item
+                            (icollect [_ place (ipairs places)]
+                              (let [step (. place.steps (+ depth 1))] (if (or (= step "*") (= step (tostring key))) place nil)))
+                            (+ depth 1))))))
+
+(fn json-text [endpoint: Endpoint value: any] -> string
+  (fn place-of [path: string schema: any] -> Place
+    {: schema :steps (if (= path "") []
+                         (icollect [_ step (ipairs (string.split path "/"))]
+                           (pick-values 1 (string.gsub (pick-values 1 (string.gsub step "~1" "/")) "~0" "~"))))})
+  (local places: [Place] (icollect [_ path (ipairs (or endpoint.arrays []))] (place-of path nil)))
+  (each [path schema (pairs (:: (or endpoint.choices {}) {[string] any}))]
+    (table.insert places 1 (place-of path schema)))
+  (json.text (marked value places 0)))
+
+; What the server says about an error: a message of its JSON, or the start of its text.
+(fn reason [body: string] -> string
+  (local (ok decoded) (pcall serde.decode :json body))
+  (local found: any (if (and ok (= (type decoded) "table"))
+                        (accumulate [found nil _ key (ipairs [:message :detail :error_description :title :error]) &until found]
+                          (let [value (. decoded key)]
+                            (if (= (type value) "string") value
+                                (and (= (type value) "table") (= (type value.message) "string")) value.message
+                                nil)))
+                        nil))
+  (or found (string.sub (tostring (string.match body "^%s*(.-)%s*$")) 1 300)))
+
+(fn call [api: Client endpoint: Endpoint arguments: any] -> any
+  "For the modules that `taro add api` writes: sends the request of an endpoint and gives what the
+server answers, nil where the answer is empty. Raises an error for a status that is not 200 to 299."
+  (local args: {[string] any} (or arguments {}))
+  (fn fail [message: string] -> never
+    (error (.. endpoint.name ": " message) 4))
+  (each [name (string.gmatch endpoint.path "{([^{}]+)}")]
+    (when (= nil (. args name)) (fail (.. "missing " name))))
+  (local rest: {[string] any} (table.clone args))
+  (local path (string.gsub endpoint.path "{([^{}]+)}"
+                           (fn [name: string] -> string
+                             (tset rest name nil)
+                             (net.urlEncode (text-of (. args name))))))
+  (each [_ name (ipairs (or endpoint.query []))] (tset rest name nil))
+  (local headers (table.clone api.headers))
+  (each [_ name (ipairs (or endpoint.headers []))]
+    (tset rest name nil)
+    (when (~= nil (. args name)) (tset headers (string.lower name) (text-of (. args name)))))
+  (local content: any (if endpoint.whole args.body (and endpoint.optional (= nil (next rest))) nil rest))
+  (var body: string? nil)
+  (when (and endpoint.body (~= nil content))
+    (set headers.content-type (if (= endpoint.body "json") (or endpoint.content-type "application/json")
+                                  (= endpoint.body "form") "application/x-www-form-urlencoded"
+                                  (tostring endpoint.body)))
+    (set body (if (= endpoint.body "json") (json-text endpoint content)
+                  (= endpoint.body "form")
+                  (let [found: [string] [] keys: [string] (icollect [key _ (pairs content)] (tostring key))]
+                    (table.sort keys)
+                    (each [_ key (ipairs keys)] (nested key (. content key) found))
+                    (table.concat found "&"))
+                  (tostring content))))
+  (local (sent answer) (pcall http.request {:url (.. api.url path (query-of endpoint args)) :method endpoint.method : headers : body}))
+  (when (not sent)
+    (fail (. (string.split (tostring answer) "\n") 1)))
+  (when (not answer.ok)
+    (local why (reason answer.body))
+    (fail (.. (tostring answer.status) " " answer.message (if (= why "") "" (.. ": " why)))))
+  (local kind (string.lower (or answer.headers.content-type "")))
+  (if (= answer.body "") nil
+      (string.find kind "json" 1 true)
+      (let [(ok decoded) (pcall serde.decode :json answer.body)]
+        (if ok decoded (fail "the answer is not JSON")))
+      answer.body))
+
+{: client : call}

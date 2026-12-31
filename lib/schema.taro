@@ -676,9 +676,40 @@
     (let [value (given:readproperty key)]
       (not (and value field.read (value:is :singleton) (field.read:is :singleton) (~= (value:value) (field.read:value)))))))
 
+; Notes the places below path where one of the types has an array and another a map. Luau gives an
+; empty table there the type that the first of them has, whichever it is meant as. One that got the
+; type of a map can be told from a table with something in it, unlike one that got that of an array.
+(type-fn noteMixed [given: [type] path: string found: {[string] boolean} depth: number] -> (values)
+  (local tables: [type] [])
+  (each [_ one (ipairs given)]
+    (each [_ part (ipairs (if (one:is :union) (one:components) [one]))]
+      (when (part:is :table) (table.insert tables part))))
+  (var arrays false)
+  (var maps false)
+  (local fields: {[string] [type]} {})
+  (local items: [type] [])
+  (each [_ part (ipairs tables)]
+    (local all (part:indexer))
+    (when all
+      (if (all.index:is :number) (set arrays true) (set maps true))
+      (table.insert items all.readresult))
+    (each [key field (pairs (part:properties))]
+      (local name (tostring (key:value)))
+      (when field.read
+        (tset fields name (or (. fields name) []))
+        (table.insert (. fields name) field.read))))
+  (when (and arrays maps) (tset found path true))
+  (when (> depth 0)
+    ; The path of an item is that of its array.
+    (when (> (# items) 1) (noteMixed items path found (- depth 1)))
+    (each [name types-there (pairs fields)]
+      (when (> (# types-there) 1)
+        (noteMixed types-there (.. (if (= path "") "" (.. path " ")) ":" name) found (- depth 1)))))
+  (values))
+
 ; What is wrong with a value of type given where want is asked for, as texts; none when it fits.
 ; `work` limits the comparison of types that contain themselves.
-(type-fn differences [given want path: string work: {:left number :wide boolean}] -> [string]
+(type-fn differences [given want path: string work: {:left number :wide boolean :mixed {[string] boolean}}] -> [string]
   (fn vague [t: any] -> boolean
     (or (t:is :any) (t:is :unknown) (t:is :never) (t:is :generic) (t:is :negation) (t:is :intersection)))
   (fn wrong [] -> [string]
@@ -722,6 +753,7 @@
         found)
       (want:is :union)
       (let [tables: [type] (icollect [_ part (ipairs (want:components))] (when (part:is :table) part))
+            _ (when (> (# tables) 1) (noteMixed tables path work.mixed 6))
             likely: [type] (if (given:is :table) (icollect [_ part (ipairs tables)] (when (meant given part) part)) [])]
         (if (accumulate [ok false _ part (ipairs (want:components)) &until ok] (= 0 (# (differences given part path work)))) []
             (= (# likely) 1) (differences given (. likely 1) path work)
@@ -739,7 +771,9 @@
         (if wanted
             (do
               (when all
-                (if (> (# (differences all.index wanted.index path work)) 0) (all-of found (wrong))
+                (if (> (# (differences all.index wanted.index path work)) 0)
+                    ; An empty table, or a map whose keys are not known, where another member has a map.
+                    (when (not (and (. work.mixed path) (all.index:is :string) (= nil (next fields)))) (all-of found (wrong)))
                     (all-of found (differences all.readresult wanted.readresult path work))))
               (each [key field (pairs fields)]
                 (local field-type (want:readproperty key))
@@ -776,7 +810,7 @@
 ; then the type of the argument itself, with its keywords. A is first because Luau 0.749 runs the type
 ; function for (| Options A) too, but drops its error where the argument fits Options.
 (export-type-fn Exact [want given result]
-  (local found (differences given want "" {:left 5000 :wide false}))
+  (local found (differences given want "" {:left 5000 :wide false :mixed {}}))
   (when (> (# found) 0)
     (error (table.concat found "; ") 0))
   result)

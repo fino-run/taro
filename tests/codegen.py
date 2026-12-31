@@ -476,6 +476,7 @@ class CodegenTests(unittest.TestCase):
             (print (c.get-in data [:a :c] "none") (. (c.assoc-in data [:a :b] "x") :a :b))
             (local totals (c.reduce #(c.update-in $1 [$2.sku] (fn [n] (+ (or n 0) $2.qty))) {} order.items))
             (print totals.pen)
+            (print (. (c.update-in data [:a :c] #(or $ 5)) :a :c) (. (c.update (:: nil any) :n (fn [n: any] (or n 6))) :n))
             (local index (collect [_ i (ipairs order.items)] i.sku i))
             (print (c.get-in index [:pen :qty]))
             (type-alias Light (| :red :green))
@@ -485,13 +486,29 @@ class CodegenTests(unittest.TestCase):
             (each [_ age (ipairs (c.distinct (c.vals ages)))] (print (+ age 1)))
             (local five (c.merge {:x 1} {:b 1} {:c 1} {:d 1} {:x "last"}))
             (print (string.upper five.x))
+            (local bare: {:id number :status (| :open :paid) :items [Item]} (c.dissoc order :note))
+            (local short: {:id number :note string?} (c.select-keys order [:id :note]))
+            (local next: Order (c.update order :id #(+ $ 1)))
+            (local dear (c.max-by #$.qty (c.concat order.items [{:sku "ink" :qty 5}])))
+            (print bare.id short.id next.id (if dear dear.sku ""))
+            (local skus: [string] (c.sort (c.mapcat #(c.map #$.sku $.items) [order])))
+            (print (string.upper (or (c.first skus) "")) (c.sum (c.map #$.qty order.items)))
+            (each [_ e (ipairs (c.entries (c.update-vals ages c.inc)))]
+              (print (string.upper e.key) (+ e.value 1)))
+            (local none (c.dissoc {:a 1 :b 2 :c 3 :d 4 :e 5} :a :b :c :d :e))
+            (print (or none.e "gone"))
         """
         target = self.directory / "good.taro"
         target.write_text(textwrap.dedent(good))
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
-                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30", "ANN", "4", "LAST"])
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "5", "6", "2", "30", "ANN", "4", "LAST",
+                          "1", "1", "2", "ink", "PEN", "2", "ANN", "5", "gone"])
         for call, message in [
+            ("(c.dissoc order :nte)", "dissoc: no field :nte; the table has :id :items :note :status"),
+            ("(. (c.dissoc order :note :id) :id)", "Key 'id' not found in table '{ items: {{ qty: number, sku: string }}, status: \"open\" | \"paid\" }'"),
+            ("(c.select-keys order [:id :nte])", "select-keys: no field :nte; the table has :id :items :note :status"),
+            ("(c.update order :id tostring)", "update: field :id is number, got string"),
             ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
             ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
             ("(string.upper (. (c.merge order {:total 1}) :id))", "Expected this to be 'string', but got 'number'"),

@@ -54,6 +54,12 @@ local function isNode(value: any): boolean
 	return type(value) == "table" and type(value.kind) == "string" and type(value.items) == "table"
 end
 
+-- A form, or a table a macro built as one, which may leave out `items` and hold plain values.
+-- The compiler checks and completes such a table when the macro returns.
+local function isForm(value: any): boolean
+	return type(value) == "table" and type(value.kind) == "string"
+end
+
 local function viewString(text: string): string
 	return '"' .. text:gsub('[%c"\\]', function(ch: string): string
 		if ch == "\n" then
@@ -142,7 +148,7 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 
 	-- A form from a value a macro produced.
 	local function value(v: any): Node
-		if isNode(v) then
+		if isForm(v) then
 			return v
 		elseif type(v) == "number" then
 			if v ~= v then
@@ -156,7 +162,7 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		elseif type(v) == "boolean" or v == nil then
 			return at("symbol", tostring(v))
 		end
-		local hint = if type(v) == "table" then "; insert the items of an array with ,@, as in [,@xs]" else ""
+		local hint = if type(v) == "table" and (#v > 0 or next(v) == nil) then "; insert the items of an array with ,@, as in [,@xs]" else ""
 		return error("expected a form, number, string, boolean or nil, got " .. typeof(v) .. hint, 0)
 	end
 
@@ -185,8 +191,8 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		local items: {Node} = {}
 		for i = 1, select("#", ...) do
 			local part = select(i, ...)
-			if type(part) ~= "table" or isNode(part) then
-				error("unquote-splicing expects an array of forms, got " .. (if isNode(part) then "a form" else typeof(part)), 0)
+			if type(part) ~= "table" or isForm(part) then
+				error("unquote-splicing expects an array of forms, got " .. (if isForm(part) then "a form" else typeof(part)), 0)
 			end
 			for _, item in part do
 				table.insert(items, value(item))
@@ -219,8 +225,13 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 				node.gensym = true
 				node.auto = nil
 			end
-			for _, child in node.items do
-				walk(child)
+			-- A form built by hand may have no items, or plain values among them.
+			if type(node.items) == "table" then
+				for _, child in node.items do
+					if type(child) == "table" then
+						walk(child)
+					end
+				end
 			end
 		end
 		walk(tree)

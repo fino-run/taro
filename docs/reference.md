@@ -802,17 +802,17 @@ A form is a table `{kind = "symbol", value = "x", items = {}}`, where `kind` is 
 
 | Source | Form |
 | --- | --- |
-| `name`, `x.y`, `obj:method`, `...` | One symbol with that text. `multi-sym?` splits `x.y` |
+| `name`, `x.y`, `obj:method`, `...` | One symbol with that text. `multi-sym?` splits `x.y` and `obj:method` |
 | `:name` | A symbol whose `value` is `":name"`, not a string form |
 | `"name"` | A string form whose `value` is `name` |
-| `true`, `false`, `nil` | A symbol. A parameter with no argument is `nil` itself, so `(= x nil)` is false for a written `nil` |
+| `true`, `false`, `nil` | A symbol, so a written `false` or `nil` is truthy in the macro body; compare `x.value`. A parameter with no argument is `nil` itself |
 | `1.5`, `1e3`, `0x10` | A number form whose `value` is the text, such as `"1e3"` |
-| `name: string` | Two forms, the symbol `name:` and the type form `string`, so `[a: number b]` has three items |
+| `name: string` | Two forms, the symbol `name:` and the type form `string`, so `[a: number b]` has three items. Without the space, `a:number` is one symbol |
 | `number?` | One symbol, `number?` |
 | `[number]`, `(\| :a :b)` | As outside a type: a vector, and a list whose head is the symbol `\|` |
 | `{:x number}` | A map form whose `items` alternate keys and values |
 | `{: x}` | A map form whose `items` are the symbols `:` and `x` |
-| `#(+ $ 1)`, `'x`, `` `x ``, `,x` | Lists headed by `hashfn`, `quote`, `quasiquote` and `unquote` |
+| `#(+ $ 1)`, `'x`, `` `x ``, `,x`, `,@x` | Lists headed by `hashfn`, `quote`, `quasiquote`, `unquote` and `unquote-splicing` |
 
 There is no `keyword?` helper: a keyword is a symbol whose name is `:` and at least one more character. To test for one keyword, compare `value` with its text, colon included. To put a Luau array in a template, splice it into a vector, `[,@xs]`; `,xs` is an error, because an array is not a form.
 

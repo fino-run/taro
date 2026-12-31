@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -476,22 +477,26 @@ class CodegenTests(unittest.TestCase):
             (type-alias Light (| :red :green))
             (fn seconds [light: Light] -> number (case light :red 20 :green 30))
             (print (. (c.map seconds [:red :green]) 2))
+            (local five (c.merge {:x 1} {:b 1} {:c 1} {:d 1} {:x "last"}))
+            (print (string.upper five.x))
         """
         target = self.directory / "good.taro"
         target.write_text(textwrap.dedent(good))
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
-                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30"])
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30", "LAST"])
         for call, message in [
             ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
             ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
+            ("(string.upper (. (c.merge order {:total 1}) :id))", "Expected this to be 'string', but got 'number'"),
+            ("(string.upper (. (c.merge order {:a 1} {:b 1} {:c 1}) :c))", "Expected this to be 'string', but got 'number'"),
             ("(update-in order [:items 1 :qty] tostring)", "update-in: field :qty is number, got string"),
             ("(c.assoc-in order [:items 1 :qty] :two)", "assoc-in: field :qty is number, got :two"),
             ("(c.get-in order [:itms 1] 0)", "get-in: no field :itms; the table has :id :items :note :status"),
             ("(c.get-in order [:id :x])", "get-in: :x is looked up in number, not in a table"),
         ]:
             target.write_text(textwrap.dedent(types) + f"(print {call})\n")
-            self.assertEqual(self.check(target), [f"7:8: TypeError: {message}"], call)
+            self.assertEqual([re.sub(r"^7:\d+: TypeError: ", "", line) for line in self.check(target)], [message], call)
 
     def test_schemas(self):
         # defschema's type is what the type-alias would be, in this file and in others (#226).

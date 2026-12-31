@@ -235,8 +235,11 @@ local function emit(node: Node, path: string, results: boolean?): string
 					table.insert(fields, "[" .. visit(key.items[1]) .. "]: " .. visit(items[i + 1]))
 					continue
 				end
-				local name = key.value:match("^:([A-Za-z_][A-Za-z_0-9%-]*)$")
-				if key.kind ~= "symbol" or not name then
+				-- A string names a field that a keyword cannot, as in {"$ref" string}.
+				local name = if key.kind == "string" then key.value
+					elseif key.kind == "symbol" then key.value:match("^:([A-Za-z_][A-Za-z_0-9%-]*)$")
+					else nil
+				if not name then
 					if key.kind == "symbol" and (key.value == "|" or key.value == "&") and items[i - 1] and items[i + 1] then
 						return fail(key, "expected a record field such as :name; "
 							.. infixHint(key.value, spell(items[i - 1]) .. " " .. spell(items[i + 1])))
@@ -257,7 +260,7 @@ local function emit(node: Node, path: string, results: boolean?): string
 					return fail(key, "duplicate record field " .. name)
 				end
 				seen[name] = true
-				local field = if identifier(name) then name else '["' .. name .. '"]'
+				local field = if identifier(name) then name else ("[%q]"):format(name)
 				table.insert(fields, field .. ": " .. visit(items[i + 1]))
 			end
 			return "{" .. table.concat(fields, ", ") .. "}"

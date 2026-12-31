@@ -420,7 +420,7 @@ A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, 
 | `(c.update-in order [:items 1 :qty] tostring)` | `update-in: field :qty is number, got string` |
 | `(c.get-in order [:itms 1])` | `get-in: no field :itms; the table has :id :items :note :status` |
 
-A field that the type does not have is allowed in `assoc`, `merge` and `assoc-in`, and the result's type has it, so a misspelled new field is not reported. In `get-in` it is an error, also with a default. Cast the table, `(c.get-in (:: config any) [:retries] 3)`, where the type leaves out fields that the data can have. A value of type `any`, such as decoded JSON, gives `any`. So does a table that a loop fills, until the function ends, and an accumulator that starts as `{}` or `[]`: `(c.reduce #(c.update-in $1 [$2.kind] ...) {} xs)`. A path must be written in the call for its fields to be checked.
+`merge` of five tables or more gives `any`. A field that the type does not have is allowed in `assoc`, `merge` and `assoc-in`, and the result's type has it, so a misspelled new field is not reported. In `get-in` it is an error, also with a default. Cast the table, `(c.get-in (:: config any) [:retries] 3)`, where the type leaves out fields that the data can have. A value of type `any`, such as decoded JSON, gives `any`. So does a table that a loop fills, until the function ends, and an accumulator that starts as `{}` or `[]`: `(c.reduce #(c.update-in $1 [$2.kind] ...) {} xs)`. A path must be written in the call for its fields to be checked.
 
 `set` is a special form, so destructuring the module as `(local {: set} ...)` does not work; call it as `c.set`.
 
@@ -901,6 +901,7 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 | `[number]` | `{number}` |
 | `(\| [number] nil)` | `({number} \| nil)` |
 | `{:label string :values [number]}` | `{label: string, values: {number}}` |
+| `{"$ref" string}` | `{["$ref"]: string}` |
 | `{[string] number}` | `{[string]: number}` |
 | `"circle"`, `:circle` | `"circle"` (singleton type) |
 | `(\| number string)` | `(number \| string)` |

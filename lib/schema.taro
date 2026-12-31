@@ -692,17 +692,22 @@
   ; known fits, as in the rest. A table that a function takes or gives may have more fields than the
   ; other side knows.
   (fn callable [] -> boolean
+    ; How many values of a pack to compare with another. Where both have a tail, one more is the tails.
+    (fn last [pack: {:head (| [type] nil) :tail type?} other: {:head (| [type] nil) :tail type?}] -> number
+      (local (own others) (values (# (or pack.head [])) (# (or other.head []))))
+      (if (not pack.tail) own (+ (math.max own others) (if other.tail 1 0))))
     (local (takes asked) (values (given:parameters) (want:parameters)))
     (local (gives used) (values (given:returns) (want:returns)))
     (fn at [pack: {:head (| [type] nil) :tail type?} i: number] -> type
       (or (. (or pack.head []) i) pack.tail (types.singleton nil)))
     (local wide work.wide)
     (set work.wide true)
-    (var ok (or (<= (# (or gives.head [])) (# (or used.head []))) (~= used.tail nil)))
-    (for [i 1 (math.max (# (or takes.head [])) (if takes.tail (# (or asked.head [])) 0))]
-      (when (> (# (differences (at asked i) (at takes i) path work)) 0) (set ok false)))
-    (for [i 1 (math.max (# (or used.head [])) (if used.tail (# (or gives.head [])) 0))]
-      (when (> (# (differences (at gives i) (at used i) path work)) 0) (set ok false)))
+    ; A result that is not used has to be of a type that is not known, as in Luau.
+    (var ok (or (~= used.tail nil)
+                (accumulate [fits true i given (ipairs (or gives.head []))]
+                  (and fits (or (<= i (# (or used.head []))) (vague given))))))
+    (for [i 1 (last takes asked)] (when (> (# (differences (at asked i) (at takes i) path work)) 0) (set ok false)))
+    (for [i 1 (last used gives)] (when (> (# (differences (at gives i) (at used i) path work)) 0) (set ok false)))
     (set work.wide wide)
     ok)
   (set work.left (- work.left 1))

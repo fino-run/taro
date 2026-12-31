@@ -376,6 +376,9 @@ local function requireFrom(from: string): (string) -> any
 			local result = loadFile(path)()
 			loading[path] = nil
 			loaded[path] = if result == nil then true else result
+			if path == "@taro/script" then
+				loaded[path]["set-script-args"](programArgs)
+			end
 		end
 		return loaded[path]
 	end
@@ -717,9 +720,20 @@ end
 
 if command == "build" then
 	local out = trim(output :: string)
+	-- `...` holds a script's arguments under `taro file.taro`, but Lune passes a file none.
+	local warnings: {string} = {}
+	local function compileScript(path: string): string
+		local code, map = compile(path)
+		local at = map.arguments
+		if at then
+			table.insert(warnings, ("%s:%d:%d: warning: ... is empty when Lune runs the built file; use (script-args) from @taro/script\n")
+				:format(path, at.line, at.column))
+		end
+		return code
+	end
 	local built = attempt(function()
 		if not isDirectory then
-			local code = compile(input)
+			local code = compileScript(input)
 			local required = code:match('require%("(@taro/[^"]*)"%)')
 			if required then
 				error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
@@ -743,7 +757,7 @@ if command == "build" then
 		for _, relative in walk(input, out) do
 			local source = join(input, relative)
 			if relative:match("%.taro$") then
-				add(source, join(out, luauName(relative)), (compile(source)))
+				add(source, join(out, luauName(relative)), compileScript(source))
 				count += 1
 			elseif relative:match("%.luau?$") then
 				add(source, join(out, relative), fs.readFile(source))
@@ -770,6 +784,9 @@ if command == "build" then
 		end
 		return count
 	end)
+	for _, warning in warnings do
+		stdio.ewrite(warning)
+	end
 	stdio.ewrite(("compiled %d .taro file%s to %s\n"):format(built, if built == 1 then "" else "s", out))
 	process.exit(0)
 end

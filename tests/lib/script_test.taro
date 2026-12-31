@@ -60,4 +60,14 @@
   (testing "coercion"
     (assert-eq {:opts {:count -5 :n 2} :args []}
                (parse-args [:--count :-5 :--n=2] {:coerce {:count :number :n :number}}))
-    (fails-with "--count expects a number, got many" parse-args [:--count :many] {:coerce {:count :number}})))
+    (fails-with "--count expects a number, got many" parse-args [:--count :many] {:coerce {:count :number}}))
+  (testing "a number option without a value"
+    (local coerce {:count :number})
+    (local message "--count expects a number, got no value")
+    (fails-with message parse-args [:--count] {: coerce})
+    (fails-with message parse-args [:--count :--all] {: coerce})
+    (fails-with message parse-args [:-n] {: coerce :alias {:n :count}})
+    (fails-with message parse-args [:-an] {: coerce :alias {:n :count}})
+    (assert-eq {:opts {:count false} :args []} (parse-args [:--no-count] {: coerce}))
+    (assert-eq {:opts {:count true} :args [:a]} (parse-args [:--count :a] {: coerce :flags [:count]}))
+    (assert-eq {:opts {:count 3} :args []} (parse-args [:--count=3] {: coerce :flags [:count]}))))

@@ -2284,8 +2284,13 @@ class CodegenTests(unittest.TestCase):
             (type-alias Opts {:path string :limit number? :mode (| :a :b nil) :edits (| [Edit] nil) :tags (| [(| :x :y)] nil)
                               :shape (| {:kind :dot :n number} {:kind :line :to string} nil) :env (| {[string] string} nil)
                               :tree Tree?})
-            (fn call<A> [o: (| Opts A)] -> (of s.Exact Opts A string) (:: (. (:: o any) :path) any))
-            (fn maybe<A> [o: (| {:id number?} A nil)] -> (of s.Exact (| {:id number?} nil) A string) (:: "ok" any))
+            (fn call<A> [o: (| A Opts)] -> (of s.Exact Opts A string) (:: (. (:: o any) :path) any))
+            (fn maybe<A> [o: (| A {:id number?} nil)] -> (of s.Exact (| {:id number?} nil) A string) (:: "ok" any))
+            (fn move<A> [o: (| A {:from string})] -> (of s.Exact {:from string} A string) (:: "ok" any))
+            (type-alias Calls {:run (-> [{:name string :size number?}] string) :each (| (-> [string number] (values)) nil)})
+            (fn with<A> [o: (| A Calls)] -> (of s.Exact Calls A string) (:: "ok" any))
+            (type-alias Users {:owner {:name string} [string] number})
+            (fn users<A> [o: (| A Users)] -> (of s.Exact Users A string) (:: "ok" any))
             (local names: [string] ["a" "b"])
             (local plain {:path "a" :limit 3})
             (local tree: Tree {:value 1 :kids [{:value 2 :kids []}]})
@@ -2305,6 +2310,12 @@ class CodegenTests(unittest.TestCase):
             (maybe)
             (maybe {})
             (maybe {:id 1})
+            (move {:from "a"})
+            (with {:run (fn [x] x.name) :each (fn [a b] (print a b))})
+            (with {:run (fn [x: {:name string}] -> any x) :each (fn [a] (print a))})
+            (with {:run tostring :each print})
+            (users {:owner {:name "a"}})
+            (users {:owner {:name "a"} :other 1})
             (each [_ x (ipairs (:: names [any]))] (call x) (call {:path x :limit x :edits x}))
         """)
         target.write_text(source + accepted)
@@ -2312,6 +2323,16 @@ class CodegenTests(unittest.TestCase):
         for call, message in [
             ('(call {:path "a" :limt 5})', "unknown field :limt; did you mean :limit?"),
             ('(call {:path "a" :Limit 5})', "unknown field :Limit; did you mean :limit?"),
+            ('(move {:from "a" :to "b"})', "unknown field :to; the fields are :from"),
+            ('(with {:run (fn [x: number] -> string (tostring x))})',
+             "field :run is (-> [a table] string), got (-> [number] string)"),
+            ('(with {:run (fn [x: {:name string}] -> number 1)})',
+             "field :run is (-> [a table] string), got (-> [a table] number)"),
+            ('(with {:run tostring :each (fn [a: number] (print a))})',
+             "field :each is (| (-> [string number] (values)) nil), got (-> [number] (values))"),
+            ('(users {:owner 2 :other 1})', "field :owner is a table, got number"),
+            ('(users {:other 1})', "missing field :owner, a table"),
+            ('(users {:owner {:name "a"} :other "a"})', "field :other is number, got string"),
             ('(call {:pth "a"})', "unknown field :pth; did you mean :path?"),
             ('(call {:path "a" :colour 1})',
              "unknown field :colour; the fields are :edits :env :limit :mode :path :shape :tags :tree"),

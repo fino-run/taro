@@ -289,7 +289,7 @@ local function argumentsOf(converter: JsonSchema.Converter, endpoint: Endpoint):
 			schema, kind = map(body.content[form]).schema, form
 		elseif not isJson and kind ~= multipart then
 			local text = kind == nil or kind:match("^text/") or kind:match("[/+]xml") or kind:match("[/+]yaml")
-			schema = if text then { type = "string" } else JsonSchema.raw("(| string api.File)")
+			schema = if text and not isFile(converter.resolve(map(body.content[kind or ""]).schema)) then { type = "string" } else JsonSchema.raw("(| string api.File)")
 		end
 		local whole: any = converter.object(schema)
 		local fields: {[string]: any} = {}

@@ -1598,6 +1598,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				found[form.items[2].value] = { text = paths[i] }
 			end
 		end
+		-- (| K "") keeps the type of a string literal: with (c.update order :id f), K is "id".
+		for i, part in parts do
+			local form = declaredAt(i)
+			if form and isForm(form, "|") and generics[form.items[2].value] and form.items[3] and form.items[3].kind == "string"
+				and shape(part) == "string" then
+				found[form.items[2].value] = { text = unmarked(emit(part, env)) }
+			end
+		end
 		-- Nothing says what an accumulator that starts as {} or [] will hold, so it is `any`.
 		local empty: {[number]: boolean} = {}
 		for i, part in parts do
@@ -1637,14 +1645,21 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		-- A type function cannot tell anything of a type that Luau does not know yet.
 		local vague: {[number]: boolean} = {}
+		-- With `any`, a type function gives `any`, whatever the function beside it gives.
+		-- Luau has no type for (or x 1) where x is `any`, and cannot pass it to a type function.
+		local untyped = false
 		if signature.result and isForm(signature.result, "of") then
 			for i, part in parts do
 				local form = declaredAt(i)
 				vague[i] = if form and generics[form.value] and part.kind ~= "vector" and part.kind ~= "map"
 					and loose(part, env) then true else nil
+				local binding = if part.kind == "symbol" then env[part.value] else nil
+				untyped = untyped or vague[i] == true or (binding ~= nil and binding.declared == "any")
+					or (isForm(part, "::") and token(part.items[3], "any"))
 			end
 		end
-		if not next(literalAt) and not next(paths) and not next(empty) and not next(typed_) and not next(vague) then
+		if not next(literalAt) and not next(paths) and not next(empty) and not next(typed_) and not next(vague)
+			and not untyped then
 			return nil
 		end
 
@@ -1807,6 +1822,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				codes[i] = emit(parts[i], env)
 				for param in texts do
 					parameterTypes[param] = nil
+				end
+			end
+			for i in if untyped then parts else {} do
+				local form = declaredAt(i)
+				if form and isForm(form, "->") then
+					codes[i] = "(" .. codes[i] .. " :: any)"
 				end
 			end
 		end

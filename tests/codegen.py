@@ -3094,7 +3094,9 @@ class CodegenTests(unittest.TestCase):
                     return answer({"resultType": "input_required", "inputRequests": {}})
                 if params["name"] == "later":
                     options["later"] = message["id"]
-                    return handler.send(200, "id: 6\nretry: 10\ndata:\n\n", kind="text/event-stream")
+                    return handler.send(200, f"id: 6\nretry: {arguments.get('wait', 10)}\ndata:\n\n", kind="text/event-stream")
+                if params["name"] == "own-error":
+                    return answer(error={"code": -32020, "message": "mine"})
                 place = given["mcp-param-place"] or ""
                 if place.startswith("=?base64?"):
                     place = base64.b64decode(place[9:-2]).decode()
@@ -3233,6 +3235,25 @@ class CodegenTests(unittest.TestCase):
                     "tools/call", "server/discover", "initialize", "notifications/initialized", "tools/call", "tools/call", "DELETE",
                 ])
                 self.assertEqual({headers.get("mcp-protocol-version") for _, _, headers in seen[2:9]}, {"2025-06-18"})
+
+                # An error of the tool's own with the number of a missing header does not call the tool again, and
+                # the time that a server asks to wait is part of the time for the answer.
+                (self.directory / "main.taro").write_text(textwrap.dedent(f"""\
+                    (local mcp (require :@taro/mcp))
+                    (mcp.with-client {{:url "{url}" :timeout 0.5}}
+                      (fn [client]
+                        (print (pcall client.call-tool :own-error))
+                        (local started (os.clock))
+                        (print (pcall client.call-tool :later {{:wait 4000}}))
+                        (print (< (- (os.clock) started) 2))))
+                """))
+                seen.clear()
+                self.assertEqual(run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout.splitlines(), [
+                    "false the MCP server refused tools/call: mine",
+                    f"false the MCP server {shown} did not answer in 0.5 seconds",
+                    "true",
+                ])
+                self.assertEqual([method or http for http, method, _ in seen][3:], ["tools/call", "tools/call", "DELETE"])
 
     def api_server(self, answers):
         # An HTTP server that notes each request and gives the answer for its path: a status, a type and a text.

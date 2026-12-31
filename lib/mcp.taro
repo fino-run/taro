@@ -251,6 +251,9 @@ wait \"$last\"
   (each [name value (pairs (:: (or server.headers {}) {[string] string}))]
     (tset fixed (string.lower name) value))
 
+  (fn expired [] -> never
+    (error (.. "the MCP server " shown " did not answer in " (tostring seconds) " seconds") 0))
+
   (fn send [method: string era: Era deadline: number headers: {[string] any} body: string?] -> any
     (each [name value (pairs fixed)] (tset headers name value))
     (when era.version (set headers.mcp-protocol-version era.version))
@@ -260,8 +263,7 @@ wait \"$last\"
       (within deadline (fn []
                          (local (ok given) (pcall http.request {:url server.url : method :headers (:: headers any) : body}))
                          (if ok given (:: {:problem (. (string.split (tostring given) "\n") 1)} any)))))
-    (when late
-      (error (.. "the MCP server " shown " did not answer in " (tostring seconds) " seconds") 0))
+    (when late (expired))
     (when answer.problem
       (error (.. "cannot reach the MCP server " shown ": " answer.problem) 0))
     answer)
@@ -291,7 +293,8 @@ wait \"$last\"
       ; An older server can end a stream early and give the rest to a client that asks again.
       (set more (and (= nil answer) got.ok last (not era.modern)))
       (when more
-        (task.wait (/ wait 1000))
+        (task.wait (math.max 0 (math.min (/ wait 1000) (- deadline (os.clock)))))
+        (when (>= (os.clock) deadline) (expired))
         (set got (send "GET" era deadline {:last-event-id last} nil))))
     (local session got.headers.mcp-session-id)
     (local text (tostring (string.match got.body "^%s*(.-)%s*$")))
@@ -430,10 +433,14 @@ wait \"$last\"
   (fn call-tool [name: string args: (| {[string] any} nil)] -> Reply
     (local given: any (or args {}))
     (var answer (request "tools/call" {: name :arguments given} (headers-for name given)))
-    ; The server wants fields of the arguments in headers, and the list of its tools says which.
-    (when (and answer.error (= answer.error.code -32020))
+    ; The server wants fields of the arguments in headers, and the list of its tools says which. In
+    ; the protocol of 2026-07-28 it says so before it runs the tool. In an older one, or over a pipe,
+    ; the number can be an error of the tool itself, which may have run.
+    (when (and era.modern server.url answer.error (= answer.error.code -32020))
       (list-tools)
-      (set answer (request "tools/call" {: name :arguments given} (headers-for name given))))
+      (local headers (headers-for name given))
+      (when (> (# headers) 0)
+        (set answer (request "tools/call" {: name :arguments given} headers))))
     (local result (result-of "tools/call" answer))
     (local content: [any] (or result.content []))
     {:text (text-of content) : content :structured result.structuredContent :failed (= result.isError true)})

@@ -100,6 +100,10 @@ local special: {[string]: boolean} = {}
 for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type macro macros macrodebug import-macros quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
 	special[name] = true
 end
+-- Functions of Luau that give no value.
+local givesNothing: {[string]: boolean} = {
+	print = true, warn = true, ["table.insert"] = true, ["table.sort"] = true, ["table.clear"] = true,
+}
 -- Statement forms that need a function body when they appear inside an expression.
 local blockForms: {[string]: boolean} = {}
 -- Types whose Taro and Luau spellings are the same.
@@ -998,8 +1002,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- `header` is "function", "local function f" or "function t.f"; a method header binds self.
-	-- With the `check` option: whether the last form prints in one of its branches. As the value of
-	-- a script, or of a function with no declared result, the branch that calls print would return
+	-- With the `check` option: whether the last form calls print, or the like, in one of its branches.
+	-- As the value of a script, or of a function with no declared result, that branch would return
 	-- no value, beside others that return one, which Luau rejects. Such a form is a statement.
 	local function endsByPrinting(items: {Node}, start: number, env: Env): boolean
 		local function prints(node: Node?): boolean
@@ -1007,7 +1011,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return false
 			end
 			local op, parts = node.items[1].value, node.items
-			if (op == "print" or op == "warn") and not env[op] then
+			if givesNothing[op] and not env[op:match("^[^.]+") or op] then
 				return true
 			elseif op == "do" or op == "let" or op == "when" then
 				return prints(parts[#parts])
@@ -1022,7 +1026,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return false
 		end
 		local last = if #items >= start then items[#items] else nil
-		return check and last ~= nil and not isForm(last, "print") and not isForm(last, "warn") and prints(last)
+		return check and last ~= nil and not (last.items[1] and givesNothing[last.items[1].value]) and prints(last)
 	end
 
 	local function fn(node: Node, env: Env, header: string, generics: string, named: boolean, method: boolean,

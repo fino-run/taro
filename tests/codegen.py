@@ -493,6 +493,48 @@ class CodegenTests(unittest.TestCase):
             target.write_text(textwrap.dedent(types) + f"(print {call})\n")
             self.assertEqual(self.check(target), [f"7:8: TypeError: {message}"], call)
 
+    def test_schemas(self):
+        # defschema's type is what the type-alias would be, in this file and in others (#226).
+        (self.directory / "shop.taro").write_text(textwrap.dedent("""
+            (import-macros {: defschema} :@taro/schema)
+            (defschema Item {:sku string :qty (where int {:min 1})})
+            (defschema Tree {:value number :kids [Tree]})
+            {: Item : Tree}
+        """))
+        source = textwrap.dedent("""
+            (import-macros {: defschema} :@taro/schema)
+            (local s (require :@taro/schema))
+            (local shop (require "./shop"))
+            (defschema Order {:status (| :open :paid) :items [shop.Item] :note string?})
+            (defschema Shape (| {:kind :dot} {:kind :line :to number}))
+            (fn total [o: Order] -> number (accumulate [n 0 _ i (ipairs o.items)] (+ n i.qty)))
+            (fn depth [t: shop.Tree] -> number (+ 1 (accumulate [n 0 _ k (ipairs t.kids)] (math.max n (depth k)))))
+            (local raw: any {:status "open" :items [{:sku "pen" :qty 2}]})
+            (print (total (s.check Order raw)) (depth (s.check shop.Tree {:value 1 :kids [{:value 2 :kids []}]})))
+            (print (case (s.check Shape {:kind "line" :to 3}) {:kind :line : to} to _ 0))
+            (local made: Order {:status :paid :items [{:sku "ink" :qty 1}]})
+            (print (s.valid? Order made))
+        """)
+        target = self.directory / "main.taro"
+        target.write_text(source)
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(), ["2", "2", "3", "true"])
+        for line, message in [
+            ("(print (. (s.check Order raw) :itms))", "Key 'itms' not found in table 'Order'"),
+            ("(print (string.upper (. (s.check Order raw) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
+        ]:
+            target.write_text(source + line + "\n")
+            self.assertEqual([m.split("TypeError: ")[1] for m in self.check(target)], [message])
+        for schema, message in [
+            ("(where boolean {:min 1})", "the option :min does not apply to boolean"),
+            ("(where int {:mn 1})", "unknown schema option :mn"),
+            ("{1 int}", "a schema has field names or one [key] entry"),
+            ("(f 1)", "not a schema: (f 1)"),
+        ]:
+            target.write_text(f"(import-macros {{: defschema}} :@taro/schema) (defschema X {schema})")
+            result = run("lune", "run", str(ROOT / "cli.luau"), str(target), check=False)
+            self.assertIn(message, result.stdout + result.stderr)
+
     def check(self, path):
         lines = run("lune", "run", str(ROOT / "cli.luau"), "check", str(path), check=False).stderr.splitlines()
         return sorted({line.removeprefix(str(path) + ":") for line in lines if "Unused: " not in line})

@@ -1,6 +1,6 @@
 // A `taro repl --json` session: a request and a reply on each line. Kept apart from the VS Code
 // API so it can be tested with plain Node. docs/reference.md describes the protocol.
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { split, startError } = require("./run");
 
 const windows = process.platform === "win32";
@@ -15,7 +15,8 @@ class Session {
     /** @type {Map<number, {resolve: (reply: any) => void, reject: (error: Error) => void}>} */
     this.waiting = new Map();
     this.requests = 0;
-    this.closed = false;
+    this.closed = false; // takes no more requests
+    this.ended = false; // no process is left
     this.child = spawn(executable, [...args, "repl", "--json"], {
       cwd: options.cwd,
       windowsHide: true,
@@ -34,6 +35,7 @@ class Session {
     });
     this.child.on("error", (error) => this.end(startError(executable, error)));
     this.child.on("close", (code, signal) => {
+      this.ended = true;
       const message = Buffer.concat(stderr).toString("utf8").trim();
       this.end(new Error(message || `the Taro session ended with ${signal ?? `code ${code}`}`));
     });
@@ -82,12 +84,15 @@ class Session {
   dispose() {
     this.end(new Error("the Taro session was stopped"));
     const { pid } = this.child;
-    if (pid === undefined || this.child.exitCode !== null || this.child.signalCode !== null) {
+    if (pid === undefined || this.ended) {
       return;
     }
-    // The command can be a launcher that runs Taro as a child, so end that too.
+    // The command can be a launcher that runs Taro as a child, so end that too. This also runs
+    // as VS Code closes, so it does not wait for an event.
     if (windows) {
-      spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true }).on("error", () => this.child.kill());
+      if (spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true }).error) {
+        this.child.kill();
+      }
       return;
     }
     try {

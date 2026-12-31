@@ -30,14 +30,18 @@ function registerEvaluation(context, output, directoryOf) {
     }
   }
 
+  /** `text` on one line, cut to a length that can be read. */
+  function brief(text) {
+    const line = text.slice(0, 2 * shownLength).replace(/\s+/g, " ");
+    return line.length > shownLength ? `${line.slice(0, shownLength)}…` : line;
+  }
+
   function show(editor, position, kind, text) {
     clear(editor);
-    const line = text.replace(/\s+/g, " ");
-    const contentText = line.length > shownLength ? `${line.slice(0, shownLength)}…` : line;
     editor.setDecorations(decorations[kind], [{
       range: new vscode.Range(position, position),
       hoverMessage: new vscode.MarkdownString().appendCodeblock(text, "text"),
-      renderOptions: { after: { contentText } },
+      renderOptions: { after: { contentText: brief(text) } },
     }]);
   }
 
@@ -79,7 +83,11 @@ function registerEvaluation(context, output, directoryOf) {
       if (reply.error) {
         const { message, file, line, column } = reply.error;
         kind = "error";
-        if (line !== undefined && file === (name ?? "repl") && line <= document.lineCount) {
+        // Without a name, the line can be of another document.
+        const inDocument = name === undefined
+          ? file === "repl" && line > range.start.line && line <= range.end.line + 1
+          : file === name && line <= document.lineCount;
+        if (inDocument) {
           position = document.lineAt(line - 1).range.end;
         }
         const place = [file, line, column].filter((part) => part !== undefined);
@@ -97,7 +105,7 @@ function registerEvaluation(context, output, directoryOf) {
     }
     output.appendLine(text);
     // Also in the status bar, since the place after the code can be out of view.
-    vscode.window.setStatusBarMessage(`Taro: ${text.split("\n", 1)[0]}`, 5000);
+    vscode.window.setStatusBarMessage(`Taro: ${brief(text)}`, 5000);
     if (document.version === version) {
       show(editor, position, kind, text);
     }

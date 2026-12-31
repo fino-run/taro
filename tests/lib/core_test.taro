@@ -158,6 +158,8 @@
   (assert-eq [[] []] [(c.rest []) (c.butlast [])])
   (assert-eq [[1 2] [] [] [1 2 3 4]] (icollect [_ n (ipairs [2 0 -1 9])] (c.take n xs)))
   (assert-eq [[3 4] [1 2 3 4] [1 2 3 4] []] (icollect [_ n (ipairs [2 0 -1 9])] (c.drop n xs)))
+  (assert-eq [[1] [2 3 4]] [(c.take 1.5 xs) (c.drop 1.5 xs)])
+  (assert-eq [[] [1 2 3 4]] [(c.take .nan xs) (c.drop .nan xs)])
   (assert-eq [1 2] (c.take-while #(< $ 3) xs))
   (assert-eq [3 4] (c.drop-while #(< $ 3) xs))
   (assert-eq [[] xs xs []]
@@ -200,6 +202,7 @@
              (c.index-by #$.k [{:k "a" :n 1} {:k "a" :n 2} {:k "b" :n 3}]))
   (assert-eq {:a 1 :b 2} (c.zipmap ["a" "b" "c"] [1 2]))
   (fails-with "index-by: NaN cannot be a key" c.index-by c.identity [.nan])
+  (fails-with "update-keys: NaN cannot be a key" c.update-keys {:a 1} #.nan)
   (fails-with "zipmap: NaN cannot be a key" c.zipmap [.nan] [1]))
 
 (deftest changing-tables

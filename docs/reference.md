@@ -453,7 +453,7 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 
 `(fcollect [i 1 n] ...)` gives a range, and `string.upper`, `table.find`, `math.max` and the others are Luau's.
 
-A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, `assoc-in`, `update`, `update-in`, `index-by`, `zipmap` and `invert` raise an error such as `frequencies: NaN cannot be a key` for one.
+A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, `assoc-in`, `update`, `update-in`, `update-keys`, `index-by`, `zipmap` and `invert` raise an error such as `frequencies: NaN cannot be a key` for one.
 
 `check` follows the type of a record through `assoc`, `dissoc`, `select-keys`, `update`, `merge`, `get-in`, `assoc-in` and `update-in`:
 

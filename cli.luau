@@ -406,6 +406,7 @@ local function requireFrom(from: string): (string) -> any
 		if path == false then
 			return require(required)
 		end
+		local path = modulePath(from, required)
 		if not path then
 			error(("%s: cannot find module %s"):format(from, required), 2)
 		end

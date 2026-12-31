@@ -467,7 +467,7 @@ print(best((function(__taro_arg1: typeof(words[1]))
 end), words))
 ```
 
-This needs an argument whose type Luau knows at the call: an annotated name, a literal, or a call or operator on those. A parameter stays without a type when it follows only from an empty table, a table that a loop fills, or an unannotated parameter. See [Writing code that passes `check`](#writing-code-that-passes-check).
+This needs arguments whose types Luau knows at the call: a local or parameter with a type, a literal, a call of a function with a declared result, or an operator on those. A `var`, an empty table, a table that a loop fills and an unannotated parameter do not say enough. Neither does the initial value of an accumulator that changes its type, as in `(c.reduce #(tostring $1) 0 xs)`. A function literal gets types for all its parameters or for none. See [Writing code that passes `check`](#writing-code-that-passes-check).
 
 A named function keeps its docstring as `---` comment lines above the generated function, where Luau tooling shows them as documentation. Lines after the first lose the indentation they share. An anonymous function's docstring is dropped, and a body that is only a string returns it.
 

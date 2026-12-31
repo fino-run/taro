@@ -549,6 +549,43 @@ class CodegenTests(unittest.TestCase):
         """).lstrip())
         self.assertIn("1 function, 1 passed, 0 failed, 0 skipped; seed 7", self.auto("--seed", "7", "--match", "width", "stats.taro")[1])
 
+    def test_auto_error_after_a_caught_one(self):
+        # Only the error that leaves the function counts as its own (#211).
+        (self.directory / "caught.taro").write_text(textwrap.dedent("""
+            (local bad: any "bad")
+            (fn a [x: number] -> number (pcall error "") (+ x bad))
+            (fn b [x: number] -> number (xpcall #(error "") #$) (+ x bad))
+            (fn c [x: number] -> number (coroutine.resume (coroutine.create #(error ""))) (+ x bad))
+            (fn d [x: number] -> number (let [(ok e) (pcall error "no")] (error e 0)))
+            {: a : b : c : d}
+        """))
+        code, output = self.auto("caught.taro")
+        self.assertEqual((code, re.findall(r"\((\w) 0\)\n  \S+ attempt to perform arithmetic", output)), (1, ["a", "b", "c"]))
+        self.assertIn("4 functions, 1 passed, 3 failed, 0 skipped", output)
+
+    def test_auto_type_names(self):
+        # A name for a type means the same in each function that takes it (#211).
+        (self.directory / "names.taro").write_text(textwrap.dedent("""
+            (type-alias Callback (-> [number] number))
+            (type-alias Endless (-> [number] Endless))
+            (type-alias Held {:n number :f Callback})
+            (fn a [f: Callback] -> number (f 1))
+            (fn b [f: Callback] -> number (f 2))
+            (fn c [f: Callback?] -> number (if f (f 3) 0))
+            (fn d [f: Endless] -> number (f 1) 1)
+            (fn e [f: Endless] -> number (f 1) 1)
+            (fn f [t: Held] -> number t.n)
+            (fn g [t: Held] -> number t.n)
+            {: a : b : c : d : e : f : g}
+        """))
+        self.assertEqual(self.auto("names.taro"), (0, textwrap.dedent("""
+            skipped names.taro: d takes a function that gives itself
+            skipped names.taro: e takes a function that gives itself
+            skipped names.taro: f takes a table that holds functions
+            skipped names.taro: g takes a table that holds functions
+            3 functions, 3 passed, 0 failed, 4 skipped; seed 1
+        """).lstrip()))
+
     def test_auto_reaches_nothing(self):
         # Each function tries to write a file with fixed text, so that a gap here does no harm.
         made = self.directory / "made"

@@ -95,10 +95,15 @@ local function casesOf(path: string, text: string, host: Host): ({Case}, {Skippe
 		end
 		-- Made once, before its form is read, since a type can hold itself.
 		local key = name .. (if given then " given" else "")
-		if #args == 0 and source.made[key] then
-			return { kind = "ref", schema = source.made[key] }
+		-- A function is made for the call, so it cannot be behind a name.
+		local function shapeOf(schema: any): Shape
+			return if schema.node.kind == "function" then schema.node else { kind = "ref", schema = schema }
 		end
-		local made: any = { name = name, node = { kind = "any" }, fits = function()
+		if #args == 0 and source.made[key] then
+			source.made[key].inside = source.made[key].open
+			return shapeOf(source.made[key])
+		end
+		local made: any = { name = name, open = true, node = { kind = "any" }, fits = function()
 			return false
 		end }
 		if #args == 0 then
@@ -109,8 +114,11 @@ local function casesOf(path: string, text: string, host: Host): ({Case}, {Skippe
 			bound[generic] = args[i] or { kind = "any" }
 		end
 		made.node = shapes.of(alias.form, source, bound, given)
-		-- A function is made for the call, so it cannot be behind a name.
-		return if made.node.kind == "function" then made.node else { kind = "ref", schema = made }
+		made.open = false
+		if made.inside and made.node.kind == "function" then
+			unknown("takes a function that gives itself")
+		end
+		return shapeOf(made)
 	end
 
 	-- A shape inside another, where an argument has no functions.
@@ -205,6 +213,17 @@ local function casesOf(path: string, text: string, host: Host): ({Case}, {Skippe
 		return unknown("takes a type written with " .. op)
 	end
 
+	-- Calls `f`. A type that it could not read leaves no part of itself behind.
+	local function whole(f: (...any) -> any, ...: any): (boolean, any)
+		local ok, result = pcall(f, ...)
+		if not ok then
+			for _, source in sources do
+				table.clear(source.made)
+			end
+		end
+		return ok, result
+	end
+
 	local cases: {Case}, skipped: {Skipped} = {}, {}
 	local signatures = Signatures.ofModule(forms)
 	local names: {string} = {}
@@ -214,7 +233,7 @@ local function casesOf(path: string, text: string, host: Host): ({Case}, {Skippe
 	table.sort(names)
 	for _, name in names do
 		local signature = signatures[name]
-		local ok, problem = pcall(function()
+		local ok, problem = whole(function(): ()
 			-- A type parameter is a few whole numbers and NaN in arguments, so that some are
 			-- equal, and anything in results.
 			local arguments: {[string]: Shape}, results: {[string]: Shape} = {}, {}
@@ -238,7 +257,7 @@ local function casesOf(path: string, text: string, host: Host): ({Case}, {Skippe
 			if result then
 				local all: {Shape} = {}
 				for _, item in if isValues(result) then table.move(result.items, 2, #result.items, 1, {}) else { result } do
-					local known, shape = pcall(shapes.of, item, sources[path], results, false)
+					local known, shape = whole(shapes.of, item, sources[path], results, false)
 					-- A type that only the type checker can work out, such as (of Keys T), is not checked.
 					-- Then nothing says what its type parameters can be either.
 					if not known and mentions(item, signature.generics) then

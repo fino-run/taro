@@ -901,6 +901,7 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 | `[number]` | `{number}` |
 | `(\| [number] nil)` | `({number} \| nil)` |
 | `{:label string :values [number]}` | `{label: string, values: {number}}` |
+| `{"$ref" string}` | `{["$ref"]: string}` |
 | `{[string] number}` | `{[string]: number}` |
 | `"circle"`, `:circle` | `"circle"` (singleton type) |
 | `(\| number string)` | `(number \| string)` |

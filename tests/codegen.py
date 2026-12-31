@@ -382,6 +382,9 @@ class CodegenTests(unittest.TestCase):
             (type-alias Tagged {:name string :tag string?})
             (local tagged: [Tagged] [{:name "a"}])
             (fn has<T> [same: (-> [T T] any) xs: [T] x: T] (same (. xs 1) x))
+            (type-alias Light (| :red :green))
+            (fn seconds [light: Light] -> number (case light :red 20 :green 30))
+            (print (. (lib.map-with-index #(+ (seconds $1) $2) [:red :green]) 2))
             (print (has #(= $1.name $2.name) tagged {:name "a" :tag "new"}))
             (fn any-of [xs] (lib.pick #$ xs))
             (print (# (any-of [1 false 2])))
@@ -393,7 +396,7 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", str(ROOT / "cli.luau"), "check", folder.name, check=False)
         self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ""))
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(Path(folder.name, "main.taro"))).stdout.split(),
-                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "ink", "0", "pen", "1", "1", "7", "true", "0", "5", "1", "1", "true", "2"])
+                         ["7", "penink", "1", "0", "a:2", "3", "5", "14", "1", "2", "ink", "0", "pen", "1", "1", "7", "true", "0", "5", "1", "1", "32", "true", "2"])
         # An argument saved to a name for its type does not add a local to a long body.
         long = Path(folder.name, "long.taro")
         long.write_text('(local lib (require "./lib"))\n(fn load [] [1])\n'

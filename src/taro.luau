@@ -1360,8 +1360,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			local code = if binding and settled(node, env) then unmarked(symbol(node, env)) else ""
 			return if code:match("^[%a_][%w_.]*$") then { path = code } else nil
 		elseif node.kind == "vector" and settled(node, env) then
-			local item = shape(node.items[1])
-			return if item == "number" or item == "string" then { item = { text = item } } else nil
+			return if shape(node.items[1]) == "number" then { item = { text = "number" } } else nil
 		elseif isForm(node, "->") or isForm(node, "->>") then
 			return if #node.items > 1 then describe(threaded(node), env) else nil
 		end

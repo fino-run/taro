@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -3011,15 +3012,25 @@ class CodegenTests(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             def answer(handler):
                 body = handler.rfile.read(int(handler.headers.get("content-length", 0))).decode()
-                # Lune sends the whole address in the request line.
-                target = re.sub(r"^http://[^/]*", "", handler.path)
+                # The path alone: a whole address here is for a proxy, and servers in Python answer 404 to it.
+                target = handler.path
                 seen.append((handler.command, target, handler.headers.get("content-type"), body, handler.headers))
                 status, kind, text = answers.get(target.split("?")[0], (200, "application/json; charset=utf-8", "{}"))
                 handler.send_response(status)
                 handler.send_header("Content-Type", kind)
-                handler.send_header("Content-Length", str(len(text.encode())))
+                if status == 302:
+                    handler.send_header("Location", "https://example.com/")
+                if "chunks" not in target:
+                    handler.send_header("Content-Length", str(len(text.encode())))
+                    handler.end_headers()
+                    handler.wfile.write(text.encode())
+                    return
+                handler.send_header("Transfer-Encoding", "chunked")
                 handler.end_headers()
-                handler.wfile.write(text.encode())
+                for at in range(0, len(text), 5):
+                    handler.wfile.write(b"5;x=y\r\n" + text[at:at + 5].encode() + b"\r\n")
+                    handler.wfile.flush()
+                handler.wfile.write(b"0\r\n\r\n")
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
 
@@ -3072,6 +3083,7 @@ class CodegenTests(unittest.TestCase):
                     param("page", "query", {"type": "object", "properties": {"size": number}}), param("Accept", "header", text)]}},
                 "/files/{path}/variables/{name}": {"put": {"requestBody": body({"type": "object", "required": ["name"], "properties": {"name": text, "lines": texts}}),
                                                            "parameters": [param("path", "path", text), param("name", "path", text)], "responses": answer({})}},
+                "/files/{id}": {"get": {"operationId": "read_file_files__id__get", "parameters": [param("id", "path", number)], "responses": answer({})}},
                 "/files/raw": {"post": {"requestBody": body(text, "text/plain"), "responses": {"200": {"description": "", "content": {"text/plain": {}}}}}},
                 "/files/form": {"post": {"requestBody": body({"type": "object", "properties": {"a": text, "list": texts, "deep": {
                     "type": "object", "properties": {"b": number}}}}, "application/x-www-form-urlencoded"), "responses": answer({})}},
@@ -3088,7 +3100,7 @@ class CodegenTests(unittest.TestCase):
         description = self.api_description()
         (self.directory / "api.json").write_text(json.dumps(description))
         self.assertEqual(taro("add", "api", "lib/test", "api.json").stdout,
-                         "lib/test: 2 modules, 7 functions\nleft out: POST /files/upload: a form with files\n")
+                         "lib/test: 2 modules, 8 functions\nleft out: POST /files/upload: a form with files\n")
         module = self.directory / "lib/test/issue-tracker.taro"
         text = module.read_text()
         for part in [
@@ -3103,6 +3115,7 @@ class CodegenTests(unittest.TestCase):
             '  "Deprecated."\n', "-> (& nil (of s.Exact DeleteArgs A unknown))",
         ]:
             self.assertIn(part, text)
+        self.assertIn("(fn M.read_file<A>", (self.directory / "lib/test/files.taro").read_text())
         self.assertEqual(taro("fmt", "--check", "lib/test").stdout, "")
 
         url, seen = self.api_server({
@@ -3131,7 +3144,7 @@ class CodegenTests(unittest.TestCase):
             (print (pcall (fn [] (issues.get site {{:id 2}}))))
             (print (pcall (fn [] (issues.get site {{:id 3}}))))
             (print (pcall (fn [] (issues.get site (:: {{}} any)))))
-            (print (string.match (tostring (select 2 (pcall (fn [] (issues.get (api.client {{:url "http://127.0.0.1:1"}}) {{:id 1}}))))) "^.-issue.tracker.get: ."))
+            (print (string.match (tostring (select 2 (pcall (fn [] (issues.get (api.client {{:url "http://127.0.0.1:1"}}) {{:id 1}}))))) "^.-issue.tracker.get: "))
         """))
         self.assertEqual(self.check(target), [])
         self.assertEqual(taro("main.taro").stdout.splitlines(), [
@@ -3139,7 +3152,7 @@ class CodegenTests(unittest.TestCase):
             "false main.taro:14:22: issue-tracker.get: 404 Not Found: No such issue",
             "false main.taro:15:22: issue-tracker.get: 500 Internal Server Error: <p>down</p>",
             "false main.taro:16:22: issue-tracker.get: missing id",
-            "main.taro:17:56: issue-tracker.get: C",
+            "main.taro:17:56: issue-tracker.get: ",
         ])
         self.assertEqual([(method, path, kind, json.loads(body) if kind == "application/json" else body) for method, path, kind, body, _ in seen], [
             ("GET", "/v1/issues/1", None, ""),
@@ -3171,9 +3184,9 @@ class CodegenTests(unittest.TestCase):
         target.unlink()
 
         # Without a description, it reads the same one and shows what changed.
-        self.assertEqual(taro("add", "api", "lib/test").stdout.splitlines()[0], "lib/test: 2 modules, 7 functions, no changes")
+        self.assertEqual(taro("add", "api", "lib/test").stdout.splitlines()[0], "lib/test: 2 modules, 8 functions, no changes")
         description["components"]["schemas"]["Issue"]["properties"]["votes"] = {"type": "integer"}
-        del description["paths"]["/files/form"], description["paths"]["/files/raw"], description["paths"]["/files/{path}/variables/{name}"]
+        del description["paths"]["/files/form"], description["paths"]["/files/raw"], description["paths"]["/files/{path}/variables/{name}"], description["paths"]["/files/{id}"]
         description["paths"]["/people"] = {"get": {"responses": {}}}
         (self.directory / "api.json").write_text(json.dumps(description))
         lines = taro("add", "api", "lib/test").stdout.splitlines()
@@ -3227,6 +3240,49 @@ class CodegenTests(unittest.TestCase):
                 result = taro("add", "api", *args, check=False)
                 self.assertEqual((result.returncode, result.stderr), (1, f"taro add api: {message}\n"))
         self.assertEqual((self.directory / "mine/pets.taro").read_text(), "(local x 1)\n")
+
+    def test_http_answers(self):
+        # Requests without TLS go over a socket.
+        url, seen = self.api_server({
+            "/chunks": (200, "text/plain", "0\r\n\r\n" * 4), "/long": (200, "text/plain", "é" * 200000),
+            "/moved": (302, "text/plain", ""), "/none": (204, "text/plain", ""),
+        })
+        closed = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+        port = closed.server_port
+        closed.server_close()
+        cut = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(cut.close)
+
+        def end_early():
+            for text in [b"", b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 200 OK\r\nA: b\r\n\r\nall"]:
+                connection = cut.accept()[0]
+                connection.recv(4096)
+                connection.sendall(text)
+                connection.close()
+
+        threading.Thread(target=end_early, daemon=True).start()
+        source = f"""
+            (local http (require :@taro/http))
+            (fn get [url: string]
+              (local (ok answer: any) (pcall http.request (:: {{: url :method "GET" :headers {{:x-a "b"}}}} any)))
+              (if ok (print answer.status answer.ok answer.message (# answer.body)) (print (. (string.split (tostring answer) "\\n") 1))))
+            (get "{url}/chunks?a=b#c")
+            (get "{url}/long")
+            (get "{url}/moved")
+            (get "{url}/none")
+            (get "{url}")
+            (get "http://127.0.0.1:{port}/")
+            (for [_ 1 3] (get "http://127.0.0.1:{cut.getsockname()[1]}/"))
+            (print (pcall http.request (:: {{:url "{url}" :method "GET" :headers {{:a "b\r\nc: d"}}}} any)))
+        """
+        target = self.directory / "main.taro"
+        target.write_text(source)
+        self.assertEqual(self.check(target), [])
+        lines = run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout.splitlines()
+        self.assertEqual(lines[:5], ["200 true OK 20", "200 true OK 400000", "302 false Found to https://example.com/ 0", "204 true No Content 0", "200 true OK 2"])
+        self.assertIn("refused", lines[5])
+        self.assertEqual(lines[6:], ["the connection ended before the answer did"] * 2 + ["200 true OK 3", "false the header a has a line break"])
+        self.assertEqual([path for _, path, *_ in seen], ["/chunks?a=b", "/long", "/moved", "/none", "/"])
 
     def test_type_errors(self):
         for program in [

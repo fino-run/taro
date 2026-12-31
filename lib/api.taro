@@ -4,6 +4,7 @@
 (local net (require :@lune/net))
 (local serde (require :@lune/serde))
 (local s (require :@taro/schema))
+(local http (require :@taro/http))
 
 ; The address that the paths of an API follow, and headers to send with each request, such as
 ; authorization.
@@ -128,16 +129,13 @@ server answers, nil where the answer is empty. Raises an error for a status that
                     (each [_ key (ipairs keys)] (nested key (. content key) found))
                     (table.concat found "&"))
                   (tostring content))))
-  (local (sent answer) (pcall net.request (:: {:url (.. api.url path (query-of endpoint args)) :method endpoint.method
-                                               : headers : body} any)))
+  (local (sent answer) (pcall http.request {:url (.. api.url path (query-of endpoint args)) :method endpoint.method : headers : body}))
   (when (not sent)
     (fail (. (string.split (tostring answer) "\n") 1)))
-  (when (or (< answer.statusCode 200) (> answer.statusCode 299))
+  (when (not answer.ok)
     (local why (reason answer.body))
-    (fail (.. (tostring answer.statusCode) " " answer.statusMessage (if (= why "") "" (.. ": " why)))))
-  (local kind (or (accumulate [found nil name value (pairs (:: answer.headers {[string] any})) &until found]
-                    (if (= (string.lower name) "content-type") (string.lower (tostring value)) nil))
-                  ""))
+    (fail (.. (tostring answer.status) " " answer.message (if (= why "") "" (.. ": " why)))))
+  (local kind (string.lower (or answer.headers.content-type "")))
   (if (= answer.body "") nil
       (string.find kind "json" 1 true)
       (let [(ok decoded) (pcall serde.decode :json answer.body)]

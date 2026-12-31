@@ -727,7 +727,7 @@ main.taro:7:1: TypeError: unknown field :lables; did you mean :labels?
 ```
 
 - **Modules** are the description's tags, such as `code-scanning.taro`. An endpoint without a tag is in the module of the first part of its path that is not a version. Luau 0.749 checks a module of 200 functions, and gives up on one of 400.
-- **Functions** have the names of the description, `operationId`, without the module's name in front: `issues/create` is `issues.create`. An endpoint without one is named after its method and path, as in `get-users-by-id`.
+- **Functions** have the names of the description, `operationId`, without the module's name in front: `issues/create` is `issues.create`. The path and method that FastAPI adds to a name are left out: `read_item_items__id__get` is `read_item`. An endpoint without a name gets that of its method and path, as in `get-users-by-id`.
 - **Arguments** are one table, for the path, the query, the headers and the fields of a JSON body or a form. A field that only the server sets, `readOnly`, is not among them. The body is a field of its own, `:body`, where it is not a table with named fields, or where one of its names is also in the path or the query.
 - **Results** have the type that the description gives. They are not checked when the program runs, since descriptions are often wrong in small ways: a field that is typed `string` can be `nil`. An answer without a body is `nil`, and one that is not JSON is its text.
 - **Types** can be named by other modules, such as `issues.Issue`, and `issues.CreateArgs` for the arguments of `issues.create`.
@@ -741,7 +741,7 @@ The modules hold no address and no keys. `(api.client options)` takes them:
 | `:url` | The address that the paths of the description follow, such as `https://api.github.com`. The first lines of each module name the servers in the description |
 | `:headers` | Headers to send with each request, such as `authorization` |
 
-Lune follows a redirect and sends it the same headers, also to another host.
+At an `https` address, Lune follows a redirect and sends it the same headers, also to another host. At an `http` one a redirect is an error, and a proxy is not used.
 
 Run `taro add api src/github` again, without the file, to read the same description again. It writes the modules again and shows what differs, as [`taro add mcp`](#mcp-servers) does. It replaces a file only if `taro add api` wrote it, and does not delete the module of a tag that is gone.
 

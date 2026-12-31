@@ -49,6 +49,11 @@ end
 -- its method and path, as get-users-by-id.
 local function nameOf(endpoint: Endpoint, group: string): string
 	local id: string = if type(endpoint.operation.operationId) == "string" then endpoint.operation.operationId else ""
+	-- FastAPI adds the path and the method to the name: read_item_items__id__get.
+	local added = endpoint.path:gsub("[^%w_]", "_") .. "_" .. endpoint.method
+	if #id > #added and id:sub(-#added) == added then
+		id = id:sub(1, -#added - 1)
+	end
 	local name: string
 	if id:match("%w") then
 		name = id

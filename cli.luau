@@ -1,6 +1,5 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
-local net = require("@lune/net")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
@@ -909,10 +908,12 @@ if command == "add" and addsApi then
 	end
 	local text: string
 	if (from :: string):match("^https?://") then
-		local reached, answer = pcall(net.request, from :: string)
+		local reached, answer = pcall(function(): any
+			return requireFrom("taro add api")("@taro/http").request({ url = from :: string, method = "GET", headers = {} })
+		end)
 		if not reached or not answer.ok then
 			refuse(("cannot get %s: %s"):format(from :: string,
-				if reached then answer.statusCode .. " " .. answer.statusMessage else tostring(answer):split("\n")[1]))
+				if reached then answer.status .. " " .. answer.message else tostring(answer):split("\n")[1]))
 		end
 		text = answer.body
 	elseif fs.isFile(from :: string) then

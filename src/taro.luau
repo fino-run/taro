@@ -46,6 +46,9 @@ export type Options = {
 	-- Globals the host provides beyond Luau's, such as game on Roblox. A module may use these
 	-- and Luau's globals without binding them; any other unbound name is a compile error.
 	globals: {string}?,
+	-- A statement, such as do __taro_step() end, to run at the start of each function and of each turn of a
+	-- loop, for a host that ends code which runs without end.
+	step: string?,
 	-- Emit code for the type checker alone, not to run: a case also compares its tags with the
 	-- type of its value. See tags.luau.
 	check: boolean?,
@@ -392,6 +395,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		error(("%s:%d:%d: %s"):format(path, node.line, node.column, message), 0)
 	end
 
+	-- A body that first runs the host's step, except in a macro or a type function.
+	local function stepped(code: string, scope: Env): string
+		local step = options and options.step
+		return if step and not scope[macroKey] and scope.types ~= typeFunctions.types then step .. (if code == "" then "" else "\n" .. code) else code
+	end
+
 	-- `code` without the source position markers before it.
 	local function unmarked(code: string): string
 		while code:sub(1, 1) == "\1" do
@@ -452,27 +461,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local value = f()
 		hoist = saved
 		return value
-	end
-
-	-- The items of a body, with the forms of each (splice form ...) from items[start] on in its
-	-- place.
-	local function spliced(items: {Node}, start: number): {Node}
-		local result: {Node}? = nil
-		for i = start, #items do
-			if isForm(items[i], "splice") then
-				local target = result or table.move(items, 1, i - 1, 1, {})
-				local inner = spliced(items[i].items, 2)
-				table.move(inner, 2, #inner, #target + 1, target)
-				result = target
-			elseif result then
-				table.insert(result, items[i])
-			end
-		end
-		return result or items
-	end
-
-	local function misplacedSplice(node: Node): never
-		return fail(node, "splice must be at the top level of a file or in a body, such as that of fn, let or do")
 	end
 
 	-- The names that `inferLiterals` has added to the function being compiled. Luau allows a
@@ -1240,7 +1228,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local inner = withPrelude(prelude, body(items, start, scope, resultType ~= "" or not endsByPrinting(items, start, scope)))
 		inferenceNames = outerNames
 		doubted, compared = outerDoubted, outerCompared
-		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, inner)
+		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
 	end
 
 	local comparisons: {[string]: boolean} = { ["="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
@@ -1655,6 +1643,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				found[form.items[2].value] = { text = paths[i] }
 			end
 		end
+		-- (| K "") keeps the type of a string literal: with (c.update order :id f), K is "id".
+		for i, part in parts do
+			local form = declaredAt(i)
+			if form and isForm(form, "|") and generics[form.items[2].value] and form.items[3] and form.items[3].kind == "string"
+				and shape(part) == "string" then
+				found[form.items[2].value] = { text = unmarked(emit(part, env)) }
+			end
+		end
 		-- Nothing says what an accumulator that starts as {} or [] will hold, so it is `any`.
 		local empty: {[number]: boolean} = {}
 		for i, part in parts do
@@ -1694,14 +1690,21 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		-- A type function cannot tell anything of a type that Luau does not know yet.
 		local vague: {[number]: boolean} = {}
+		-- With `any`, a type function gives `any`, whatever the function beside it gives.
+		-- Luau has no type for (or x 1) where x is `any`, and cannot pass it to a type function.
+		local untyped = false
 		if signature.result and isForm(signature.result, "of") then
 			for i, part in parts do
 				local form = declaredAt(i)
 				vague[i] = if form and generics[form.value] and part.kind ~= "vector" and part.kind ~= "map"
 					and loose(part, env) then true else nil
+				local binding = if part.kind == "symbol" then env[part.value] else nil
+				untyped = untyped or vague[i] == true or (binding ~= nil and binding.declared == "any")
+					or (isForm(part, "::") and token(part.items[3], "any"))
 			end
 		end
-		if not next(literalAt) and not next(paths) and not next(empty) and not next(typed_) and not next(vague) then
+		if not next(literalAt) and not next(paths) and not next(empty) and not next(typed_) and not next(vague)
+			and not untyped then
 			return nil
 		end
 
@@ -1864,6 +1867,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				codes[i] = emit(parts[i], env)
 				for param in texts do
 					parameterTypes[param] = nil
+				end
+			end
+			for i in if untyped then parts else {} do
+				local form = declaredAt(i)
+				if form and isForm(form, "->") then
+					codes[i] = "(" .. codes[i] .. " :: any)"
 				end
 			end
 		end
@@ -3071,7 +3080,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			hoist = saved
 			table.insert(lines, "if " .. test .. " then\n\tbreak\nend")
 		end
-		return withPrelude(lines, if inner then inner(scope) else body(node.items, 3, scope, false))
+		return stepped(withPrelude(lines, if inner then inner(scope) else body(node.items, 3, scope, false)), scope)
 	end
 
 	local function forStatement(node: Node, env: Env, inner: ((Env) -> string)?): string

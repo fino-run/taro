@@ -476,6 +476,7 @@ class CodegenTests(unittest.TestCase):
             (print (c.get-in data [:a :c] "none") (. (c.assoc-in data [:a :b] "x") :a :b))
             (local totals (c.reduce #(c.update-in $1 [$2.sku] (fn [n] (+ (or n 0) $2.qty))) {} order.items))
             (print totals.pen)
+            (print (. (c.update-in data [:a :c] #(or $ 5)) :a :c) (. (c.update (:: nil any) :n (fn [n: any] (or n 6))) :n))
             (local index (collect [_ i (ipairs order.items)] i.sku i))
             (print (c.get-in index [:pen :qty]))
             (type-alias Light (| :red :green))
@@ -485,13 +486,29 @@ class CodegenTests(unittest.TestCase):
             (each [_ age (ipairs (c.distinct (c.vals ages)))] (print (+ age 1)))
             (local five (c.merge {:x 1} {:b 1} {:c 1} {:d 1} {:x "last"}))
             (print (string.upper five.x))
+            (local bare: {:id number :status (| :open :paid) :items [Item]} (c.dissoc order :note))
+            (local short: {:id number :note string?} (c.select-keys order [:id :note]))
+            (local next: Order (c.update order :id #(+ $ 1)))
+            (local dear (c.max-by #$.qty (c.concat order.items [{:sku "ink" :qty 5}])))
+            (print bare.id short.id next.id (if dear dear.sku ""))
+            (local skus: [string] (c.sort (c.mapcat #(c.map #$.sku $.items) [order])))
+            (print (string.upper (or (c.first skus) "")) (c.sum (c.map #$.qty order.items)))
+            (each [_ e (ipairs (c.entries (c.update-vals ages c.inc)))]
+              (print (string.upper e.key) (+ e.value 1)))
+            (local none (c.dissoc {:a 1 :b 2 :c 3 :d 4 :e 5} :a :b :c :d :e))
+            (print (or none.e "gone"))
         """
         target = self.directory / "good.taro"
         target.write_text(textwrap.dedent(good))
         self.assertEqual(self.check(target), [])
         self.assertEqual(run("lune", "run", str(ROOT / "cli.luau"), str(target)).stdout.split(),
-                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "2", "30", "ANN", "4", "LAST"])
+                         ["paid", "gift", "2", "4", "ink", "13", "PEN", "1", "false", "4", "0", "none", "x", "2", "5", "6", "2", "30", "ANN", "4", "LAST",
+                          "1", "1", "2", "ink", "PEN", "2", "ANN", "5", "gone"])
         for call, message in [
+            ("(c.dissoc order :nte)", "dissoc: no field :nte; the table has :id :items :note :status"),
+            ("(. (c.dissoc order :note :id) :id)", "Key 'id' not found in table '{ items: {{ qty: number, sku: string }}, status: \"open\" | \"paid\" }'"),
+            ("(c.select-keys order [:id :nte])", "select-keys: no field :nte; the table has :id :items :note :status"),
+            ("(c.update order :id tostring)", "update: field :id is number, got string"),
             ("(c.assoc order :status :payd)", "assoc: field :status is (| :open :paid), got :payd"),
             ("(c.merge order {:note 1})", "merge: field :note is (| string nil), got number"),
             ("(string.upper (. (c.merge order {:total 1}) :id))", "Expected this to be 'string', but got 'number'"),
@@ -2063,6 +2080,9 @@ class CodegenTests(unittest.TestCase):
             ("(defschema Late (where {:from number} {:test #(> $.form 1)})) (print Late)", "Key 'form' not found in table '{ from: number }'"),
             ("(print (. (s.check Order raw) :itms))", "Key 'itms' not found in table 'Order'"),
             ("(print (string.upper (. (s.check Order raw) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
+            ("(print (string.upper (. (s.generate Order 1) :items 1 :qty)))", "Expected this to be 'string', but got 'number'"),
+            ("(print (case (s.decode Order raw) (nil found) (s.report found) order order.itms))",
+             "Key 'itms' not found in table 'Order'"),
         ]:
             target.write_text(source + line + "\n")
             self.assertEqual([m.split("TypeError: ")[1] for m in self.check(target)], [message])
@@ -2146,6 +2166,133 @@ class CodegenTests(unittest.TestCase):
             "  test/fail-test.taro:2:1: unclosed list, expected )",
             "1 test, 1 passed, 0 failed, 1 file did not load",
         ])
+
+    def auto(self, *arguments):
+        result = run("lune", "run", ROOT / "cli.luau", "test", "--auto", *arguments, check=False, cwd=self.directory)
+        return result.returncode, result.stdout
+
+    def test_auto(self):
+        # `taro test --auto` makes arguments from types and reports the smallest that fail (#211).
+        (self.directory / "stats.taro").write_text(textwrap.dedent("""
+            (import-macros {: defschema} :@taro/schema)
+            (defschema Score {:name string :points (where int {:min 0 :max 10})})
+            (defschema Page (where int {:min 1}))
+            (type-alias Row {:cells [string] :next Row?})
+            (fn best [scores: [Score]] -> string
+              (var top (. scores 1))
+              (each [_ s (ipairs scores)] (when (> s.points top.points) (set top s)))
+              top.name)
+            (fn raise [s: Score] -> Score {:name s.name :points (+ s.points 1)})
+            (fn countdown [n: number] -> number (var left n) (while (~= left 0) (set left (- left 1))) left)
+            (fn width [row: Row] -> number (+ (# row.cells) (if row.next (width (:: row.next any)) 0)))
+            (fn page [n: Page xs: [string]] -> string? (assert (<= n 50) "too far") (. xs n))
+            (fn refuse [n: number] -> number (error (.. "no " (tostring n))))
+            (fn apply [f: (-> [number] string) n: number] -> number (tonumber (f n)))
+            (fn pair [n: number] -> (values number string) (values n (if (> n 90) (:: nil any) "a")))
+            (fn tally<T> [xs: [T]] -> {[T] number}
+              (local counts {}) (each [_ x (ipairs xs)] (tset counts x 1)) counts)
+            (fn raw [x] x)
+            {: best : raise : countdown : width : page : refuse : apply : pair : tally : raw}
+        """))
+        code, output = self.auto("stats.taro")
+        self.assertEqual(code, 1)
+        self.assertRegex(output, r'FAIL stats\.taro: \(apply \(fn \[\] ".*"\) 0\)\n  gives nil\n  missing; expected a number\n')
+        output = output[output.index("FAIL stats.taro: (best"):]
+        self.assertEqual(output, textwrap.dedent("""
+            FAIL stats.taro: (best [])
+              stats.taro:9:3: attempt to index nil with 'name'
+            FAIL stats.taro: (countdown -1)
+              does not end
+            FAIL stats.taro: (pair 91)
+              gives nil as result 2
+              missing; expected a string
+            FAIL stats.taro: (raise {:name "" :points 10})
+              gives {:name "" :points 11}
+              points: expected an integer of 0 to 10, got 11
+            FAIL stats.taro: (tally [.nan])
+              stats.taro:18:45: table index is NaN
+            skipped stats.taro: raw has a parameter with no type
+            9 functions, 3 passed, 6 failed, 1 skipped; seed 1
+        """).lstrip())
+        self.assertIn("1 function, 1 passed, 0 failed, 0 skipped; seed 7", self.auto("--seed", "7", "--match", "width", "stats.taro")[1])
+
+    def test_auto_error_after_a_caught_one(self):
+        # Only the error that leaves the function counts as its own (#211).
+        (self.directory / "caught.taro").write_text(textwrap.dedent("""
+            (local bad: any "bad")
+            (fn a [x: number] -> number (pcall error "") (+ x bad))
+            (fn b [x: number] -> number (xpcall #(error "") #$) (+ x bad))
+            (fn c [x: number] -> number (coroutine.resume (coroutine.create #(error ""))) (+ x bad))
+            (fn d [x: number] -> number (let [(ok e) (pcall error "no")] (error e 0)))
+            {: a : b : c : d}
+        """))
+        code, output = self.auto("caught.taro")
+        self.assertEqual((code, re.findall(r"\((\w) 0\)\n  \S+ attempt to perform arithmetic", output)), (1, ["a", "b", "c"]))
+        self.assertIn("4 functions, 1 passed, 3 failed, 0 skipped", output)
+
+    def test_auto_type_names(self):
+        # A name for a type means the same in each function that takes it (#211).
+        (self.directory / "names.taro").write_text(textwrap.dedent("""
+            (type-alias Callback (-> [number] number))
+            (type-alias Endless (-> [number] Endless))
+            (type-alias Held {:n number :f Callback})
+            (fn a [f: Callback] -> number (f 1))
+            (fn b [f: Callback] -> number (f 2))
+            (fn c [f: Callback?] -> number (if f (f 3) 0))
+            (fn d [f: Endless] -> number (f 1) 1)
+            (fn e [f: Endless] -> number (f 1) 1)
+            (fn f [t: Held] -> number t.n)
+            (fn g [t: Held] -> number t.n)
+            {: a : b : c : d : e : f : g}
+        """))
+        self.assertEqual(self.auto("names.taro"), (0, textwrap.dedent("""
+            skipped names.taro: d takes a function that gives itself
+            skipped names.taro: e takes a function that gives itself
+            skipped names.taro: f takes a table that holds functions
+            skipped names.taro: g takes a table that holds functions
+            3 functions, 3 passed, 0 failed, 4 skipped; seed 1
+        """).lstrip()))
+
+    def test_auto_reaches_nothing(self):
+        # Each function tries to write a file with fixed text, so that a gap here does no harm.
+        made = self.directory / "made"
+        (self.directory / "plain.luau").write_text(
+            'return { write = function(n) require("@lune/fs").writeFile("made", "x") return n end }')
+        (self.directory / "loads.taro").write_text('(fs.writeFile "made" "x") {}')
+        (self.directory / "reach.taro").write_text(textwrap.dedent("""
+            (local other (require :./plain))
+            (fn write [n: number] -> number (fs.writeFile "made" "x") n)
+            (fn caught [n: number] -> number (pcall fs.writeFile "made" "x") n)
+            (fn run [n: number] -> number ((. (require :@lune/process) :exec) "touch" ["made"]) n)
+            (fn shell [n: number] -> number (sh "touch" "made") n)
+            (fn through [n: number] -> number (other.write n))
+            (fn global [n: number] -> number ((. (getfenv 0) :require) "@lune/fs") n)
+            (fn shared-table [n: number] -> number (if (. _G :require) 1 2))
+            (fn encode [n: number] -> string (serde.encode :json [1]))
+            (fn say [n: number] -> number (print "said") n)
+            {: write : caught : run : shell : through : global : shared-table : encode : say}
+        """).replace("(sh ", "((. (require :@taro/script) :sh) "))
+        code, output = self.auto()
+        # Except on Windows, sh looks for /bin/sh first.
+        first = "@lune/process" if os.name == "nt" else "@lune/fs"
+        self.assertEqual(output, textwrap.dedent("""
+            skipped loads.taro: uses @lune/fs when it loads
+            skipped reach.taro: caught uses @lune/fs
+            skipped reach.taro: global uses getfenv
+            skipped reach.taro: run uses @lune/process
+            skipped reach.taro: shell uses SHELL
+            skipped reach.taro: through uses @lune/fs
+            skipped reach.taro: write uses @lune/fs
+            3 functions, 3 passed, 0 failed, 6 skipped; seed 1
+        """).lstrip().replace("SHELL", first))
+        self.assertEqual(code, 0)
+        self.assertFalse(made.exists())
+
+    def test_auto_core(self):
+        # Nothing false on the library that computes.
+        result = run("lune", "run", ROOT / "cli.luau", "test", "--auto", "lib/core.taro", "lib/schema.taro", check=False, cwd=ROOT)
+        self.assertNotIn("FAIL", result.stdout)
+        self.assertEqual(result.returncode, 0)
 
     def test_task_command(self):
         def taro(*args, cwd=None):

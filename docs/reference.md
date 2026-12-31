@@ -256,6 +256,31 @@ The assertions are also functions of the module, for use without macros. Each ra
 
 This fails with `pair: expected [1 2], got [1 3]`.
 
+#### Tests from types
+
+`taro test --auto src` needs no test files. For each function that a module gives, it makes 300 sets of random arguments from the declared types, calls the function, and looks for three things: an error that the function does not raise itself, a call that does not end, and a result that is not of the declared type. It prints the smallest call that it finds for each:
+
+```text
+FAIL src/stats.taro: (best [])
+  src/stats.taro:12:3: attempt to index nil with 'name'
+FAIL src/stats.taro: (countdown -1)
+  does not end
+FAIL src/stats.taro: (raise {:name "" :points 10})
+  gives {:name "" :points 11}
+  points: expected an integer of 0 to 10, got 11
+skipped src/stats.taro: save uses @lune/fs
+9 functions, 6 passed, 3 failed, 1 skipped; seed 1
+```
+
+Turn a call that it reports into a test, or make the types say what the function takes: with a [schema](#schemas), `(defschema Page (where int {:min 1}))` and `[n: Page]`, the arguments are whole numbers from 1. An error that the function raises with `error` or `assert` is not reported, since that is how a function refuses an argument.
+
+- **The arguments:** a `number` can be negative, a fraction or NaN. A type parameter such as `T` is a few whole numbers or NaN. A function that is an argument gives random values of its result's type.
+- **Skipped:** functions with a parameter that has no type or is `any`, that take a table holding functions, or whose types a type function works out.
+- **Nothing outside is touched:** the code runs without `@lune/fs`, `@lune/process`, `@lune/net` and every other module but `@lune/serde`, `@lune/regex` and `@lune/datetime`, and without `getfenv`. This holds for the modules it requires too, and for the code that runs when a module loads. A function that asks for more is skipped, and `print` prints nothing.
+- **Does not end** means more than 5,000,000 turns of loops and calls of functions, counted in Taro code. A loop in a `.luau` module is not counted.
+
+The arguments are the same in each run. `--seed 2` gives others, and `--match` takes functions whose names contain a text. The exit code is 1 if a call failed, a file did not load or no function was called.
+
 ### Scripts
 
 `@taro/script` runs other programs and reads the script's arguments:
@@ -278,7 +303,7 @@ This fails with `pair: expected [1 2], got [1 3]`.
 
 A program that a signal ends, such as one the system kills when memory runs out, raises an error with 128 plus the signal's number, such as `exited with code 137`. This holds for `sh` and `sh!` on Linux and macOS, for a file that starts with a `#!` line or is a binary in the system's own format. They start such a file through `/bin/sh`, which reports the signal and adds one or two milliseconds to each call. The shell sets variables of its own for the program, such as `PWD` and `IFS`, and some shells leave out variables whose names are not letters, digits and `_`.
 
-Any other file starts without the shell, as `process.exec` starts it, so on Linux an executable text file with no `#!` line is an error, not a shell script. A file that `taro` cannot read and a name that starts with `-` also start without the shell. When a signal ends one of these and it wrote no error output, `sh` and `sh!` return as if it had passed.
+Any other file starts without the shell, as `process.exec` starts it, so on Linux an executable text file with no `#!` line is an error, not a shell script. It does run as a shell script if its name is found through a `PATH` in `:env`. A file that `taro` cannot read and a name that starts with `-` also start without the shell. When a signal ends one of these and it wrote no error output, `sh` and `sh!` return as if it had passed.
 
 `(parse-args args spec)` splits command-line arguments, such as `(script-args)`, into options and the other arguments, as [babashka.cli](https://github.com/babashka/cli) does:
 
@@ -380,8 +405,30 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(partition n xs)` | Arrays of `n` items each; items left over at the end are dropped |
 | `(sort-by key xs)` | The items ordered by `(key x)` with `<`; items with equal keys keep their order |
 | `(distinct xs)` | The items without repeats, each where it first occurs. Every NaN is kept, since NaN does not equal itself |
+| `(first xs)`, `(last xs)` | The first or last item, or `nil` when `xs` is empty |
+| `(rest xs)`, `(butlast xs)` | The items after the first, or before the last |
+| `(take n xs)`, `(drop n xs)` | The first `n` items, or those after them |
+| `(take-while pred xs)`, `(drop-while pred xs)` | The items before the first for which `(pred x)` is not truthy, or from it on |
+| `(concat xs ...)`, `(conj xs x ...)` | The items of each array, or of `xs` and then each `x` |
+| `(reverse xs)`, `(sort xs)` | The items from last to first, or numbers or strings ordered with `<` |
+| `(mapcat f xs)` | The items of each array `(f x)` |
+| `(map-indexed f xs)` | An array of `(f i x)`, where `i` is the index of `x`, from 1 |
+| `(remove pred xs)`, `(find pred xs)` | The items for which `(pred x)` is not truthy, or the first for which it is |
+| `(min-by f xs)`, `(max-by f xs)` | The item with the least or greatest `(f x)`, the first of equals, or `nil` when `xs` is empty |
+| `(sum xs)` | The sum of the numbers |
+| `(partition-all n xs)` | Arrays of `n` items each; the last has the items left over |
+| `(partition-by f xs)` | Arrays of neighboring items with the same `(f x)` |
+| `(index-by f xs)` | A table from each value of `(f x)` to the last item that gave it; items for which it is `nil` are left out |
+| `(zipmap ks vs)` | A table from each item of `ks` to the item of `vs` at the same place |
 | `(keys t)`, `(vals t)` | The keys or values of a table, in the order `pairs` gives them |
 | `(assoc t key value)` | A copy of `t` with `value` at `key`. `nil` as `t` gives a new table |
+| `(dissoc t key ...)` | A copy of `t` without the keys |
+| `(select-keys t [key ...])` | A table with the entries of `t` at these keys |
+| `(update t key f)` | A copy of `t` with the value at `key` replaced by `(f value)` |
+| `(update-vals t f)`, `(update-keys t f)` | A table with each value, or each key, replaced by what `f` gives for it |
+| `(entries t)` | An array of `{:key k :value v}` for the entries of `t`, in the order `pairs` gives them |
+| `(invert t)` | A table from each value of `t` to its key |
+| `(equal? a b)` | Whether `a` and `b` are equal, comparing tables by what they hold |
 | `(merge t ...)` | A table with the entries of each table; a later table's value for a key wins |
 | `(get-in t path default)` | The value found by looking up each key of `path` in turn, or `default` (optional) where there is none |
 | `(assoc-in t path value)` | A copy of `t` with `value` at `path`. Copies each table along the path, starts a new one where a key is missing, and raises an error where a value on the path is not a table |
@@ -391,6 +438,9 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(split s separator)` | The parts of `s` between occurrences of `separator`, which is plain text, not a pattern |
 | `(join separator xs)` | The items as text, with `separator` between them |
 | `(trim s)` | `s` without whitespace at either end |
+| `(blank? s)` | Whether `s` is `nil`, empty or only whitespace |
+| `(replace s text with)` | `s` with each `text`, which is plain text, not a pattern, replaced by `with` |
+| `(capitalize s)` | `s` with its first letter in upper case and the others in lower case, for ASCII letters |
 | `(starts-with? s prefix)`, `(ends-with? s suffix)`, `(includes? s text)` | Whether `s` begins with, ends with or contains the text |
 | `(lines s)` | The lines of `s`, split at `\n` or `\r\n`; a final line break does not add an empty line |
 | `(set xs)` | A set of the items |
@@ -398,11 +448,18 @@ The functions of `@taro/task` are for `taro task`, and for testing tasks:
 | `(identity x)` | `x` |
 | `(comp f g)` | A function that gives `(f (g x))`; nest calls to compose more |
 | `(partial f arg ...)` | A function that calls `f` with these arguments, followed by its own |
+| `(complement pred)` | A function that gives `true` where `pred` gives `false` or `nil`, and `false` elsewhere |
+| `(constantly x)` | A function that gives `x` for any arguments |
+| `(juxt f g ...)` | A function that gives `[(f x) (g x) ...]` |
+| `(memoize f)` | A function of one argument that calls `f` once for each value and keeps the result |
 | `(inc x)`, `(dec x)` | `x` plus or minus 1 |
+| `(even? n)`, `(odd? n)` | Whether `n` is a multiple of 2, or a whole number that is not |
 
-A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, `assoc-in` and `update-in` raise an error such as `frequencies: NaN cannot be a key` for one.
+`(fcollect [i 1 n] ...)` gives a range, and `string.upper`, `table.find`, `math.max` and the others are Luau's.
 
-`check` follows the type of a record through `assoc`, `merge`, `get-in`, `assoc-in` and `update-in`:
+A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, `assoc-in`, `update`, `update-in`, `update-keys`, `index-by`, `zipmap` and `invert` raise an error such as `frequencies: NaN cannot be a key` for one.
+
+`check` follows the type of a record through `assoc`, `dissoc`, `select-keys`, `update`, `merge`, `get-in`, `assoc-in` and `update-in`:
 
 ```clojure
 (local c (require :@taro/core))
@@ -425,7 +482,7 @@ A table cannot hold NaN as a key, so `group-by`, `frequencies`, `set`, `assoc`, 
 | `(c.update-in order [:items 1 :qty] tostring)` | `update-in: field :qty is number, got string` |
 | `(c.get-in order [:itms 1])` | `get-in: no field :itms; the table has :id :items :note :status` |
 
-`merge` of five tables or more gives `any`. A field that the type does not have is allowed in `assoc`, `merge` and `assoc-in`, and the result's type has it, so a misspelled new field is not reported. In `get-in` it is an error, also with a default. Cast the table, `(c.get-in (:: config any) [:retries] 3)`, where the type leaves out fields that the data can have. A value of type `any`, such as decoded JSON, gives `any`. So does a table that a loop fills, until the function ends, and an accumulator that starts as `{}` or `[]`: `(c.reduce #(c.update-in $1 [$2.kind] ...) {} xs)`. A path must be written in the call for its fields to be checked.
+`merge` of five tables or more, and `dissoc` of five keys or more, give `any`. A field that the type does not have is allowed in `assoc`, `merge` and `assoc-in`, and the result's type has it, so a misspelled new field is not reported. In `get-in` it is an error, also with a default, and in `dissoc`, `select-keys` and `update`. Cast the table, `(c.get-in (:: config any) [:retries] 3)`, where the type leaves out fields that the data can have. A value of type `any`, such as decoded JSON, gives `any`. So does a table that a loop fills, until the function ends, and an accumulator that starts as `{}` or `[]`: `(c.reduce #(c.update-in $1 [$2.kind] ...) {} xs)`. A path must be written in the call for its fields to be checked.
 
 `set` is a special form, so destructuring the module as `(local {: set} ...)` does not work; call it as `c.set`.
 
@@ -463,6 +520,9 @@ A function literal passed to `map`, `filter`, `reduce`, `sort-by` and the others
 | `(s.check Order x)` | `x`, typed as an `Order`. An error that lists every problem where it does not fit |
 | `(s.problems Order x)` | An array of `{:path [:items 2 :qty] :message "expected an integer of at least 1, got 0"}`, empty where `x` fits |
 | `(s.report problems)` | The problems as text, one to a line |
+| `(s.decode Order x)` | `x` with the defaults of the fields it leaves out, typed as an `Order`, or `nil` and the problems. `x` itself does not change |
+| `(s.json-schema Order)` | The schema as [JSON Schema](https://json-schema.org) 2020-12, in a table |
+| `(s.generate Order seed)` | A random value that fits, the same for the same `seed`, a number |
 
 ```text
 id: expected an integer of at least 1, got 0
@@ -470,9 +530,10 @@ status: expected :open, :paid or :shipped, got "shiped"
 items.2.sku: missing; expected a string
 ```
 
-A schema is a type in Taro's [syntax](#types-and-native-code), except for functions, `(of ...)` and `(& ...)`. Two things are added:
+A schema is a type in Taro's [syntax](#types-and-native-code), except for functions, `(of ...)` and `(& ...)`. Three things are added:
 
 - `int` is a number without a fraction. Its type is `number`.
+- A number stands for itself, as in `(| 1 2 3)`. Its type is `number`.
 - `(where schema {...})` adds what a type cannot say:
 
 | Option | Applies to | Meaning |
@@ -481,11 +542,37 @@ A schema is a type in Taro's [syntax](#types-and-native-code), except for functi
 | `:pattern` | `string` | A Luau pattern that matches in the string. Anchor it with `^` and `$` to match all of it |
 | `:closed` | A record | `true` allows no fields but those listed. Otherwise other fields are allowed and kept |
 | `:test` | Any | A function that gives a truthy value for a valid one. It runs only for a value that fits the rest |
-| `:doc` | Any | What the value is. Where `:test` fails, the message is `expected` with this text |
+| `:doc` | Any | What the value is, for JSON Schema's `description`. Where `:test` fails, the message is `expected` with this text |
+| `:default` | Any | What `decode` gives a field that is left out. The field is still in the type, and `valid?` still needs it |
+| `:examples` | Any | An array of valid values, for JSON Schema. `generate` chooses from them |
 
 A field can be left out when its schema allows `nil`, as `string?` does. NaN is not a valid `number`. An array has the keys 1 to n and no other. For a union of records with a field that tells them apart, as `:kind` in `(| {:kind :key :code int} {:kind :click :x number})`, the problems are those of the record that the field names.
 
 A schema can name itself and the schemas before it, also those of other modules, as `shop.Item`. Schemas that refer to each other go in one form: `(defschema Husband {:wife Wife?} Wife {:husband Husband?})`. To use a schema in another file, return its value from the module; its type comes with it.
+
+`decode` is for what a JSON decoder gives. With `case`, its two results are two branches:
+
+```clojure
+(import-macros {: defschema} :@taro/schema)
+(local s (require :@taro/schema))
+(local serde: any (require :@lune/serde))
+
+(defschema Search
+  {:query (where string {:min 1 :doc "Words to look for"})
+   :limit (where int {:min 1 :max 50 :default 10})})
+
+(fn answer [text: string] -> string
+  (case (s.decode Search (serde.decode :json text))
+    (nil problems) (.. "Bad arguments:\n" (s.report problems))
+    search (.. search.query " " (tostring search.limit))))
+
+(print (answer "{\"query\": \"taro\"}"))
+(print (serde.encode :json (s.json-schema Search)))
+```
+
+`json-schema` writes the schema itself at the top, as an MCP tool's `inputSchema` needs it, and the schemas it refers to under `$defs`. A Luau `:pattern` and a `:test` have no form there, so give them a `:doc`. A field with a `:default` is not required. An empty table in Luau is an empty array and an empty object, so `valid?` takes `{}` for both.
+
+`generate` tries 200 random values where there is a `:pattern` or a `:test`, and raises an error that asks for `:examples` when none fits.
 
 `valid?` runs code that `defschema` generates for the schema, about as fast as a test written by hand. The problems are found by a second, slower walk, and only where a value does not fit.
 

@@ -3306,9 +3306,20 @@ class CodegenTests(unittest.TestCase):
         for (call, kind, body), (_, _, given, sent, _) in zip(calls, seen, strict=True):
             with self.subTest(call=call):
                 self.assertEqual((given, json.loads(sent) if sent else sent), (kind, body))
-        target.write_text(head + "(jobs.start client {:body {}})\n(print (jobs.send client {:data {:kind :lst :items []}}))\n")
-        found = self.check(target)
-        self.assertEqual([line.split(":")[0] for line in found], ["4", "5"], found)
+        for call, message in [
+            ("(jobs.start client {:body {}})", "missing field :body :name, string"),
+            ("(jobs.send client {:data {:kind :lst :items []}})", "field :data is"),
+            ('(jobs.send client {:data {:kind :map :items ["x"]}})', "field :data :items is a table, got [string]"),
+            ("(jobs.send client {:data {:kind :map :items [42]}})", "field :data :items is a table, got [number]"),
+            ('(jobs.send client {:data {:kind :list :items {:a "x"}}})', "field :data :items"),
+            ("(jobs.send client {:data {:kind :list :items [42]}})", "field :data :items is string, got number"),
+            ('(jobs.send-all client {:body [{:kind :map :items ["x"]}]})', "field :body :items is a table, got [string]"),
+        ]:
+            with self.subTest(call=call):
+                target.write_text(head + call)
+                found = self.check(target)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(message, found[0])
 
     def test_http_answers(self):
         # Requests without TLS go over a socket.

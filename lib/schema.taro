@@ -677,7 +677,8 @@
       (not (and value field.read (value:is :singleton) (field.read:is :singleton) (~= (value:value) (field.read:value)))))))
 
 ; Notes the places below path where one of the types has an array and another a map. Luau gives an
-; empty table there the type of either, whichever it is meant as.
+; empty table there the type that the first of them has, whichever it is meant as. One that got the
+; type of a map can be told from a table with something in it, unlike one that got that of an array.
 (type-fn noteMixed [given: [type] path: string found: {[string] boolean} depth: number] -> (values)
   (local tables: [type] [])
   (each [_ one (ipairs given)]
@@ -766,7 +767,9 @@
         (if wanted
             (do
               (when all
-                (if (> (# (differences all.index wanted.index path work)) 0) (when (not (. work.mixed path)) (all-of found (wrong)))
+                (if (> (# (differences all.index wanted.index path work)) 0)
+                    ; An empty table, or a map whose keys are not known, where another member has a map.
+                    (when (not (and (. work.mixed path) (all.index:is :string) (= nil (next fields)))) (all-of found (wrong)))
                     (all-of found (differences all.readresult wanted.readresult path work))))
               (each [key field (pairs fields)]
                 (local field-type (want:readproperty key))

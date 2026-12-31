@@ -2745,6 +2745,8 @@ class CodegenTests(unittest.TestCase):
                 (print (pcall (fn [] (m.read_file client {:path "a" :head 0}))))
                 (print (pcall (fn [] (m.read_file client (:: {:pth "a"} any)))))
                 (values 1 "two"))))
+            (fn root [tree: m.TreeResult] -> string tree.node.name)
+            (local _ root)
             (m.with-client (fn [client] (print (. (m.a-b-3 client {:x-y "1" "a b" :q}) :text))) {:timeout 20})
         """)
         target.write_text(good)

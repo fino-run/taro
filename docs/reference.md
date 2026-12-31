@@ -650,7 +650,7 @@ The words after the file are the command that starts the server, which talks ove
 | `(with-client use options)` | Starts the server, gives what `(use client)` gives, one value or several, and stops the server, also when `use` raises an error |
 | `(tool client args)` | One function for each tool, with the tool's name and its description as the docstring. A tool without arguments takes only the client. `args` can be left out where all of them are optional |
 
-- **Schemas:** each tool has a [schema](#schemas) for its arguments, such as `ReadTextFileArgs`, and one for its result where the server declares it. They are the module's own; other modules cannot name them.
+- **Schemas:** each tool has a [schema](#schemas) for its arguments, such as `ReadTextFileArgs`, and one for its result where the server declares it. Another module can name the types, as in `[file: files.ReadTextFileResult]`, unless the module has more than 180 schemas; each tool is then in a block of its own.
 - **Names** are the server's. A character that a Taro name cannot have, such as `/`, becomes `-`, and a number follows a name that another tool has.
 - **Arguments** are also checked when the program runs, for what a type cannot say, such as a smallest number, and for values of type `any`.
 - **Results:** where the tool declares the schema of its result, the function gives a table of that type, checked. Most tools do not, and theirs is an `mcp.Reply`: `:text`, the text of the answer, and `:content`, all its parts as the server sent them, typed `any`.

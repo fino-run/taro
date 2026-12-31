@@ -94,6 +94,7 @@ const cases = [
   ["(print .inf -.inf .nan)", ".nan", "constant.numeric.taro"],
   ["(fn f [] -> (values number number) (values 1 2))", "values", "keyword.control.taro"],
   ["(pick-values 2 (f))", "pick-values", "keyword.control.taro"],
+  ["(splice (local a 1) (local b 2))", "splice", "keyword.control.taro"],
   ["(local f: (-> [number] number) g)", "->", "keyword.operator.taro"],
   ["(export-type-fn Assoc [t: type] t)", "Assoc", "entity.name.type.taro"],
   ["(type-alias U (| A B))", "|", "keyword.operator.type.taro"],

@@ -804,6 +804,43 @@ class CodegenTests(unittest.TestCase):
         self.assertIn(f"{main.as_posix()}:3:", result.stderr)
         self.assertNotIn(f"{main.as_posix()}:2:", result.stderr)
 
+    def test_splice(self):
+        (self.directory / "points.taro").write_text(
+            "(macro defpoint [name]\n"
+            "  `(splice\n"
+            "     (export-type ,name {:x number :y number})\n"
+            '     (fn ,(sym (.. "make-" name.value)) [x#: number y#: number] -> ,name\n'
+            "       {:x x# :y y#})))\n")
+        shapes = self.directory / "shapes.taro"
+        shapes.write_text("(import-macros :./points)\n(defpoint Point)\n{: make-Point}\n")
+        main = self.directory / "main.taro"
+        program = "(local s (require :./shapes))\n(local p: s.Point (s.make-Point 1 2))\n(print (+ p.x p.y))\n"
+        main.write_text(program)
+        result = run("lune", "run", "cli.luau", "check", main, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(run("lune", "run", "cli.luau", main).stdout, "3\n")
+
+        # The type and the function are checked where they are used.
+        main.write_text(program + "(print (s.make-Point 1 :b) p.z)\n")
+        result = run("lune", "run", "cli.luau", "check", main, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{main.as_posix()}:4:", result.stderr)
+        self.assertNotIn(shapes.as_posix(), result.stderr)
+
+        # Each form's names persist between REPL entries.
+        session = (
+            "(macro defs [a f] `(splice (var ,a 1) (fn ,f [] (set ,a (+ ,a 1)) ,a)))\n"
+            "(defs n inc)\n"
+            "(inc)\n"
+            "n\n"
+            "(splice (macro two [] 2) (local b (two)))\n"
+            "(+ b (two))\n"
+        )
+        result = run("lune", "run", "cli.luau", "repl", input=session)
+        values = [line.removeprefix("taro> ") for line in result.stdout.splitlines()[1:]]
+        self.assertEqual([values[2], values[3], values[5]], ["2", "2", "4"])
+        self.assertEqual(run("lune", "run", "cli.luau", "-e", "(splice (local a 1) (values a 2))").stdout, "1\t2\n")
+
     def test_examples(self):
         life = "........\n..#.....\n...#....\n.###....\n" + "........\n" * 4
         rpn = (

@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# Checks .githooks/commit-msg on sample subjects, and that its types and scopes match
-# the pr-title workflow's.
+# Checks .githooks/commit-msg on sample subjects, and that the pr-title workflow has the same
+# types and scopes and requires a scope too.
 set -eu
 cd "$(dirname "$0")/.."
 hook=.githooks/commit-msg
@@ -50,6 +50,12 @@ for list in types scopes; do
 		failures=$((failures + 1))
 	fi
 done
+
+# The hook rejects a subject without a scope, and so must the workflow.
+if ! grep -Eq '^ +requireScope: true$' .github/workflows/pr-title.yml; then
+	echo "commit-msg: .github/workflows/pr-title.yml does not have requireScope: true" >&2
+	failures=$((failures + 1))
+fi
 
 if [ "$failures" -gt 0 ]; then
 	exit 1

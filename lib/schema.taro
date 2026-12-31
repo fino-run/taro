@@ -687,10 +687,12 @@
   (var arrays false)
   (var maps false)
   (local fields: {[string] [type]} {})
+  (local items: [type] [])
   (each [_ part (ipairs tables)]
     (local all (part:indexer))
     (when all
-      (if (all.index:is :number) (set arrays true) (set maps true)))
+      (if (all.index:is :number) (set arrays true) (set maps true))
+      (table.insert items all.readresult))
     (each [key field (pairs (part:properties))]
       (local name (tostring (key:value)))
       (when field.read
@@ -698,6 +700,8 @@
         (table.insert (. fields name) field.read))))
   (when (and arrays maps) (tset found path true))
   (when (> depth 0)
+    ; The path of an item is that of its array.
+    (when (> (# items) 1) (noteMixed items path found (- depth 1)))
     (each [name types-there (pairs fields)]
       (when (> (# types-there) 1)
         (noteMixed types-there (.. (if (= path "") "" (.. path " ")) ":" name) found (- depth 1)))))
@@ -749,7 +753,7 @@
         found)
       (want:is :union)
       (let [tables: [type] (icollect [_ part (ipairs (want:components))] (when (part:is :table) part))
-            _ (when (> (# tables) 1) (noteMixed tables path work.mixed 3))
+            _ (when (> (# tables) 1) (noteMixed tables path work.mixed 6))
             likely: [type] (if (given:is :table) (icollect [_ part (ipairs tables)] (when (meant given part) part)) [])]
         (if (accumulate [ok false _ part (ipairs (want:components)) &until ok] (= 0 (# (differences given part path work)))) []
             (= (# likely) 1) (differences given (. likely 1) path work)

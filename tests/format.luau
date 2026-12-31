@@ -46,6 +46,7 @@ local cases: {{string}} = {
 	-- A head named `def*` or `with-*` has a body; other names align with their argument.
 	{ "(deftool greet \"Greet.\"\n[name: string]\n(.. \"Hello, \" name))", "(deftool greet \"Greet.\"\n  [name: string]\n  (.. \"Hello, \" name))\n" },
 	{ "(def x\n1)", "(def x\n  1)\n" },
+	{ "(default-port env\n8080)", "(default-port env\n  8080)\n" },
 	{ "(with-file [f path]\n(f:read))", "(with-file [f path]\n  (f:read))\n" },
 	{ "(deftool\ngreet\nx)", "(deftool\n  greet\n  x)\n" },
 	{ "`(defthing ,name\n,@body)", "`(defthing ,name\n   ,@body)\n" },

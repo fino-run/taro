@@ -95,6 +95,10 @@
   (assert-eq "" (c.join ", " []))
   (assert-eq "a b" (c.trim "  a b \n"))
   (assert-eq "" (c.trim "   "))
+  (assert-eq "" (c.trim ""))
+  (assert-eq "" (c.trim "\t\r\n "))
+  (assert-eq "a\n\tb" (c.trim "\t\r\na\n\tb\r\n\t"))
+  (assert-eq "a" (c.trim "a"))
   (assert-is (c.starts-with? "taro" "ta"))
   (assert-not (c.starts-with? "taro" "ro"))
   (assert-is (c.ends-with? "taro" "ro"))
@@ -105,6 +109,13 @@
   (assert-eq [:a :b ""] (c.lines "a\r\nb\n\n"))
   (assert-eq [:a :b] (c.lines "a\nb"))
   (assert-eq [] (c.lines "")))
+
+(deftest trim-takes-linear-time
+  (local spaces (string.rep " " 100000))
+  (local start (os.clock))
+  (assert-is (= (.. "a" spaces "b") (c.trim (.. spaces "a" spaces "b" spaces))))
+  (assert-is (= "" (c.trim spaces)))
+  (assert-is (< (- (os.clock) start) 5)))
 
 (deftest sets
   (local a (c.set [1 2 3]))

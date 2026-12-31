@@ -351,7 +351,7 @@
                              (below field.node (. value field.name) field.name))
                            (when node.closed
                              (each [key (pairs value)]
-                               (when (= nil (and (= (type key) "string") (field-of node key)))
+                               (when (not (and (= (type key) "string") (field-of node key)))
                                  (table.insert path key)
                                  (problem "not a field of this table")
                                  (table.remove path))))))

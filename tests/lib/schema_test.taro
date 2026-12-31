@@ -97,3 +97,9 @@ at.y: not a field of this table"
   (defschema K {[(| :a :b)] int})
   (assert-is (s.valid? K {:a 1}))
   (assert-eq "c: key: expected :a or :b, got \"c\"" (wrong K {:c 1})))
+
+(deftest closed-records-report-any-other-key
+  (defschema Closed (where {:x int} {:closed true}))
+  (assert-eq [{:path [2] :message "not a field of this table"}] (s.problems Closed {:x 1 2 3}))
+  (assert-eq [{:path [:y] :message "not a field of this table"}] (s.problems Closed {:x 1 :y 3}))
+  (assert-eq [] (s.problems Closed {:x 1})))

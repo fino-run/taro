@@ -116,10 +116,15 @@ spell = function(at: Node): string
 	return "(" .. table.concat(parts, " ") .. ")"
 end
 
--- `results` allows a type pack such as (values number string), as in a return type.
-local function emit(node: Node, path: string, results: boolean?): string
-	local function fail(at: Node, message: string): never
-		error(("%s:%d:%d: %s"):format(path, at.line, at.column, message), 0)
+-- `results` allows a type pack such as (values number string), as in a return type. `report` takes
+-- each error, in place of raising the first, and the type is then any.
+local function emit(node: Node, path: string, results: boolean?, report: ((at: Node, message: string) -> ())?): string
+	local function fail(at: Node, message: string): string
+		if report then
+			report(at, message)
+			return "any"
+		end
+		return error(("%s:%d:%d: %s"):format(path, at.line, at.column, message), 0)
 	end
 
 	local visit: (Node) -> string

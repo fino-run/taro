@@ -109,7 +109,7 @@ for _, case in cases do
 end
 
 -- The formatter rejects what the reader rejects, at the reader's position.
-for _, case in { { "(fn f [x]", "bad.taro:1:1: unclosed list, expected )" }, { "(a))", "bad.taro:1:4: unexpected )" }, { "#!/x\n(a", "bad.taro:2:1: unclosed list, expected )" } } do
+for _, case in { { "(fn f [x]", "bad.taro:1:1: unclosed list, expected )" }, { "(a))", "bad.taro:1:4: unexpected ); (a) at 1:1 already ended at 1:3" }, { "#!/x\n(a", "bad.taro:2:1: unclosed list, expected )" } } do
 	checked += 1
 	local ok, message = pcall(Format.format, case[1], "bad.taro")
 	if ok or tostring(message) ~= case[2] then

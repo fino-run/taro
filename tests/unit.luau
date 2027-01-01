@@ -11,9 +11,20 @@ local function check(source, expected)
 	assert(value == expected, ("%s: expected %s, got %s"):format(source, tostring(expected), tostring(value)))
 end
 
+-- Checks the errors of a source that does not compile, with positions but without the file's name.
+local function reports(source, expected, options)
+	local ok, err = pcall(taro.compile, source, "case.taro", options)
+	assert(not ok, source .. ": compiled")
+	local text = tostring(err):gsub("^case%.taro:", ""):gsub("\ncase%.taro:", "\n")
+	assert(text == table.concat(expected, "\n"), ("%s: expected\n%s\ngot\n%s"):format(source, table.concat(expected, "\n"), text))
+end
+
+-- Checks a source with one mistake, which gives one error.
 local function rejects(source, message)
 	local ok, err = pcall(taro.compile, source, "case.taro")
 	assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+	local _, more = tostring(err):gsub("\ncase%.taro:%d+:%d+: ", "")
+	assert(more == 0, source .. ": more than one error\n" .. tostring(err))
 end
 
 check("(fn fact [n: number] (if (< n 2) 1 (* n (fact (- n 1))))) (fact 5)", 120)
@@ -670,7 +681,10 @@ rejects([[(type-alias R {:a string "a" string})]], "duplicate record field a")
 rejects("(local m: {[string] number [number] string} {}) m", "one indexer")
 rejects("(local m: {[string number] number} {}) m", "one indexer")
 -- Types written as in Luau point at Taro's spelling (#128).
-rejects("(fn walk [out: {number}] -> {number} out)", "an array of number is [number]")
+reports("(fn walk [out: {number}] -> {number} out)", {
+	"1:16: record type expects field/type pairs; an array of number is [number]",
+	"1:29: record type expects field/type pairs; an array of number is [number]",
+})
 rejects("(type-alias Nums {{number}})", "an array of [number] is [[number]]")
 rejects("(local m: {[string]: number} {}) m", "an indexer is written {[string] number}")
 rejects("(local x: {n: number} 1)", "a field is written :n number")
@@ -789,7 +803,9 @@ rejects("(local x (values 1 2)) x", "values with other than one value")
 rejects("(local (a a) (values 1 2)) a", "duplicate binding a")
 rejects("(local () 1) 1", "expected names and a value")
 rejects("(local (a) (values)) a", "expected names and a value")
-rejects("(local (a b) (values 1 2)) (set (a b) 1)", "cannot set a; declare it with var")
+reports("(local (a b) (values 1 2)) (set (a b) 1)", {
+	"1:34: cannot set a; declare it with var", "1:36: cannot set b; declare it with var",
+})
 rejects("(var a 1) (set (a) (values))", "set expects at least one value")
 rejects("(local values 1) values", "cannot bind reserved form values")
 rejects("(local x: (values number string) 1) x", "only allowed as a result type")
@@ -1415,5 +1431,75 @@ do
 	finds('local s = "require(\\"a\\")" .. [[require("b")]] .. `require("c")` .. \'\\\'require("d")\'', "")
 	finds('t.require("a") t:require("b") my_require("c") requires("d") require(name) require("e" .. name)', "")
 	finds('x = a[require("a")] - require("b") .. require("c")', "a b c")
+end
+
+-- Every error of a source, and none that follows from another. `rejects` checks the second for each
+-- kind of error, and tests/programs/mistakes.luau both in random programs.
+reports("(print (foo 1))\n(fn f [x: {string}] (bar x))\n(print 12x)", {
+	"1:9: unknown name foo", "2:11: record type expects field/type pairs; an array of string is [string]",
+	"2:22: unknown name bar", "3:8: invalid number 12x",
+})
+reports("(fn f [x: {string} y: {:a number[] :b (| string)}] x)", {
+	"1:11: record type expects field/type pairs; an array of string is [string]",
+	"1:27: unexpected [ after number; write [number] for the type of an array, or put a space before [",
+	"1:39: expected two or more member types",
+})
+-- An unknown name once, and nothing in a call of one
+reports("(print foo (+ foo 1))\n(fn f [] foo)\n(foo)", { "1:8: unknown name foo" })
+reports("(defn add [a: number b] (+ a b))\n(print (add 1 2))", { "1:2: unknown name defn; define a function with (fn name [params] ...)" })
+reports("(fn f [x] x)\n(pritn f)\n(f foo)", { "2:2: unknown name pritn", "3:4: unknown name foo" })
+reports("(set n 1)\n(print n)", { "1:6: cannot set unbound name n" })
+-- A definition with an error still defines its names.
+reports("(local x 1 2)\n(local [a {:b c}] 1 2)\n(fn f 1)\n(f x a c)\n(set x 2)", {
+	"1:1: local expects exactly one value", "2:1: local expects exactly one value", "3:1: fn expects a parameter vector",
+})
+reports("(local 1)\n(print whatever)", { "1:1: local expects a name and a value" })
+-- Brackets: the form that has the mistake, and the next that starts in column 1
+reports("(fn f [x]\n  (let [y 1]\n    (print y)\n\n(fn g [z]\n  (foo z))\n(f (g 1))", {
+	"2:3: unclosed list, expected )", "6:4: unknown name foo",
+})
+reports("(fn f [x]\n  (print x]\n  (print x))\n(f foo)", { "2:11: unexpected ], expected )", "4:4: unknown name foo" })
+reports("(fn f [x]\n  (print x))\n  (print x))\n(f foo)", {
+	"3:12: unexpected ); (fn f ...) at 1:1 already ended at 2:12", "4:4: unknown name foo",
+})
+reports("(fn f [x]\n  (print x)))\n(f 1))", {
+	"2:13: unexpected ); (fn f ...) at 1:1 already ended at 2:12", "3:6: unexpected ); (f ...) at 3:1 already ended at 3:5",
+})
+reports("local x (+ 1 2))\n(print x)", { "1:16: unexpected ); local at 1:1 has no ( before it" })
+-- A form in column 1 that is not at the top level does not count where the lines are not indented.
+reports("(fn f [x]\n(print x)\n(print x]", { "3:9: unexpected ], expected )" })
+reports("(comment\n(foo)\n  (bar))\n(baz)", { "4:2: unknown name baz" })
+-- Quotes
+reports('(print "a)\n(print "b")\n(foo)', { "1:8: unterminated string", "3:2: unknown name foo" })
+reports('(print "a"b)\n(foo)', { "1:11: expected whitespace or a closing bracket after a string", "2:2: unknown name foo" })
+reports('(print "\\q \\u{48")', { "1:9: invalid string escape", "1:12: invalid string escape" })
+-- Macros: nothing in a call of one that does not compile, and one error for a mistake in a template
+reports("(macro m [x] (foo x))\n(m [a 1] (print a))\n(bar)", { "1:15: unknown name foo", "3:2: unknown name bar" })
+reports("(macro m [x] `(foo ,x))\n(m 1)\n(m 2)", { "2:1: unknown name foo" })
+reports("(macro m [x] `(if ,x))\n(m 1)\n(m 2)", { "2:1: if expects a condition and a value" })
+reports("(macro m [x] (x.y.z))\n(print (m 1) (foo))", {
+	"2:8: macro m failed: attempt to index nil with 'z'", "2:15: unknown name foo",
+})
+reports("(macro m [] `(splice (m) (m)))\n(m)\n(foo)", { "2:1: macro expansion of m does not terminate", "3:2: unknown name foo" })
+do
+	local options = {
+		readModule = function(required: string, _from: string): (string, string)
+			local modules = { ["./bad"] = "(macro each-one [x] (foo x))\n(macro two [x] (bar x))", ["./good"] = "(macro good [x] x)" }
+			return modules[required] or error("no module " .. required, 0), required .. ".taro"
+		end,
+	}
+	-- Any head that the file does not bind may be one of the missing macros.
+	reports("(import-macros :./bad)\n(each-one [a] (print a))\n(print (+ nope 1))", {
+		"./bad.taro:1:22: unknown name foo", "./bad.taro:2:17: unknown name bar", "3:11: unknown name nope",
+	}, options)
+	reports("(import-macros {: god} :./good)\n(good 1)\n(local x)", {
+		"1:19: module ./good does not define macro god", "3:1: local expects a name and a value",
+	}, options)
+end
+-- A REPL entry with errors changes nothing in the session.
+do
+	local session = { bindings = {}, macros = {} }
+	reports("(macro m [] 1) (local x (foo)) (bar)", { "1:26: unknown name foo", "1:33: unknown name bar" }, { repl = session })
+	assert(next(session.bindings) == nil and next(session.macros) == nil)
 end
 print("Taro tests passed")

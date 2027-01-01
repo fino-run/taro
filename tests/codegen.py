@@ -1844,7 +1844,7 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(values, ["nil", "<function>", "1", "2", "2", "nil", "4", '"a"\t1', "7"])
         self.assertEqual(result.stderr.splitlines(), [
             "repl:1:1: attempt to perform arithmetic (add) on number and string",
-            "repl:1:7: unexpected )",
+            "repl:1:7: unexpected ); (oops) at 1:1 already ended at 1:6",
         ])
 
     def files(self, files):
@@ -2327,6 +2327,48 @@ class CodegenTests(unittest.TestCase):
 
         self.assertEqual(self.check_json("missing"), (1, {
             "diagnostics": [], "unchecked": [], "failure": "missing: no such file or directory"}))
+
+    def test_every_error(self):
+        # All compile errors of a file at once, from each command that compiles (#214).
+        self.files({
+            "main.taro": "(macro say [] (print \"once\") 1)\n(print (say) foo)\n(fn f [x: {string}] x)\n(bar)\n",
+            "user.taro": "(local m (require :./main))\n(print m)\n",
+            "many.taro": "".join(f"(print n{n})\n" for n in range(1, 62)),
+            "a_test.taro": "(print foo)\n(bar)\n",
+        })
+        places = ["2:14: unknown name foo", "3:11: record type expects field/type pairs; an array of string is [string]",
+                  "4:2: unknown name bar"]
+        wanted = [f"main.taro:{place}" for place in places]
+        cli = ROOT / "cli.luau"
+        for args in (["main.taro"], ["-c", "main.taro"], ["check", "main.taro"], ["user.taro"]):
+            with self.subTest(args=args):
+                result = run("lune", "run", cli, *args, check=False, cwd=self.directory)
+                self.assertEqual((result.returncode, result.stderr.splitlines()), (1, wanted))
+                # The macro ran once more for the other errors, and printed nothing then.
+                self.assertEqual(result.stdout, "once\n")
+        code, report = self.check_json("user.taro", printed="once\n")
+        self.assertEqual((code, report["unchecked"]), (1, ["user.taro"]))
+        self.assertEqual([f"{d['file']}:{d['line']}:{d['column']}: {d['message']}" for d in report["diagnostics"]], wanted)
+        result = run("lune", "run", cli, "test", "a_test.taro", check=False, cwd=self.directory)
+        self.assertEqual(result.stdout.splitlines()[:3],
+                         ["ERROR a_test.taro", "  a_test.taro:1:8: unknown name foo", "  a_test.taro:2:2: unknown name bar"])
+
+        # A terminal gets the first 50 of a file, and JSON all of them.
+        for args in (["many.taro"], ["check", "many.taro", "main.taro"]):
+            lines = run("lune", "run", cli, *args, check=False, cwd=self.directory).stderr.splitlines()
+            self.assertEqual(lines[49:51], ["many.taro:50:8: unknown name n50", "many.taro: 11 more errors"])
+            self.assertEqual(lines[51:], wanted if "check" in args else [])
+        self.assertEqual(len(self.check_json("many.taro")[1]["diagnostics"]), 61)
+
+        # A reply of the editor protocol has the first. Code that stops early and has another error is
+        # not incomplete.
+        requests = [{"id": 1, "op": "eval", "code": "(print foo)\n(bar)"}, {"id": 2, "op": "eval", "code": "(print foo)\n(bar"},
+                    {"id": 3, "op": "eval", "code": "(print 1)\n(print 2"}]
+        result = run("lune", "run", cli, "repl", "--json", input="".join(json.dumps(r) + "\n" for r in requests))
+        first, second, third = [json.loads(line)["error"] for line in result.stdout.splitlines()]
+        self.assertEqual(first, {"message": "unknown name foo", "file": "repl", "line": 1, "column": 8})
+        self.assertEqual(second, first)
+        self.assertEqual(third, {"message": "unclosed list, expected )", "file": "repl", "line": 2, "column": 1, "incomplete": True})
 
     def test_check_unsaved(self):
         src = self.directory / "src"

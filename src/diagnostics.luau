@@ -1,12 +1,15 @@
 --!strict
 -- What `taro check` reports, as text and as the JSON that docs/reference.md describes.
 local Protocol = require("./protocol")
+local Recover = require("./recover")
+-- How many compile errors of a file a terminal shows.
+local shown = 50
 
 -- Text at a place in a file. `kind` is set where the text does not start with one, as that of
 -- luau-analyze does: "TypeError: ...".
 export type Problem = { file: string?, line: number?, column: number?, kind: string?, text: string }
 
--- An error from Taro's compiler, such as "src/main.taro:3:5: unknown name x", as a problem.
+-- One error from Taro's compiler, such as "src/main.taro:3:5: unknown name x", as a problem.
 local function parse(text: string): Problem
 	local file, line, column, rest = text:match("^([^\n]-):(%d+):(%d+): (.*)$")
 	if not file then
@@ -16,6 +19,15 @@ local function parse(text: string): Problem
 		file, rest = text:match("^([^\n]-%.taro): (.*)$")
 	end
 	return { file = file, line = tonumber(line or ""), column = tonumber(column or ""), kind = "CompileError", text = rest or text }
+end
+
+-- The errors in a text that the compiler raised.
+local function parseAll(text: string): {Problem}
+	local problems: {Problem} = {}
+	for _, problem in Recover.split(text) do
+		table.insert(problems, parse(problem))
+	end
+	return problems
 end
 
 -- The text of a problem after its place, as in "src/main.taro:3:5: unknown name x".
@@ -38,6 +50,45 @@ local function distinct(problems: {Problem}): {Problem}
 		end
 	end
 	return left
+end
+
+-- The problems as a terminal shows them: of the compile errors of a file, the first ones, and how many
+-- more there are.
+local function brief(problems: {Problem}): {Problem}
+	local counts: {[string]: number} = {}
+	local left: {Problem} = {}
+	local function close(file: string?)
+		local more = (counts[file or ""] or 0) - shown
+		if more > 0 then
+			table.insert(left, { file = file, text = more .. (if more == 1 then " more error" else " more errors") })
+		end
+	end
+	for i, problem in problems do
+		local file = problem.file or ""
+		if problem.kind == "CompileError" then
+			counts[file] = (counts[file] or 0) + 1
+		end
+		if problem.kind ~= "CompileError" or counts[file] <= shown then
+			table.insert(left, problem)
+		end
+		local after = problems[i + 1]
+		if problem.kind == "CompileError" and not (after and after.kind == "CompileError" and after.file == problem.file) then
+			close(problem.file)
+		end
+	end
+	return left
+end
+
+-- A text that the compiler raised, as a terminal shows it. Any other text stays as it is.
+local function briefText(text: string): string
+	if #Recover.split(text) <= shown then
+		return text
+	end
+	local lines: {string} = {}
+	for _, problem in brief(parseAll(text)) do
+		table.insert(lines, show(problem))
+	end
+	return table.concat(lines, "\n")
 end
 
 -- One line of JSON. `failure` says why the check did not finish.
@@ -110,4 +161,6 @@ local schema = [[
 }
 ]]
 
-return { parse = parse, show = show, distinct = distinct, encode = encode, schema = schema }
+return {
+	parse = parse, parseAll = parseAll, brief = brief, briefText = briefText, show = show, distinct = distinct, encode = encode, schema = schema,
+}

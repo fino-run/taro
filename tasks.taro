@@ -19,6 +19,11 @@
   (table.insert args root)
   (sh! "luau" (table.unpack args)))
 
+(task :mistakes "Run generated programs with mistakes planted in them; takes the same arguments"
+  (local args: [any] ["tests/programs/mistakes.luau" "-a" ...])
+  (table.insert args root)
+  (sh! "luau" (table.unpack args)))
+
 (task :codegen "Run tests/codegen.py"
   (sh! (or (. process.env "PYTHON") "python3") "tests/codegen.py" root))
 
@@ -35,7 +40,7 @@
 (task :fmt "Format the .taro files that tests/format.luau checks"
   (sh! "lune" "run" "cli.luau" "fmt" "examples" "bench/taro" "lib" "tests/lib" "tasks.taro" root))
 
-(task :check {:depends [:analyze :unit :programs :codegen :lib :docs :format]}
+(task :check {:depends [:analyze :unit :programs :mistakes :codegen :lib :docs :format]}
   "Run the checks above; ./scripts/test.sh also tests commit messages and the editor")
 
 (task :bundle "Build the taro executable for this machine as dist/taro"

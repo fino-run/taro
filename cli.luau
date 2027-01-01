@@ -9,6 +9,7 @@ local Format = require("./src/format")
 local Repl = require("./src/repl")
 local Protocol = require("./src/protocol")
 local Diagnostics = require("./src/diagnostics")
+local Recover = require("./src/recover")
 local Paths = require("./src/paths")
 local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
@@ -83,7 +84,7 @@ end
 taskRequires["task-root"] = { module = "@taro/task", field = "task-root" }
 
 local function exitWith(message: string, code: number): never
-	stdio.ewrite(message .. "\n")
+	stdio.ewrite(Diagnostics.briefText(message) .. "\n")
 	return process.exit(code)
 end
 
@@ -878,8 +879,13 @@ local function incomplete(message: string, path: string): boolean
 	if message:sub(1, #path + 1) ~= path .. ":" then
 		return false
 	end
-	return message:find(": unclosed ", 1, true) ~= nil or message:find(": unterminated string", 1, true) ~= nil
-		or message:find(": expected a form after ", 1, true) ~= nil
+	for _, problem in Recover.split(message) do
+		if not (problem:find(": unclosed ", 1, true) or problem:find(": unterminated string", 1, true)
+			or problem:find(": expected a form after ", 1, true)) then
+			return false
+		end
+	end
+	return true
 end
 
 if command == "new" then
@@ -1292,7 +1298,7 @@ if command == "repl" then
 		end
 		buffer = ""
 		if not compiled then
-			stdio.ewrite(tostring(chunk) .. "\n")
+			stdio.ewrite(Diagnostics.briefText(tostring(chunk)) .. "\n")
 			continue
 		end
 		local results = table.pack(pcall(chunk))
@@ -1472,7 +1478,8 @@ if command == "test" then
 		end)
 		if not loaded then
 			broken += 1
-			stdio.write(("ERROR %s\n  %s\n"):format(file, locateError(tostring(problem), maps)))
+			local text = Diagnostics.briefText(locateError(tostring(problem), maps))
+			stdio.write(("ERROR %s\n  %s\n"):format(file, (text:gsub("\n", "\n  "))))
 			continue
 		end
 		for at = first, #tests do
@@ -1751,7 +1758,7 @@ local function finish(code: number, failure: string?): never
 		stdio.write(Diagnostics.encode(problems, unchecked, failure) .. "\n")
 		return process.exit(code)
 	end
-	for _, problem in problems do
+	for _, problem in Diagnostics.brief(problems) do
 		stdio.ewrite(Diagnostics.show(problem) .. "\n")
 	end
 	if failure then
@@ -1831,7 +1838,8 @@ do
 		local compiled, problem = pcall(visit, path)
 		if not compiled then
 			broken[path] = true
-			table.insert(problems, Diagnostics.parse(tostring(problem)))
+			local found = Diagnostics.parseAll(tostring(problem))
+			table.move(found, 1, #found, #problems + 1, problems)
 		end
 	end
 	local settled = false

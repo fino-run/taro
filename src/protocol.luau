@@ -2,6 +2,7 @@
 -- The REPL for editors, `taro repl --json`: one JSON object per line in, one per line out. Each
 -- operation does what the comma command of the same name does; docs/reference.md describes them.
 local Repl = require("./repl")
+local Recover = require("./recover")
 
 export type Host = Repl.Host & {
 	version: string,
@@ -222,12 +223,18 @@ local function reply(host: Host, line: string): string
 	else
 		local problem: any = result
 		local uncompiled = type(problem) == "table" and type(problem.taroProblem) == "string"
+		local incomplete = false
 		-- An error value's own __tostring can fail.
 		local described, text = pcall(function(): string
 			return if uncompiled then problem.taroProblem else host.describe(problem)
 		end)
+		if uncompiled then
+			-- The reply has one error, the first.
+			incomplete = host.incomplete(text, request.file)
+			text = Recover.split(text)[1]
+		end
 		local shown = problemFields(if described then text else "an error value that cannot be shown")
-		if uncompiled and host.incomplete(text, request.file) then
+		if incomplete then
 			table.insert(shown, { name = "incomplete", value = true })
 		end
 		table.insert(fields, { name = "error", value = shown })

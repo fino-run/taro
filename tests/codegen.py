@@ -294,6 +294,30 @@ class CodegenTests(unittest.TestCase):
                 errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
                 self.assertIn("TypeError", errors)
 
+    def test_case_that_ends_with_a_name(self):
+        # A name matches every value but nil, so where the type rules out nil, one always does
+        # (#279).
+        target = self.compile("""
+            (type-alias S (| {:kind :a :r number} {:kind :b}))
+            (fn bare [s: string] -> number (local x (case s :one 1 other (# other))) (+ x 1))
+            (fn tagged [s: S] -> number (local x (case s {:kind :a : r} r other (# other.kind))) (+ x 1))
+            (fn result [s: string] (case s :one 1 other (# other)))
+            (fn called [n: number] -> number (+ 1 (case (tostring n) :1 10 other (# other))))
+            (print (bare "one") (bare "three") (tagged {:kind :a :r 4}) (tagged {:kind :b}) (+ (result "two") 1)
+              (called 1) (called 234))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["2", "6", "5", "2", "4", "11", "4"])
+        # Where the value can be nil, so can the result.
+        for value, body in [("string?", "(# other)"), ("string", "(when (= other :two) 2)")]:
+            with self.subTest(value=value, body=body):
+                program = f"(fn f [s: {value}] -> number (local x (case s :one 1 other {body})) (%s)) (print (f :three))"
+                target = self.compile(program % "or x -1")
+                run("luau-analyze", target)
+                target = self.compile(program % "+ x 1")
+                errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
+                self.assertIn("TypeError", errors)
+
     def test_case_in_typed_function(self):
         # Where the declared result type rules out nil, a case that matches nothing raises
         # instead of returning nil, so clauses that cover a union check strictly (#44).
@@ -311,6 +335,17 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", "--codegen", target).stdout.split(),
                          ["3", "nil", "false", "no", "case", "matched"])
+
+    def test_case_with_a_clause_that_cannot_run(self):
+        # [y 2] matches only what [a] matched before it, so its code is left out. It would read the
+        # value where the name a hides it (#281).
+        target = self.compile("""
+            (fn f [a: [number]] -> number (local z (case a [a] a (or [y 2] [_ y]) y _ 0)) z)
+            (print (f [3 2]) (f []))
+        """)
+        self.assertNotIn("== 2", target.read_text())
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["3", "0"])
 
     def test_operator_arity(self):
         # Chained comparisons and one-operand arithmetic check strictly (#59).

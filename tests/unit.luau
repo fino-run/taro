@@ -862,6 +862,8 @@ check("(case [1 2 3] [& [& [a & [& [b c]]]]] (.. a b c))", "123")
 -- A pattern after & sees the items that table.unpack gives, and no others.
 check("(local xs (setmetatable [1] {:__index {2 9}})) (case xs [a & [b &as rest]] b _ :miss)", "miss")
 check("(local xs [1]) (tset xs 3 9) (case xs [a & [_ c &as rest]] c _ :miss)", "miss")
+-- A clause that only binds names can hold a test further in, and then the next clause counts.
+check("(local z (case [] (where [& xs] (case xs [& [b]] nil _ true)) 1 _ 2)) z", 1)
 rejects("(case [1] [a & [& b c]] 1)", "case.taro:1:17: & expects one rest pattern at the end")
 check("(case {:kind :circle :r 2} {:kind :rect} :rect {:kind :circle : r} r)", 2)
 check("(case {:p {:x 1}} {:p {:x x}} x)", 1)

@@ -10,7 +10,7 @@ Setup A of [#269](https://github.com/fino-run/taro/issues/269): files, the whole
 | Final runs right | 24 of 24 | 24 of 24 | 10 of 10 | 10 of 10 |
 | First draft runs right and passes `check` | 17 of 24 (51 to 85%) | | 6 of 10 (31 to 83%) | |
 | Final runs right and passes `check` | 24 of 24 (86 to 100%) | | 10 of 10 (72 to 100%) | |
-| Commands, median | 7 | 4 | 9 | 6 |
+| Commands, median | 6.5 | 4 | 9 | 6 |
 
 Ranges are 95% Wilson intervals. Against itself, Taro's first and second attempts at `tasks/` differ by 8 points in the `check` row (-17 to +33), and by 0 in the others.
 

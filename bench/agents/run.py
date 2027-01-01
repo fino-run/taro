@@ -9,6 +9,7 @@ import os
 import random
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -192,7 +193,7 @@ def score(a):
     attempts = [json.loads(x) for x in open(os.path.join(a.out, "attempts.jsonl"))]
 
     def one(x):
-        log, program = os.path.join(a.out, "logs", x["id"]), os.path.join(x["dir"], LANGS[x["lang"]]["program"])
+        log, program = os.path.join(a.out, "logs", x["id"]), os.path.join(a.out, "work", x["id"], LANGS[x["lang"]]["program"])
         calls = [json.loads(c) for c in open(os.path.join(log, "calls.jsonl"))] if os.path.exists(os.path.join(log, "calls.jsonl")) else []
         versions = sorted(os.listdir(os.path.join(log, "versions")))
         row = {k: x[k] for k in ("id", "task", "lang", "attempt")}
@@ -245,7 +246,7 @@ def report(settings, rows):
     langs = [x for x in LANGS if any(r["lang"] == x for r in rows)]
     right = lambda when: lambda r: r[when]["ok"]
     both = lambda when: lambda r: r[when]["ok"] and r[when].get("check", True)
-    median = lambda xs: sorted(xs)[len(xs) // 2]
+    median = lambda xs: f"{statistics.median(xs):g}"
     table = lambda head, body: "\n".join("| " + " | ".join(map(str, r)) + " |" for r in [head, ["---"] * len(head)] + body) + "\n"
     of = {x: [r for r in rows if r["lang"] == x] for x in langs}
     lines = [(t, [wilson(sum(map(f, of[x])), len(of[x])) for x in langs]) for t, f in
@@ -277,7 +278,7 @@ def report(settings, rows):
 
 def selftest(a):
     """Run the reference solutions, and broken copies of them, as if agents had written them."""
-    with tempfile.TemporaryDirectory() as out:
+    with tempfile.TemporaryDirectory() as kept, tempfile.TemporaryDirectory() as out:
         a.out, a.langs, a.attempts = out, ["python"], 2
         for x in prepare(a):
             source = open(os.path.join(a.task_dir, x["task"] + ".py")).read()
@@ -286,7 +287,12 @@ def selftest(a):
                     "    def items(self):\n        import os; return [(p, self[p]) for d, _, n in os.walk('.') for p in [os.path.join(d, f)[2:] for f in n]]\n"
             write_files(x["dir"], {"main.py": source + files + broken + "import sys\nout, code = solve(sys.argv[1:], Files())\nsys.stdout.write(out)\nsys.exit(code)\n"})
             subprocess.run(["./python", "main.py", *load(a.task_dir, [x["task"]])[x["task"]].SAMPLE[0]], cwd=x["dir"], capture_output=True)
-        bad = [r["id"] for r in score(a) if r["final"]["ok"] != (r["attempt"] == 1) or r["calls"] != 1 or r["versions"] != 1]
+        # Scored where it ran, then from a copy once that directory is gone, as `run` leaves a round.
+        rows = score(a)
+        shutil.copytree(out, kept, dirs_exist_ok=True)
+        shutil.rmtree(os.path.join(out, "work"))
+        a.out = kept
+        bad = [r["id"] for r, again in zip(rows, score(a)) if r != again or r["final"]["ok"] != (r["attempt"] == 1) or r["calls"] != 1 or r["versions"] != 1]
     sys.exit(f"wrong score: {', '.join(bad)}" if bad else 0)
 
 

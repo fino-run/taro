@@ -13,7 +13,7 @@ local luau, map = taro.compileWithMap(source, "file.taro")
 local line, column = taro.locate(map, generatedLine, generatedColumn)
 ```
 
-Taro reports syntax and form errors as `file:line:column: message`, with byte columns.
+`compile` raises a string with every error in the source, each on a line of its own as `file:line:column: message`, with byte columns. See [Errors](#errors).
 
 | Option | Effect |
 | --- | --- |
@@ -101,9 +101,34 @@ A JSON `null` is read as `nil`, and Lune's `serde` has no value that stands for 
 
 `check` and `fmt` take any number of files and directories, such as `taro check src tests tasks.taro`, and work on each file once. A path that does not exist is an error, with exit code 1, before anything is changed or checked.
 
-For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory is outside the project, in the system's directory for such files, so a check writes nothing beside the sources and two checks can run at once. The `.luaurc` files in the deepest directory that holds all of those modules, and above it, apply. The compiler stops at the first error in a file, and the types of that file and of the files that reach it are not checked; the other files are. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is 0, or 1 if the analyzer reports anything. Code that passes one of Luau's limits, such as 200 locals in a function, is an error at its position too, as it is when the file runs. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory. It also exits with code 2, after printing what the analyzer reported, if the analyzer does not finish: it crashed, was killed or ran out of memory, or gave another exit code or no reason for a failure.
+For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory is outside the project, in the system's directory for such files, so a check writes nothing beside the sources and two checks can run at once. The `.luaurc` files in the deepest directory that holds all of those modules, and above it, apply. The types of a file with a [compile error](#errors), and of the files that reach it, are not checked; the other files are. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is 0, or 1 if the analyzer reports anything. Code that passes one of Luau's limits, such as 200 locals in a function, is an error at its position too, as it is when the file runs. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory. It also exits with code 2, after printing what the analyzer reported, if the analyzer does not finish: it crashed, was killed or ran out of memory, or gave another exit code or no reason for a failure.
 
 A `@lune/...` require checks against the type definitions that `lune setup` writes to `~/.lune/.typedefs/<version>`, for the Lune version running `taro`. `check` runs `lune setup` if they are missing, copies them into the temporary directory, and points a `.luaurc` alias there.
+
+### Errors
+
+Every command that compiles gives all compile errors of a file at once, in the order of the source. This `main.taro` has three:
+
+```text
+(fn total [orders: {number}] -> number
+  (accumulate [sum 0 _ n (ipairs order)] (+ sum n)))
+
+(print (totl [1 2]))
+```
+
+```text
+main.taro:1:20: record type expects field/type pairs; an array of number is [number]
+main.taro:2:34: unknown name order
+main.taro:4:9: unknown name totl
+```
+
+An error that would only follow from another is left out, so a mistake can show up once the ones before it are fixed:
+
+- **An unknown name** is reported where it is first used, not at each use. What an unknown name is called with is not checked, since the name may be a form of another language, such as `defn`.
+- **Brackets and quotes.** Nothing else is reported for a top-level form whose brackets or quotes do not match, or for the names it may define. The next form that starts in column 1 is read as usual. A `)` too many says where the form before it ended, which is often where the mistake is.
+- **Macros.** Where a macro has an error, its calls are not checked.
+
+On a terminal, a file shows its first 50 errors and how many more there are. [`--json`](#check-results-as-json) gives up to 1,000. Errors that a program raises while it runs still come one at a time.
 
 ### Check results as JSON
 
@@ -191,7 +216,7 @@ A request has an `op` and, for most operations, `code`. Each operation from `doc
 
 - `id`, a string or a number up to 2^53, is copied to the reply.
 - `eval` and `compile` take `file`, `line` and `column`, which say where the code is from, so that errors and `find` give positions in that file. `file` is relative to the directory `taro` runs in, and the code's relative requires start from it. Without them the code is at `repl:1:1`. Lines and columns count from 1, and columns count bytes of UTF-8. Replies write paths with `/` and without `./`.
-- A request that fails has `error` in its reply in place of a result: a `message` and, where they are known, the `file`, `line` and `column`; an error in a `.luau` module has no `column`. `incomplete` is `true` when the code only stops early, inside a form or a string.
+- A request that fails has `error` in its reply in place of a result: a `message` and, where they are known, the `file`, `line` and `column`; an error in a `.luau` module has no `column`. Of several compile errors, it has the first. `incomplete` is `true` when the code only stops early, inside a form or a string.
 - `out` and `err` hold what the program wrote to standard output and standard error since the last reply, when there is any. Commands it runs with `stdio` set to `"forward"` or `"inherit"` count too.
 - The program cannot read standard input, which holds the requests, or end the session: `stdio.readLine`, `readToEnd` and `prompt`, and `process.exit`, raise an error.
 - Ignore fields you do not know. A change that would break a client gives `protocol` a new number.

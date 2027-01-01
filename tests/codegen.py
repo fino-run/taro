@@ -1090,10 +1090,21 @@ class CodegenTests(unittest.TestCase):
 (fn key [k: Key] -> number (+ 1 (match k :a 1 :b 2 :c 3)))
 (fn reply [r: Reply] -> number (+ 1 (case r {:ok true :key :a} 1 {:ok true :key (or :b :c)} 2 {:ok false} 3)))
 (fn inferred [k: Key] (case k :a 1 (or :b :c) 2))
-(print (area {:kind :dot}) (key :c) (reply {:ok true :key :b}) (+ 1 (inferred :b)))
+(fn names [p: (| {:kind :a :x number :y number?} {:kind :b})] -> number
+  (+ (case p {:kind :a : x : ?y} 1 {:kind :b} 2) (case p {:kind :a :x ?v :y ?w &as p} 1 {:kind :b} 2)))
+(print (area {:kind :dot}) (key :c) (reply {:ok true :key :b}) (+ 1 (inferred :b)) (names {:kind :b}))
 """
         self.assertEqual(self.check_lines(program), (0, []))
-        self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["2", "4", "3", "3"])
+        self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["2", "4", "3", "3", "4"])
+        # A name that a pattern repeats is an equality test, also with ? before it.
+        for pattern in ["{:kind :a :x v :y v}", "{:kind :a :x ?v :y v}", "{:kind :a :x v :y ?v}", "{:kind :a :x ?v :y ?v}",
+                        "{:kind :a :x (or ?v [v]) :y ?v}", "{:kind :a :x v &as v}", "{:kind :a &as ?v :x ?v}"]:
+            with self.subTest(pattern=pattern):
+                code, lines = self.check_lines("(fn f [p: (| {:kind :a :x number :y number} {:kind :b})] -> number\n"
+                                               f"  (+ 1 (case p {pattern} 1 {{:kind :b}} 2)))\n(print f)\n")
+                self.assertEqual(code, 1)
+                self.assertIn("2:8: TypeError: case does not handle {:kind :a}", lines)
+                self.assertTrue(any("number?" in line for line in lines), lines)
         # Elsewhere the value can be nil.
         for case in [
             "(fn f [k: Key? n: number] -> number (+ n (case k :a 1 :b 2 :c 3)))",

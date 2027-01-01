@@ -385,22 +385,37 @@ local function patternType(pattern: Node, pinned: (string) -> boolean, bound: Se
 	if literal then
 		return literal
 	elseif pattern.kind == "symbol" and pattern.value ~= "nil" and pattern.value:sub(1, 1) ~= ":" then
-		local name = pattern.value
-		if name == "_" or name:sub(1, 1) == "?" then
+		if pattern.value == "_" then
 			return "unknown"
-		elseif bound[name] or pinned(name) then
+		end
+		-- ?x binds x, also to nil. A name that the pattern has already is an equality test.
+		local nilable = pattern.value:sub(1, 1) == "?"
+		local name = if nilable then pattern.value:sub(2) else pattern.value
+		if bound[name] or (not nilable and pinned(name)) then
 			return "number"
 		end
 		bound[name] = true
-		return "string"
+		return if nilable then "unknown" else "string"
 	elseif isForm(pattern, "or") then
 		local parts: {string} = {}
+		local before = table.clone(bound)
 		for i = 2, #pattern.items do
-			table.insert(parts, patternType(pattern.items[i], pinned, table.clone(bound)))
+			local names = table.clone(before)
+			table.insert(parts, patternType(pattern.items[i], pinned, names))
+			for name in names do
+				bound[name] = true
+			end
 		end
 		return "(" .. table.concat(parts, " | ") .. ")"
 	elseif pattern.kind == "map" then
 		local fields, all = entries(pattern)
+		for i = 1, #pattern.items - 1, 2 do
+			if pattern.items[i].value == "&as" and pattern.items[i].kind == "symbol" then
+				local name = pattern.items[i + 1].value:gsub("^%?", "")
+				all = all and not bound[name] and not pinned(name)
+				bound[name] = true
+			end
+		end
 		local parts: {string} = if all then {} else { '["(guard)"]: number' }
 		for _, entry in fields do
 			table.insert(parts, "[" .. entry.key .. "]: " .. patternType(entry.value, pinned, bound))

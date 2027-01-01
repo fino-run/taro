@@ -4065,9 +4065,10 @@ class CodegenTests(unittest.TestCase):
         line = "ran[number] = debug.info"
         self.assertIn(line, text)
         runner.write_text(text.replace(line, fault + line))
-        result = run("luau", runner, "-a", "1", "1", check=False)
-        self.assertEqual(result.returncode, 1)
-        self.assertRegex(result.stdout, r"seed 1, error while checking lines\n[^\n]*: probe\n")
+        # A relative path, since on Windows luau does not resolve a require from an absolute one.
+        result = run("luau", "tests/programs/run.luau", "-a", "1", "1", check=False, cwd=self.directory)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stdout, r"seed 1, error while checking lines\n[^\n]*: probe\n", result.stderr)
         self.assertRegex(result.stdout, r"\(t \d+")
 
 

@@ -1,6 +1,6 @@
 # Taro for VS Code
 
-Syntax highlighting, formatting, evaluation, bracket matching and comment toggling for [Taro](https://github.com/fino-run/taro) `.taro` files in [VS Code](https://code.visualstudio.com).
+Syntax highlighting, errors, formatting, evaluation, bracket matching and comment toggling for [Taro](https://github.com/fino-run/taro) `.taro` files in [VS Code](https://code.visualstudio.com).
 
 ## Install
 
@@ -19,6 +19,23 @@ The extension is not on the Marketplace yet. Install it from a checkout of the T
   npx @vscode/vsce package
   code --install-extension taro-*.vsix
   ```
+
+## Errors
+
+What [`taro check`](https://github.com/fino-run/taro/blob/main/docs/reference.md#command-line) finds in the open `.taro` files shows in the editor and in the Problems panel while you type: compile errors, type errors and lints. It needs `luau-analyze` on PATH, as `taro check` does, and a Taro later than 0.3.0.
+
+| `taro.check` | When |
+| --- | --- |
+| `"onType"`, the default | A quarter of a second after a change, and when a file is opened, saved or changed by another program |
+| `"onSave"` | When a file is opened, saved or changed by another program |
+| `"off"` | Never |
+
+- The open files of a workspace folder are checked together, with their text in the editor, saved or not. The modules they require are checked too, as saved if they are not open.
+- A change stops a check that is running and starts another.
+- The compiler stops at the first error in a file, so a bracket that is not closed hides what follows it. A file that requires one with such an error keeps the type errors it had.
+- A check that does not end in a minute is stopped.
+- Checking runs the macros of the files. In a folder that is not trusted, VS Code turns the extension off, so nothing runs.
+- If a check cannot run, a message says why once, and it is in the Taro output channel.
 
 ## Formatting
 
@@ -60,4 +77,4 @@ The grammar is a [TextMate grammar](https://macromates.com/manual/en/language_gr
 
 ## Tests
 
-`npm ci && npm test` runs the formatter and a session through the repository's `cli.luau`, when [`lune`](https://github.com/lune-org/lune) is installed, and tokenizes example forms with [`vscode-textmate`](https://github.com/microsoft/vscode-textmate), the engine VS Code uses, and checks their scopes. It also checks that every `.taro` file under `examples/` and `bench/`, and every Taro block in the docs, tokenizes with no invalid token and every bracket closed. `./scripts/test.sh` runs these tests when `npm` is installed.
+`npm ci && npm test` runs the formatter, a check and a session through the repository's `cli.luau`, when [`lune`](https://github.com/lune-org/lune) is installed, and tokenizes example forms with [`vscode-textmate`](https://github.com/microsoft/vscode-textmate), the engine VS Code uses, and checks their scopes. It also checks that every `.taro` file under `examples/` and `bench/`, and every Taro block in the docs, tokenizes with no invalid token and every bracket closed. `./scripts/test.sh` runs these tests when `npm` is installed.

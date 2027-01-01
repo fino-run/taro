@@ -2,8 +2,6 @@
 /*.luau
 !/cli.luau
 examples/*.luau
-# Left behind only if check is interrupted
-.taro-check/
 /dist/
 # Development dependencies of the VS Code extension
 editors/vscode/node_modules/

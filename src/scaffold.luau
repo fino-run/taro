@@ -78,8 +78,6 @@ luau = "luau-lang/luau@{luau}"
 ]],
 	[".gitignore"] = [[
 /out/
-# Left behind only if `taro check` is interrupted
-.taro-check/
 ]],
 	[".gitattributes"] = [[
 # `taro fmt --check` reports the CRLF line endings that Git can write on Windows.

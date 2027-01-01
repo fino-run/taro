@@ -830,6 +830,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	local temporaries = 0
+
+	-- Number temporaries and fresh names after those a program writes itself, so that a local
+	-- it names __taro_tmp1 or __taro_g1_x is never one of them.
+	local function skipWritten(node: Node)
+		if node.kind == "symbol" then
+			local kind, digits = node.value:match("^__taro_([tmpg]+)(%d+)")
+			local n = if digits and #digits < 16 then tonumber(digits) :: number else 0
+			if kind == "tmp" then
+				temporaries = math.max(temporaries, n)
+			elseif kind == "g" then
+				state.gensyms = math.max(state.gensyms, n)
+			end
+		end
+		for _, item in node.items do
+			skipWritten(item)
+		end
+	end
+
 	local function temporary(): string
 		temporaries += 1
 		return "__taro_tmp" .. temporaries
@@ -4650,6 +4668,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			definition = nil
 		end
 		first = false
+	end
+	for _, form in forms do
+		skipWritten(form)
 	end
 	for _, form in forms do
 		expandTop(form, 0)

@@ -30,8 +30,8 @@ local otherNames = ([[error math type table error math type table error math typ
 local valueTypes = { "number", "number", "number", "boolean", "string", "[number]", "Point", "Shape", "number?", "[Point]" }
 local PAIR = "(values number number)"
 
--- With `checked`, the program is a small one that `taro check` has to pass: it leaves out the few
--- shapes whose types Luau does not infer.
+-- With `checked`, the program is a small one that `taro check` has to pass. It leaves out shapes
+-- whose types Luau does not infer, though about 1 in 5,000 still has one.
 local function generate(seed: number, checked: boolean?): string
 	math.randomseed(seed)
 	-- About how many expressions are left to write.
@@ -248,7 +248,8 @@ local function generate(seed: number, checked: boolean?): string
 			local form = "%s"
 			-- Luau takes a string written here for a value that no other can equal, and can
 			-- lose the type of a value that has no name.
-			if subject:find("^[%(%[{]") and (checked or chance(0.5)) or subject:find('^[:"]') or subject == "nil" then
+			if subject:find("^[%(%[{]") and (checked or chance(0.5)) or subject:find('^[:"]') or subject == "nil"
+				or checked and kind == "number?" then
 				-- A name for the value, which the patterns can bind again.
 				local name = newName()
 				form = ("(let [%s: %s %s] %%s)"):format(name, kind, subject:gsub("%%", "%%%%"))
@@ -279,12 +280,16 @@ local function generate(seed: number, checked: boolean?): string
 					tested = text
 					-- Luau cannot always use a value whose tag it knows as a Shape again.
 					if checked and kind == "Shape" and found.subject then declare(subject, "none") end
-					for _, entry in ipairs(found) do declare(entry[1], entry[2]) end
+					for _, entry in ipairs(found) do
+						declare(entry[1], if checked and entry[2] == "Shape" then "none" else entry[2])
+					end
 					if chance(0.3) then
 						local outer = guard
 						guard = true
 						text = ("(where %s %s)"):format(text, expr("boolean", math.min(depth - 1, 1)))
-						guard, matched = outer, nil
+						guard = outer
+						-- Luau takes a tag as handled, even if the guard is false.
+						matched = if checked and matched and matched:find("^:") then matched else nil
 					end
 					local body = make()
 					if #found > 0 and chance(0.4) then
@@ -357,7 +362,12 @@ local function generate(seed: number, checked: boolean?): string
 		function(kind, d) return trace(expr(kind, d)) end,
 		function(kind, d) return ("(same %s)"):format(expr(kind, d)) end,
 		function(kind, d) return ("(%s %s %s %s)"):format(pick({ "if", "if", "choose" }), expr("boolean", d), expr(kind, d), expr(kind, d)) end,
-		function(kind, d) return ("(if %s %s %s %s %s)"):format(expr("boolean", d), expr(kind, d), expr("boolean", d), expr(kind, d), expr(kind, d)) end,
+		function(kind, d)
+			local first, value, second = expr("boolean", d), expr(kind, d), expr("boolean", d)
+			-- Luau gives a name that was false already a type that no value has.
+			if checked and second == first then second = trace(second) end
+			return ("(if %s %s %s %s %s)"):format(first, value, second, expr(kind, d), expr(kind, d))
+		end,
 		function(kind, d) return ("(do %s)"):format(block(kind, d)) end,
 		function(kind, d)
 			return within(function()
@@ -412,7 +422,12 @@ local function generate(seed: number, checked: boolean?): string
 			function(d) return ("(# %s)"):format(indexed(pick({ "[number]", "string" }), d)) end,
 			function(d) return ("(. %s %s)"):format(indexed("Point", d), pick({ ":x", ":y" })) end,
 			function(d) return ("(or (. %s %s) %s)"):format(indexed("[number]", d), pick({ "1", "2", "3" }), expr("number", d)) end,
-			function(d) return ("(or %s %s)"):format(expr("number?", d), expr("number", d)) end,
+			function(d)
+				local first, second = expr("number?", d), expr("number", d)
+				-- Luau takes a number that is never false to have no type in the second part.
+				if checked then first = ("(:: %s number?)"):format(first) end
+				return ("(or %s %s)"):format(first, second)
+			end,
 			function(d)
 				return within(function()
 					local start = expr("number", d)
@@ -428,7 +443,8 @@ local function generate(seed: number, checked: boolean?): string
 					local start = pair(d)
 					local a, b = twoNames()
 					local form = ("(accumulate [(%s %s) %s %s] %s)"):format(a, b, start, items(d), pair(d))
-					return (pick({ "(pick-values 1 %s)", "(+ %s 1)", "(# [%s 2])", "(let [(one two) %s] (- one two))" })):gsub("%%s", function() return form end)
+					local text = (pick({ "(pick-values 1 %s)", "(+ %s 1)", "(# [%s 2])", "(let [(one two) %s] (- one two))" })):gsub("%%s", function() return form end)
+					return if checked then ("(:: %s number)"):format(text) else text
 				end)
 			end,
 			function(d)

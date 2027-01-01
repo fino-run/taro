@@ -1,45 +1,62 @@
 # Roadmap
 
-Taro compiles to typed Luau, runs scripts and tasks, as [Babashka](https://babashka.org) does for Clojure, and ships a core library. Next come diagnostics in an editor, and libraries that others can fetch.
+The plan for Taro, in order, with the issue for each piece. The aim of the next steps is a Lisp that coding agents write well, which also means clearer errors and better tools for people.
 
-This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
+Each step stands where it does because of what it needs or what it tells the steps after it. To change the plan, change this page in a pull request. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
 
-## Where Taro stands
+## Done
 
-| Area | State |
+Released up to [0.3.0](https://github.com/fino-run/taro/releases/tag/v0.3.0). [CHANGELOG.md](../CHANGELOG.md) has the details.
+
+| Area | What there is |
 | --- | --- |
-| Language | Most Fennel forms, macros, pattern matching, strict Luau types. See [fennel.md](fennel.md) |
-| Binary | One `taro` executable for Linux, macOS and Windows, built on [Lune](https://github.com/lune-org/lune) |
-| Startup | About 21 ms for `taro hello.taro`, of which Lune itself takes about 18 ms. Babashka quotes about 17 ms |
-| Runtime libraries | Lune's `fs`, `process`, `net`, `serde` (JSON, YAML, TOML), `regex`, `datetime` and `stdio` without `require`, and its `task` with one. Taro's `@taro/core`, `@taro/schema`, `@taro/mcp`, `@taro/api`, `@taro/test`, `@taro/script` and `@taro/task` |
-| Tools | `taro file.taro`, `-e`, the REPL, `build`, `check`, `fmt`, `test`, `task`, `new`, a VS Code extension for highlighting, formatting and evaluation |
-| Missing | Diagnostics in an editor, fetching dependencies |
+| Language | Most Fennel forms, macros, pattern matching, strict Luau types, functions on types. See [fennel.md](fennel.md) |
+| Scripts | `taro file.taro` ([#102](https://github.com/fino-run/taro/issues/102)), `-e` ([#89](https://github.com/fino-run/taro/issues/89)), `-i` and `-o` ([#95](https://github.com/fino-run/taro/issues/95)), tasks ([#96](https://github.com/fino-run/taro/issues/96)), one executable for Linux, macOS and Windows, built on [Lune](https://github.com/lune-org/lune). Scripts run with Luau's fast built-in calls and native code ([#177](https://github.com/fino-run/taro/issues/177)) |
+| Libraries | `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)), schemas that give a type, a validator, JSON Schema and random values ([#210](https://github.com/fino-run/taro/issues/210)), `@taro/script`, `@taro/task`, libraries of others through `.luaurc` ([#111](https://github.com/fino-run/taro/issues/111)) |
+| Typed modules | `taro add mcp` from an MCP server, `taro add api` from an OpenAPI description ([#216](https://github.com/fino-run/taro/issues/216), still open) |
+| Tests | `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), and `taro test --auto`, which makes tests from function types ([#211](https://github.com/fino-run/taro/issues/211)) |
+| Tools | `check` ([#90](https://github.com/fino-run/taro/issues/90)), `fmt`, `build`, `new` ([#103](https://github.com/fino-run/taro/issues/103)), the REPL and its commands ([#93](https://github.com/fino-run/taro/issues/93)), a REPL protocol in JSON and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)) |
 
-## Phases
+## In work
 
-| Phase | State |
-| --- | --- |
-| 1. Scripting basics | Done: shebang lines ([#88](https://github.com/fino-run/taro/issues/88)), `taro -e` ([#89](https://github.com/fino-run/taro/issues/89)), `taro check` with `@lune/*` requires ([#90](https://github.com/fino-run/taro/issues/90)) |
-| 2. Tests and a core library | Done: `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)) |
-| 3. REPL and editors | Done: REPL commands ([#93](https://github.com/fino-run/taro/issues/93)), the editor protocol and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)) |
-| 4. Everyday scripting | Done: run files by default ([#102](https://github.com/fino-run/taro/issues/102)), scripting mode ([#95](https://github.com/fino-run/taro/issues/95)), task runner ([#96](https://github.com/fino-run/taro/issues/96)) |
-| 5. Projects and libraries | Done: `taro new` ([#103](https://github.com/fino-run/taro/issues/103)), libraries through `.luaurc` aliases ([#111](https://github.com/fino-run/taro/issues/111)), `taro fmt` indents `def*` and `with-*` bodies ([#109](https://github.com/fino-run/taro/issues/109)), `(script-args)` reads a script's arguments, run or built ([#125](https://github.com/fino-run/taro/issues/125)) |
-| 6. Roblox | Parked until the runtime is decided |
+| Issue | Work | Why now |
+| --- | --- | --- |
+| [#268](https://github.com/fino-run/taro/issues/268) | Check the compiler with generated programs, and changes that must keep their result | Every later step rests on the compiler. It needs nothing first |
+| [#269](https://github.com/fino-run/taro/issues/269) | Measure which of Taro's tools help an agent write programs | Its result can change the order of steps 2 to 4 |
+| [#213](https://github.com/fino-run/taro/issues/213), first step | Errors from `taro check` in VS Code while typing | It settles the machine-readable form of an error, which step 2 uses too |
+| [#216](https://github.com/fino-run/taro/issues/216) | Typed modules: lists of several pages, then sign-in and retries | The modules are in use, and this is what they lack |
 
-### 6. Roblox
+## Next, in order
 
-| Issue | Work |
-| --- | --- |
-| [#97](https://github.com/fino-run/taro/issues/97) | Watch builds for [Rojo](https://rojo.space), Roblox types in `taro check`, an example project |
+| | Issue | Work | Why here |
+| --- | --- | --- | --- |
+| 1 | [#214](https://github.com/fino-run/taro/issues/214) | Every error of a file at once, and a one-page guide for agents | Steps 2 and 5 need more than the first error |
+| 2 | [#270](https://github.com/fino-run/taro/issues/270) | Check code and describe functions over `taro repl --json` | Uses the form of errors from [#213](https://github.com/fino-run/taro/issues/213) |
+| 3 | [#271](https://github.com/fino-run/taro/issues/271) | Contracts: rules between arguments and on results, for `test --auto` | Settles what a test report says, before step 4 makes it a library |
+| 4 | [#272](https://github.com/fino-run/taro/issues/272) | The `test --auto` engine, called from Taro code and the REPL | After steps 2 and 3, whose forms it uses |
+| 5 | [#213](https://github.com/fino-run/taro/issues/213) | The rest of the language server: definitions, hover, rename | Needs step 1. Lune cannot read its messages without a relay, and fino can, so it may move after step 6 |
+| 6 | [#215](https://github.com/fino-run/taro/issues/215) | Taro on [fino](https://github.com/joshrotenberg/fino): `.taro` files run there directly, then `taro` itself with the type checker inside | Waits for fino 0.1.0 |
+| 7 | [#217](https://github.com/fino-run/taro/issues/217), [#218](https://github.com/fino-run/taro/issues/218) | Scripts that continue after a crash, and a list of what a script can touch, designed together | Both need to know what each outside call is. Whether it is safe to repeat decides how a script continues. The proofs need nothing first, and the rest runs on fino |
+| 8 | [#238](https://github.com/fino-run/taro/issues/238) | The compiler in Taro, one file at a time | [#268](https://github.com/fino-run/taro/issues/268) can compare the two compilers. After step 1, which changes how the compiler reports errors |
+| 9 | [#212](https://github.com/fino-run/taro/issues/212) | Small programs with nothing to install, then native code from typed modules | Last. Native code has to give the same results as the compiler does today, and [#268](https://github.com/fino-run/taro/issues/268) can check that. Whether small programs are built by Taro or fino is open |
 
-### Later
+At any time: the items of `icollect` and `collect` in `check` ([#192](https://github.com/fino-run/taro/issues/192)), which has no safe fix yet.
 
-Not yet filed:
+For step 7, no new syntax for effects until two or three real scripts show what it has to say.
 
-- Fetching packages, after the runtime is decided
-- Editor diagnostics from `taro check`, then a language server
+Parked: [Rojo](https://rojo.space) builds and Roblox types ([#97](https://github.com/fino-run/taro/issues/97)). Roblox is not a focus.
+
+## Ideas
+
+Without an issue, in no order. An idea gets an issue when a step above needs it or a program does.
+
+- A form that declares an effect, with what it may touch and whether it can be repeated, after step 7
+- Trial copies of a REPL session, to try a definition before keeping it
+- Generated sequences of calls with state, as `test --auto` does for single calls
+- Forms as a public data format, to read, change and check code from a program
+- Fetching packages
 - `taro doc`, to generate documentation from docstrings
-- A Luau → Taro converter, like Fennel's antifennel
+- A Luau to Taro converter, like Fennel's antifennel
 
 ## Decided
 
@@ -49,18 +66,14 @@ Not yet filed:
 | Core library style | Clojure-style names, function first and collection last. Eager and table-based: no lazy sequences or persistent structures. Required as `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)) |
 | One binary or two | One. Scripting features are in `taro` |
 | REPL protocol | JSON lines on standard input and output, not Fennel's protocol or nREPL ([#94](https://github.com/fino-run/taro/issues/94)) |
+| Limits on a script | Taro lists what a script can touch. The runtime enforces it ([#218](https://github.com/fino-run/taro/issues/218)) |
+| Runtime | Lune today, with a move to fino planned ([#215](https://github.com/fino-run/taro/issues/215)). The compiler is plain Luau and depends on neither |
 
-## Open decisions
-
-| Decision | Options | State |
-| --- | --- | --- |
-| Runtime | Stay on Lune, or move to [Lute](https://github.com/luau-lang/lute) or [fino](https://github.com/joshrotenberg/fino) | Lune for now. The compiler is plain Luau and does not depend on it, so another host stays possible |
-| Roblox | Whether and when to build the Rojo workflow ([#97](https://github.com/fino-run/taro/issues/97)) | Waits on the runtime |
+Open: when to drop the Lune build. That is decided when the tests pass on fino ([#215](https://github.com/fino-run/taro/issues/215)).
 
 ## Background
 
-The phases come from comparing Taro with three neighbors:
+Taro takes from two neighbors:
 
-- **Babashka:** fast startup and one binary, many built-in libraries, tasks, `-e` with line input and output, an editor-connected REPL. Lune supplies most of the runtime side.
-- **The Fennel ecosystem:** Fennel spread through programs that embed Lua and through editor evaluation (Conjure, nfnl). Its community core libraries split up and were abandoned, so Taro ships one. fennel-test and the REPL commands are designs worth following.
-- **Lune and Lute:** Lune is mature for scripting and is what Taro ships on. Lute is Roblox's runtime, with a standard library written in Luau and its own test runner, formatter and linter; worth watching as a second host.
+- **[Babashka](https://babashka.org):** fast startup and one binary, many built-in libraries, tasks, `-e` with line input and output, an editor-connected REPL.
+- **The Fennel ecosystem:** Fennel spread through programs that embed Lua and through editor evaluation (Conjure, nfnl). Its community core libraries split up and were abandoned, so Taro ships one.

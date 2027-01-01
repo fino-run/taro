@@ -1468,6 +1468,21 @@ class CodegenTests(unittest.TestCase):
         run("lune", "run", "cli.luau", "build", "examples/inventory", "-o", out)
         self.assertEqual(run("luau", "--codegen", "main.luau", cwd=out).stdout, "stock = 35\n")
 
+    def test_guide(self):
+        """The program of docs/guide.md runs as the page says, passes check and is formatted."""
+        text = (ROOT / "docs/guide.md").read_text()
+        program, data = self.directory / "means.taro", self.directory / "data.txt"
+        program.write_bytes(text.split("```clojure\n")[1].split("```")[0].encode())
+        taro = lambda *args, check=True: run("lune", "run", "cli.luau", *args, check=check)
+        self.assertEqual(taro("check", program).stdout, "")
+        taro("fmt", "--check", program)
+        data.write_bytes(b"south 3\nnorth 12.5\nnorth 2\n")
+        self.assertEqual(taro(program, data).stdout, "north    7.2\nsouth    3.0\n")
+        data.write_bytes(b"north 1\nsouth x\n")
+        for args, message in (([data], "line 2: expected a name and a number\n"), ([], "usage: means.taro FILE\n")):
+            result = taro(program, *args, check=False)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+
     def test_output_file(self):
         out = self.directory / "nested" / "triangular.luau"
         result = run("lune", "run", "cli.luau", "-c", "examples/triangular.taro", "-o", out)

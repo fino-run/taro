@@ -44,6 +44,7 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro build src -o out` | Compile each `.taro` file under `src` to the same path under `out`, with a `.luau` extension. Copies `.luau` and `.lua` files, so `out` runs on its own. Skips hidden entries and `out`. Writes nothing if any file fails to compile |
 | `taro build file.taro -o file.luau` | Compile one file |
 | `taro check paths...` | Type-check each file, and every `.taro` file under each directory, with [`luau-analyze`](https://github.com/luau-lang/luau), and compare the tags in `case` patterns with the type of the value; see [Pattern matching](#pattern-matching) |
+| `taro check --json paths...` | Print the result as JSON, for an editor or an agent; see [Check results as JSON](#check-results-as-json) |
 | `taro fmt paths...` | Format each file, and every `.taro` file under each directory, in place |
 | `taro fmt --check paths...` | List the files that formatting would change, with exit code 1 if there are any |
 | `taro fmt -` | Format standard input to standard output |
@@ -100,9 +101,42 @@ A JSON `null` is read as `nil`, and Lune's `serde` has no value that stands for 
 
 `check` and `fmt` take any number of files and directories, such as `taro check src tests tasks.taro`, and work on each file once. A path that does not exist is an error, with exit code 1, before anything is changed or checked.
 
-For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary `.taro-check` directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory sits in the deepest directory that holds all of those modules, so `.luaurc` files there and above apply. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is 0, or 1 if the analyzer reports anything. Code that passes one of Luau's limits, such as 200 locals in a function, is an error at its position too, as it is when the file runs. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory. It also exits with code 2, after printing what the analyzer reported, if the analyzer does not finish: it crashed, was killed or ran out of memory, or gave another exit code or no reason for a failure.
+For strict type diagnostics, run `lune run cli.luau check file.taro`. It compiles the files and every module they reach through relative requires into a temporary directory, analyzes the result with one `luau-analyze` run, removes the directory, and rewrites each diagnostic's position to the `.taro` file, including one in a module that the files only reach through a `require`. Each diagnostic is reported once. The temporary directory is outside the project, in the system's directory for such files, so a check writes nothing beside the sources and two checks can run at once. The `.luaurc` files in the deepest directory that holds all of those modules, and above it, apply. The compiler stops at the first error in a file, and the types of that file and of the files that reach it are not checked; the other files are. Positions resolve to the nearest enclosing form: each statement, call, operator, string, number and table literal is mapped, while a name resolves to the form around it. The exit code is 0, or 1 if the analyzer reports anything. Code that passes one of Luau's limits, such as 200 locals in a function, is an error at its position too, as it is when the file runs. If the analyzer cannot be started, `check` reports its dependency on `luau-analyze` on PATH and exits with code 2, after removing the temporary directory. It also exits with code 2, after printing what the analyzer reported, if the analyzer does not finish: it crashed, was killed or ran out of memory, or gave another exit code or no reason for a failure.
 
-A `@lune/...` require checks against the type definitions that `lune setup` writes to `~/.lune/.typedefs/<version>`, for the Lune version running `taro`. `check` runs `lune setup` if they are missing, copies them into `.taro-check/.lune`, and points a `.luaurc` alias there.
+A `@lune/...` require checks against the type definitions that `lune setup` writes to `~/.lune/.typedefs/<version>`, for the Lune version running `taro`. `check` runs `lune setup` if they are missing, copies them into the temporary directory, and points a `.luaurc` alias there.
+
+### Check results as JSON
+
+`taro check --json` prints one JSON object on standard output, on one line, in place of the text on standard error. Exit codes are the same.
+
+```text
+$ taro check --json src
+{"diagnostics":[{"file":"src/main.taro","line":2,"column":18,"severity":"error","kind":"TypeError","message":"Expected this to be 'number', but got 'string'"}],"unchecked":[]}
+```
+
+| Field | Value |
+| --- | --- |
+| `diagnostics` | An array of what was found, empty if every file passed |
+| `unchecked` | An array of the given files whose types were not checked, since they or a module they reach do not compile |
+| `failure` | Why the check did not finish, such as a missing `luau-analyze`. Left out when it did |
+
+Each diagnostic has:
+
+| Field | Value |
+| --- | --- |
+| `file` | The path, with `/`, relative to the working directory if the given path is. Left out, with `line` and `column`, if the analyzer names no file |
+| `line`, `column` | The position, from 1, as in the text. Columns count bytes of UTF-8. Left out where it is not known |
+| `severity` | `error`, or `warning` for a lint |
+| `kind` | `CompileError` for an error from Taro's compiler, or the analyzer's name for it, such as `TypeError` or `LocalUnused` |
+| `message` | The text, which can have several lines |
+
+`taro check --schema` prints this as a [JSON Schema](https://json-schema.org). Ignore fields you do not know.
+
+With `--unsaved`, standard input is a JSON object of paths and texts, and `check` reads each text in place of the file at that path, which does not have to exist. Requires and macro imports find the texts too. This is how an editor checks files that are not saved:
+
+```sh
+echo '{"src/calc.taro": "{:double (fn [x: number] -> number (* x 2))}"}' | taro check --json --unsaved src/main.taro
+```
 
 ### REPL commands
 
@@ -193,7 +227,7 @@ Libraries that ship with Taro are required as `@taro/<name>`, in `require` and `
 | Command | `@taro/` requires |
 | --- | --- |
 | `run`, `-e`, `repl` | Compile and load the library on first use |
-| `check` | Compile the libraries a program reaches into `.taro-check/.taro`, reached through an alias in `.taro-check/.luaurc`, so callers are type-checked |
+| `check` | Compile the libraries a program reaches into the temporary directory, reached through an alias in a `.luaurc` there, so callers are type-checked |
 | `build src -o out` | Write the libraries the output requires to `out/.taro`, and an alias for them to `out/.luaurc`, so `out` runs on its own in Lune |
 | `build file.taro -o file.luau` | Report an error: build the file's directory instead |
 

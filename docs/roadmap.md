@@ -1,6 +1,6 @@
 # Roadmap
 
-Taro compiles to typed Luau, runs scripts and tasks, as [Babashka](https://babashka.org) does for Clojure, and ships a core library. Next come diagnostics in an editor, and libraries that others can fetch.
+Taro compiles to typed Luau, runs scripts and tasks, as [Babashka](https://babashka.org) does for Clojure, and ships a core library. Next come more of a language server, and libraries that others can fetch.
 
 This page groups the planned work into phases and links each piece to its issue. Work is tracked in [issues](https://github.com/fino-run/taro/issues).
 
@@ -12,8 +12,8 @@ This page groups the planned work into phases and links each piece to its issue.
 | Binary | One `taro` executable for Linux, macOS and Windows, built on [Lune](https://github.com/lune-org/lune) |
 | Startup | About 21 ms for `taro hello.taro`, of which Lune itself takes about 18 ms. Babashka quotes about 17 ms |
 | Runtime libraries | Lune's `fs`, `process`, `net`, `serde` (JSON, YAML, TOML), `regex`, `datetime` and `stdio` without `require`, and its `task` with one. Taro's `@taro/core`, `@taro/schema`, `@taro/mcp`, `@taro/api`, `@taro/test`, `@taro/script` and `@taro/task` |
-| Tools | `taro file.taro`, `-e`, the REPL, `build`, `check`, `fmt`, `test`, `task`, `new`, a VS Code extension for highlighting, formatting and evaluation |
-| Missing | Diagnostics in an editor, fetching dependencies |
+| Tools | `taro file.taro`, `-e`, the REPL, `build`, `check`, `fmt`, `test`, `task`, `new`, a VS Code extension for highlighting, errors, formatting and evaluation |
+| Missing | Go to definition, hover and rename in an editor ([#213](https://github.com/fino-run/taro/issues/213)), fetching dependencies |
 
 ## Phases
 
@@ -37,7 +37,6 @@ This page groups the planned work into phases and links each piece to its issue.
 Not yet filed:
 
 - Fetching packages, after the runtime is decided
-- Editor diagnostics from `taro check`, then a language server
 - `taro doc`, to generate documentation from docstrings
 - A Luau → Taro converter, like Fennel's antifennel
 

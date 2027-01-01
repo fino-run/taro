@@ -35,6 +35,7 @@ git config core.hooksPath .githooks
 | `src/taro.luau` | Compiler: nodes to a Luau module |
 | `src/repl.luau` | REPL commands, such as `,doc` |
 | `src/protocol.luau` | `taro repl --json`: requests and replies for editors |
+| `src/diagnostics.luau` | What `taro check` reports, as text and as JSON |
 | `src/paths.luau` | Path functions |
 | `src/aliases.luau` | Libraries named by an alias in `.luaurc`: finding them, and where `build` and `check` copy them |
 | `src/scaffold.luau` | The files `taro new` writes |
@@ -56,7 +57,7 @@ git config core.hooksPath .githooks
 | `docs/roadmap.md` | Planned phases and the issues for each |
 | `AGENTS.md` | Rules for every change, the loop and wrong first guesses. `CLAUDE.md` imports it |
 | `bench/` | Taro and Fennel benchmarks, run with `python3 bench/run.py` |
-| `editors/vscode/` | [VS Code](https://code.visualstudio.com) extension: [TextMate grammar](https://macromates.com/manual/en/language_grammars), language configuration, formatting provider and their tests |
+| `editors/vscode/` | [VS Code](https://code.visualstudio.com) extension: [TextMate grammar](https://macromates.com/manual/en/language_grammars), language configuration, errors, formatting, evaluation and their tests |
 
 ## Changes
 
@@ -93,7 +94,7 @@ feat(macros)!: drop the one-argument import-macros form
 | `macros` | `src/macros.luau` and macro forms |
 | `types` | `src/types.luau` and type syntax |
 | `fmt` | `src/format.luau` and `taro fmt` |
-| `cli` | `cli.luau`, `src/paths.luau`, `src/aliases.luau`, `src/scaffold.luau` and `tasks.taro` |
+| `cli` | `cli.luau`, `src/diagnostics.luau`, `src/paths.luau`, `src/aliases.luau`, `src/scaffold.luau` and `tasks.taro` |
 | `repl` | `src/repl.luau` and `src/protocol.luau` |
 | `test` | `taro test` and the test scripts in `tests/`. Tests of one area take that area's scope |
 | `lib` | `lib/` |

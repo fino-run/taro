@@ -2871,6 +2871,21 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual((code, re.findall(r"\((\w) 0\)\n  \S+ attempt to perform arithmetic", output)), (1, ["a", "b", "c"]))
         self.assertIn("4 functions, 1 passed, 3 failed, 0 skipped", output)
 
+    def test_auto_types_as_in_luau(self):
+        # {T} and {[K]: V} give the arguments that [T] and {[K] V} give (#292).
+        source = """
+            (type-alias Row {:tags {string} :next {[string]: {number}}})
+            (fn lost [row: Row xs: {number}] -> {string} (if (= (# xs) 0) row.tags (:: nil any)))
+            (fn same<T> [xs: {T}] -> {{T}} [xs])
+            {: lost : same}
+        """
+        (self.directory / "types.taro").write_text(textwrap.dedent(source))
+        luau = self.auto("types.taro")
+        run("lune", "run", ROOT / "cli.luau", "fmt", "types.taro", cwd=self.directory)
+        self.assertIn("(fn lost [row: Row xs: [number]] -> [string]", (self.directory / "types.taro").read_text())
+        self.assertEqual(luau, self.auto("types.taro"))
+        self.assertIn("2 functions, 1 passed, 1 failed, 0 skipped", luau[1])
+
     def test_auto_type_names(self):
         # A name for a type means the same in each function that takes it (#211).
         (self.directory / "names.taro").write_text(textwrap.dedent("""

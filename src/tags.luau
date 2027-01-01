@@ -411,9 +411,9 @@ local function patternType(pattern: Node, pinned: (string) -> boolean, bound: Se
 		local fields, all = entries(pattern)
 		for i = 1, #pattern.items - 1, 2 do
 			if pattern.items[i].value == "&as" and pattern.items[i].kind == "symbol" then
-				local name = pattern.items[i + 1].value:gsub("^%?", "")
-				all = all and not bound[name] and not pinned(name)
-				bound[name] = true
+				-- The record itself, which a new name matches and a literal does not.
+				local whole = patternType(pattern.items[i + 1], pinned, bound)
+				all = all and (whole == "unknown" or whole == "string")
 			end
 		end
 		local parts: {string} = if all then {} else { '["(guard)"]: number' }

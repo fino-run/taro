@@ -1098,7 +1098,9 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["2", "4", "3", "3", "4"])
         # A name that a pattern repeats is an equality test, also with ? before it.
         for pattern in ["{:kind :a :x v :y v}", "{:kind :a :x ?v :y v}", "{:kind :a :x v :y ?v}", "{:kind :a :x ?v :y ?v}",
-                        "{:kind :a :x (or ?v [v]) :y ?v}", "{:kind :a :x v &as v}", "{:kind :a &as ?v :x ?v}"]:
+                        "{:kind :a :x (or ?v [v]) :y ?v}", "{:kind :a :x v &as v}", "{:kind :a &as ?v :x ?v}",
+                        # A literal is a test too.
+                        "{:kind :a &as nil}", "{:kind :a &as :b}", "{:kind :a :x nil}", "{:kind :a :x (or 1 nil)}"]:
             with self.subTest(pattern=pattern):
                 code, lines = self.check_lines("(fn f [p: (| {:kind :a :x number :y number} {:kind :b})] -> number\n"
                                                f"  (+ 1 (case p {pattern} 1 {{:kind :b}} 2)))\n(print f)\n")

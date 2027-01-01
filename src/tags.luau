@@ -19,9 +19,13 @@ local functionName = "__taro_case"
 -- Clauses has a field for each clause, or none when nothing is to be reported as missing. In
 -- a pattern, `unknown` matches anything, `string` stands for a name, `number` for a pattern
 -- that may not match, and a field "(guard)" for a clause with a guard.
+--
+-- With nil as the last argument, the result is the type of what the case gives where no clause
+-- matches: never when the clauses are known to match every value, and nil otherwise.
 local source = [[
 type function __taro_case(value: type, uses: type, clauses: type, position: type): type
 	local reports: {string} = {}
+	local result = position:is("nil")
 	-- The members of a union, also of the unions in it.
 	local function parts(t: type?): {type}
 		if not t then return {} end
@@ -107,7 +111,8 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 		end
 	end
 
-	local function checkClauses()
+	-- Whether the clauses match every value, as far as the types tell.
+	local function checkClauses(): boolean
 		local guard = types.singleton("(guard)")
 		local patterns: {type} = {}
 		for _, clause in clauses:properties() do
@@ -121,11 +126,11 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 				table.insert(tags, (item:value()))
 			elseif item:is("table") then
 				table.insert(tables, item)
-			elseif not item:is("nil") then
-				return
+			elseif result or not item:is("nil") then
+				return false
 			end
 		end
-		if #patterns == 0 or #tags + #tables < 2 then return end
+		if #patterns == 0 or #tags + #tables < 2 then return false end
 		-- The field whose literals tell the tables apart, if possible one that a pattern tests.
 		local field: type? = nil
 		local tested = false
@@ -155,12 +160,14 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 					field, tested = key, named
 				end
 			end
-			if not field then return end
+			if not field then return false end
 		end
 		-- Whether a pattern matches every value of a type. `fixed` gives values of its fields.
 		local function covers(t: type?, pattern: type, fixed: {[any]: any}): boolean
-			if pattern:is("unknown") or pattern:is("string") then
-				return t ~= nil or pattern:is("unknown")
+			if pattern:is("unknown") then
+				return true
+			elseif pattern:is("string") and not (result and t) then
+				return t ~= nil
 			elseif t and t:is("union") then
 				for _, item in parts(t) do
 					if not covers(item, pattern, {}) then return false end
@@ -171,6 +178,10 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 					if covers(t, item, fixed) then return true end
 				end
 				return false
+			elseif pattern:is("string") then
+				-- A name matches every value but nil.
+				return t ~= nil and (t:is("singleton") and t:value() ~= nil or t:is("table") or t:is("number")
+					or t:is("string") or t:is("boolean") or t:is("function") or t:is("buffer") or t:is("thread"))
 			elseif pattern:is("singleton") then
 				return t ~= nil and t:is("singleton") and t:value() == pattern:value()
 			elseif not pattern:is("table") or not t or pattern:readproperty(guard) then
@@ -183,7 +194,7 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 				end
 				return true
 			end
-			return t:is("nil") or t:is("any") or t:is("unknown") or t:is("generic") or t:is("intersection")
+			return not result and (t:is("nil") or t:is("any") or t:is("unknown") or t:is("generic") or t:is("intersection"))
 		end
 		-- Whether the patterns together match every value of a type: one of them does, or they do
 		-- for each value of another field that a pattern compares with a literal.
@@ -222,11 +233,15 @@ type function __taro_case(value: type, uses: type, clauses: type, position: type
 				end
 			end
 		end
-		if #missing > 0 then
+		if #missing > 0 and not result then
 			table.sort(missing)
 			local at: any = position:value()
 			table.insert(reports, at .. " case does not handle " .. table.concat(missing, ", "))
 		end
+		return #missing == 0
+	end
+	if result then
+		return if checkClauses() then types.never else types.singleton(nil)
 	end
 
 	for key, use in uses:properties() do

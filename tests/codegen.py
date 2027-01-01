@@ -1026,6 +1026,31 @@ class CodegenTests(unittest.TestCase):
 """
         self.assertEqual(self.check_lines(program), (0, []))
 
+    def test_check_case_that_handles_every_tag(self):
+        # The value is never nil where the clauses handle every value of the type (#284).
+        program = self.CASE_TYPES + """(fn area [s: Shape] -> number
+  (local a (case s {:kind :circle : r} (* 3 r r) {:kind (or :rect :dot)} 1))
+  (+ a 1))
+(fn key [k: Key] -> number (+ 1 (match k :a 1 :b 2 :c 3)))
+(fn reply [r: Reply] -> number (+ 1 (case r {:ok true :key :a} 1 {:ok true :key (or :b :c)} 2 {:ok false} 3)))
+(fn inferred [k: Key] (case k :a 1 (or :b :c) 2))
+(print (area {:kind :dot}) (key :c) (reply {:ok true :key :b}) (+ 1 (inferred :b)))
+"""
+        self.assertEqual(self.check_lines(program), (0, []))
+        self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["2", "4", "3", "3"])
+        # Elsewhere the value can be nil.
+        for case in [
+            "(fn f [k: Key? n: number] -> number (+ n (case k :a 1 :b 2 :c 3)))",
+            "(fn f [o: (| {:kind :a :n number?} {:kind :b}) n: number] -> number (+ n (case o {:kind :a : n} 1 {:kind :b} 2)))",
+            "(fn f [k: Key n: number] -> number (+ n (case k :a 1 :b 2 :c (when (> n 1) 3))))",
+            "(fn f [s: string n: number] -> number (+ n (case s :a 1 :b 2)))",
+            "(fn f [x: any n: number] -> number (+ n (case x :a 1 {:kind :b} 2)))",
+        ]:
+            with self.subTest(case=case):
+                code, lines = self.check_lines(self.CASE_TYPES + case + "\n(print f)\n")
+                self.assertEqual((code, len(lines)), (1, 1), lines)
+                self.assertIn("number?", lines[0])
+
     def test_check_narrows_or_patterns(self):
         # Fields bound beside an `or` of tags had `~nil`, and the types of other members.
         program = self.CASE_TYPES + """(fn total [e: Expr] -> number

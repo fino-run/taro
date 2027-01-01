@@ -2629,8 +2629,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- With the `check` option: types that luau-analyze reports when a tag in a pattern is no
-	-- value of the type, or when a case whose value is used has no clause for a tag.
-	local function caseChecks(node: Node, env: Env, tail: Tail, pin: boolean, values: {string}, binding: Binding?): string?
+	-- value of the type, or when a case whose value is used has no clause for a tag. Also the type
+	-- of what such a case gives where no clause matches: never when the clauses handle every tag.
+	local function caseChecks(node: Node, env: Env, tail: Tail, pin: boolean, values: {string}, binding: Binding?): (string?, string?)
 		local items = node.items
 		local fromMacro = items[1].quoted == true
 		local mutable = binding ~= nil and binding.target == values[1] and binding.mutable
@@ -2660,9 +2661,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 			end
 		end
-		local used = tail ~= false and (tail ~= true or env[resultKey] ~= nil) and not (scanned.optional[node]
-			or node.attempt or fromMacro or effects or unsure(values[1]))
-		local clausesType = if used and #values == 1 then Tags.clausesType(clauses, function(name)
+		local typed = tail ~= false and #values == 1 and not (node.attempt or fromMacro or effects or unsure(values[1]))
+		-- Where the value may be nil on purpose, a tag that is left out is no mistake.
+		local used = typed and (tail ~= true or env[resultKey] ~= nil) and not scanned.optional[node]
+		local clausesType = if typed then Tags.clausesType(clauses, function(name)
 			return pin and env[name] ~= nil
 		end) else nil
 		local lines: {string} = {}
@@ -2678,11 +2680,13 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				lines = { block("local function __taro_check" .. checks .. "()", lines[1]) }
 				tags = nil
 			end
-			if tags or (j == 1 and clausesType) then
-				add(value, tags or {}, clausesType or "{}")
+			local reported = if j == 1 and used then clausesType else nil
+			if tags or reported then
+				add(value, tags or {}, reported or "{}")
 			end
 		end
-		return if #lines > 0 then table.concat(lines, "\n") else nil
+		return if #lines > 0 then table.concat(lines, "\n") else nil,
+			if clausesType and not mutable then Tags.functionName .. "<typeof(" .. values[1] .. "), {}, " .. clausesType .. ", nil>" else nil
 	end
 
 	local function caseStatement(node: Node, env: Env, tail: Tail, pin: boolean): string
@@ -2749,7 +2753,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			subjectCode = value
 		end
-		local typeChecks = if check then caseChecks(node, env, tail, pin, values, binding) else nil
+		local typeChecks: string?, unmatched: string? = nil, nil
+		if check then
+			typeChecks, unmatched = caseChecks(node, env, tail, pin, values, binding)
+		end
 
 		-- A top-level pattern may match several values, or be an or of such patterns.
 		local function clauseTests(pattern: Node, tests: {Test}, binds: {CaseBinding}, bound: {[string]: string})
@@ -3066,8 +3073,18 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local last = clauses[#clauses]
 		local named = last ~= nil and not exhaustive and count == 1 and #last.guards == 0 and last.pattern.kind == "symbol"
 			and arms[#arms].tests[1].code == values[1] .. " ~= nil"
-		if named and type(tail) == "string" and not tail:find(",", 1, true) then
-			table.insert(lines, assign(tail, "(nil :: any) :: (typeof(" .. values[1] .. ") & nil)"))
+		if named then
+			unmatched = "(typeof(" .. values[1] .. ") & nil)"
+		end
+		-- The tests narrow the value, so a type taken from it is named before them.
+		local rest: string? = nil
+		if unmatched and not named and tail == true and not exhaustive and not env[strictResultKey] then
+			checks += 1
+			rest = "__taro_rest" .. checks
+			table.insert(lines, "type " .. rest .. " = " .. unmatched)
+		end
+		if unmatched and type(tail) == "string" and not tail:find(",", 1, true) then
+			table.insert(lines, assign(tail, "(nil :: any) :: " .. unmatched))
 			for _, arm in arms do
 				local code = arm.code or ""
 				if not assigns(code, tail) then
@@ -3098,7 +3115,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- Luau does not check that clauses cover a union, so where the declared result type
 			-- rules out nil, a value that no clause matches is an error instead (#44).
 			table.insert(lines, if env[strictResultKey] then 'error("no case matched")'
-				elseif named then "return " .. values[1] else "return nil")
+				elseif named then "return " .. values[1]
+				elseif rest then "return (nil :: any) :: " .. rest
+				else "return nil")
 		end
 		local result = table.concat(lines, "\n")
 		-- Keep the temporaries scoped to the case when it is not the last statement.

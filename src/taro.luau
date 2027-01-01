@@ -3055,6 +3055,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				else
 					table.insert(out, block("if " .. table.concat(conditions, " and ") .. " then", code))
 				end
+				if #arm.tests == 0 then
+					-- The arms after this one never run, and would read the matched value in the
+					-- scope of this one's names.
+					break
+				end
 			end
 			return table.concat(out, "\n")
 		end

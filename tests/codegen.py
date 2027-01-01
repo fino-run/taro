@@ -294,6 +294,17 @@ class CodegenTests(unittest.TestCase):
                 errors = subprocess.run(["luau-analyze", target], capture_output=True, text=True).stderr
                 self.assertIn("TypeError", errors)
 
+    def test_case_with_a_clause_that_cannot_run(self):
+        # [y 2] matches only what [a] matched before it, so its code is left out. It would read the
+        # value where the name a hides it (#281).
+        target = self.compile("""
+            (fn f [a: [number]] -> number (local z (case a [a] a (or [y 2] [_ y]) y _ 0)) z)
+            (print (f [3 2]) (f []))
+        """)
+        self.assertNotIn("== 2", target.read_text())
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["3", "0"])
+
     def test_case_in_typed_function(self):
         # Where the declared result type rules out nil, a case that matches nothing raises
         # instead of returning nil, so clauses that cover a union check strictly (#44).

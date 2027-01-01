@@ -6,14 +6,14 @@ Each step stands where it does because of what it needs or what it tells the ste
 
 ## Done
 
-Released up to [0.3.0](https://github.com/fino-run/taro/releases/tag/v0.3.0). [CHANGELOG.md](../CHANGELOG.md) has the details.
+On `main`. The latest release is [0.3.0](https://github.com/fino-run/taro/releases/tag/v0.3.0). [CHANGELOG.md](../CHANGELOG.md) has the details.
 
 | Area | What there is |
 | --- | --- |
 | Language | Most Fennel forms, macros, pattern matching, strict Luau types, functions on types. See [fennel.md](fennel.md) |
 | Scripts | `taro file.taro` ([#102](https://github.com/fino-run/taro/issues/102)), `-e` ([#89](https://github.com/fino-run/taro/issues/89)), `-i` and `-o` ([#95](https://github.com/fino-run/taro/issues/95)), tasks ([#96](https://github.com/fino-run/taro/issues/96)), one executable for Linux, macOS and Windows, built on [Lune](https://github.com/lune-org/lune). Scripts run with Luau's fast built-in calls and native code ([#177](https://github.com/fino-run/taro/issues/177)) |
 | Libraries | `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)), schemas that give a type, a validator, JSON Schema and random values ([#210](https://github.com/fino-run/taro/issues/210)), `@taro/script`, `@taro/task`, libraries of others through `.luaurc` ([#111](https://github.com/fino-run/taro/issues/111)) |
-| Typed modules | `taro add mcp` from an MCP server, `taro add api` from an OpenAPI description ([#216](https://github.com/fino-run/taro/issues/216), still open) |
+| Typed modules | `taro add mcp` from an MCP server, `taro add api` from an OpenAPI description, with files and lists of several pages ([#216](https://github.com/fino-run/taro/issues/216), still open) |
 | Tests | `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), and `taro test --auto`, which makes tests from function types ([#211](https://github.com/fino-run/taro/issues/211)) |
 | Tools | `check` ([#90](https://github.com/fino-run/taro/issues/90)), `fmt`, `build`, `new` ([#103](https://github.com/fino-run/taro/issues/103)), the REPL and its commands ([#93](https://github.com/fino-run/taro/issues/93)), a REPL protocol in JSON and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)), the result of `check` in JSON and errors in VS Code while typing (first step of [#213](https://github.com/fino-run/taro/issues/213)) |
 
@@ -23,7 +23,6 @@ Released up to [0.3.0](https://github.com/fino-run/taro/releases/tag/v0.3.0). [C
 | --- | --- | --- |
 | [#268](https://github.com/fino-run/taro/issues/268) | Check the compiler with generated programs, and changes that must keep their result | Every later step rests on the compiler. It needs nothing first |
 | [#269](https://github.com/fino-run/taro/issues/269) | Measure which of Taro's tools help an agent write programs | Its result can change the order of steps 2 to 4 |
-| [#216](https://github.com/fino-run/taro/issues/216) | Typed modules: lists of several pages, then sign-in and retries | The modules are in use, and this is what they lack |
 
 ## Next, in order
 
@@ -39,7 +38,10 @@ Released up to [0.3.0](https://github.com/fino-run/taro/releases/tag/v0.3.0). [C
 | 8 | [#238](https://github.com/fino-run/taro/issues/238) | The compiler in Taro, one file at a time | [#268](https://github.com/fino-run/taro/issues/268) can compare the two compilers. After step 1, which changes how the compiler reports errors |
 | 9 | [#212](https://github.com/fino-run/taro/issues/212) | Small programs with nothing to install, then native code from typed modules | Last. Native code has to give the same results as the compiler does today, and [#268](https://github.com/fino-run/taro/issues/268) can check that. Whether small programs are built by Taro or fino is open |
 
-At any time: the items of `icollect` and `collect` in `check` ([#192](https://github.com/fino-run/taro/issues/192)), which has no safe fix yet.
+At any time:
+
+- The items of `icollect` and `collect` in `check` ([#192](https://github.com/fino-run/taro/issues/192)), which has no safe fix yet
+- Retries and sign-in for typed modules ([#216](https://github.com/fino-run/taro/issues/216)). Sign-in waits for a decision on whether Taro stores logins
 
 For step 7, no new syntax for effects until two or three real scripts show what it has to say.
 

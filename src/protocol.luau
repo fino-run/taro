@@ -18,7 +18,7 @@ export type Host = Repl.Host & {
 }
 
 -- A field of a reply, in the order they are written.
-type Field = { name: string, value: any }
+export type Field = { name: string, value: any }
 
 local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
@@ -43,7 +43,7 @@ local function encodeString(text: string): string
 	end) .. '"'
 end
 
--- JSON for an array of strings, the fields of an object, or a plain value. Written here since a
+-- JSON for an array of strings or of objects, the fields of an object, or a plain value. Written here since a
 -- general encoder cannot tell an empty array from an empty object.
 local encodeObject: (fields: {Field}) -> string
 local function encode(field: Field): string
@@ -59,7 +59,7 @@ local function encode(field: Field): string
 	end
 	local parts: {string} = {}
 	for _, item in value do
-		table.insert(parts, encodeString(item))
+		table.insert(parts, if type(item) == "table" then encodeObject(item) else encodeString(item))
 	end
 	return "[" .. table.concat(parts, ",") .. "]"
 end
@@ -242,4 +242,4 @@ local function reply(host: Host, line: string): string
 	return encodeObject(fields)
 end
 
-return { reply = reply }
+return { reply = reply, encode = encodeObject }

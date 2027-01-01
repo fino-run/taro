@@ -1,6 +1,8 @@
 // Runs `taro fmt -` on a document's text. Kept apart from the VS Code API so it can be
 // tested with plain Node.
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+
+const windows = process.platform === "win32";
 
 /** The executable and the arguments of the `taro.command` setting. */
 function split(command) {
@@ -18,6 +20,24 @@ function startError(executable, error) {
       ? `cannot run ${executable}: set taro.command to the Taro command line`
       : `cannot run ${executable}: ${error.message}`,
   );
+}
+
+/** The option of `spawn` that lets endProcesses end what the program starts: a process group. */
+const ownGroup = { detached: !windows };
+
+/** Ends a program started with `ownGroup`, and what it started, as a launcher runs Taro. */
+function endProcesses(child) {
+  if (windows) {
+    if (spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }).error) {
+      child.kill();
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid);
+  } catch {
+    // It has just ended.
+  }
 }
 
 /**
@@ -55,4 +75,4 @@ function runFormatter(command, text, options = {}) {
   });
 }
 
-module.exports = { runFormatter, split, startError };
+module.exports = { endProcesses, ownGroup, runFormatter, split, startError };

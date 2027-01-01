@@ -8,6 +8,7 @@ local taro = require("./src/taro")
 local Format = require("./src/format")
 local Repl = require("./src/repl")
 local Protocol = require("./src/protocol")
+local Diagnostics = require("./src/diagnostics")
 local Paths = require("./src/paths")
 local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
@@ -37,6 +38,9 @@ Usage:
   taro build [--native] <src> -o <out>          Compile a file, or every .taro file under a directory
   taro check [--native] <paths...>              Type-check files and the .taro files under directories
                                                 with luau-analyze, reporting .taro positions
+  taro check --json [--unsaved] <paths...>      Print the result as JSON; --unsaved reads a JSON object
+                                                of paths and texts to check in place of the files
+  taro check --schema                           Print the JSON Schema of that result
   taro fmt [--check] <paths...>                 Format files in place, or list files that need it
   taro fmt -                                    Format standard input to standard output
   taro test [--native] [--match <text>] [paths...]
@@ -110,8 +114,11 @@ local firstSeed = 1
 local newLibrary = false
 -- taro task --quiet: no task: and $ lines on standard error.
 local quiet = false
--- taro repl --json: requests and replies for editors, in place of a prompt.
+-- taro repl --json: requests and replies for editors, in place of a prompt. taro check --json: the
+-- result as one JSON object.
 local json = false
+-- taro check --unsaved: standard input holds the texts of files, in place of what is on disk.
+local readsUnsaved = false
 -- -i gives the program the lines of standard input as `lines`; -o prints its result line by line.
 local readLines = false
 local writeLines = false
@@ -143,8 +150,13 @@ while i <= #args do
 		quiet = true
 	elseif arg == "--lib" and command == "new" then
 		newLibrary = true
-	elseif arg == "--json" and command == "repl" and not json then
+	elseif arg == "--json" and (command == "repl" or command == "check") and not json then
 		json = true
+	elseif arg == "--schema" and command == "check" then
+		stdio.write(Diagnostics.schema)
+		process.exit(0)
+	elseif arg == "--unsaved" and command == "check" and not readsUnsaved then
+		readsUnsaved = true
 	elseif arg == "--check" and command == "fmt" then
 		checkOnly = true
 	elseif arg == "-" and (command == "fmt" or command == "default") and not given then
@@ -203,6 +215,19 @@ local normalize, trim, join, parent = Paths.normalize, Paths.trim, Paths.join, P
 -- The working directory, from the root.
 local workingDirectory = trim(process.cwd)
 
+-- The texts that stand for files, by their paths from the root.
+local unsaved: {[string]: string} = {}
+local function unsavedKey(path: string): string
+	local key = Paths.absolute(trim(path), workingDirectory)
+	return (key:gsub("^%a:", string.upper))
+end
+local function isFile(path: string): boolean
+	return unsaved[unsavedKey(path)] ~= nil or fs.isFile(path)
+end
+local function readFile(path: string): string
+	return unsaved[unsavedKey(path)] or fs.readFile(path)
+end
+
 local function luauName(path: string): string
 	return (path:gsub("%.taro$", ".luau"))
 end
@@ -231,8 +256,9 @@ local function walk(root: string, skip: string?): {string}
 end
 
 -- The files that fmt and check work on: each file named, and the .taro files under each
--- directory named, in order, each once.
-local function taroFiles(roots: {string}): {string}
+-- directory named, in order, each once. A path that does not exist ends the command, with `stop` if
+-- it is given.
+local function taroFiles(roots: {string}, stop: ((message: string) -> ())?): {string}
 	local files: {string} = {}
 	local seen: {[string]: boolean} = {}
 	local function add(path: string)
@@ -250,10 +276,14 @@ local function taroFiles(roots: {string}): {string}
 					add(join(root, relative))
 				end
 			end
-		elseif fs.isFile(root) then
+		elseif isFile(root) then
 			add(root)
 		else
-			exitWith(root .. ": no such file or directory", 1)
+			local message = root .. ": no such file or directory"
+			if stop then
+				stop(message)
+			end
+			exitWith(message, 1)
 		end
 	end
 	return files
@@ -287,7 +317,7 @@ end
 local function moduleAt(base: string): string?
 	for _, suffix in { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" } do
 		-- Below a file, isFile raises an error.
-		local readable, found = pcall(fs.isFile, base .. suffix)
+		local readable, found = pcall(isFile, base .. suffix)
 		if readable and found then
 			return base .. suffix
 		end
@@ -353,8 +383,8 @@ local function readModule(required: string, from: string): (string, string)
 	end
 	local base = if alias then alias.path else normalize(join(parent(from), required))
 	for _, candidate in { base .. ".taro", base .. "/init.taro" } do
-		if fs.isFile(candidate) then
-			return fs.readFile(candidate), candidate
+		if isFile(candidate) then
+			return readFile(candidate), candidate
 		end
 	end
 	return error("cannot find " .. base .. ".taro", 0)
@@ -367,7 +397,7 @@ local function compile(path: string, check: boolean?): (string, any, string)
 		if isLibrary(path) then
 			return library(path) or error("no such library", 0)
 		end
-		return fs.readFile(path)
+		return readFile(path)
 	end)
 	if not readable then
 		error(path .. ": " .. tostring(source):split("\n")[1], 0)
@@ -509,7 +539,7 @@ end
 local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
 local hostModules: {[string]: any} = {}
 local printers: {[string]: (...any) -> ()} = {}
-if json then
+if json and command == "repl" then
 	local function push(stream: {string}): (text: any) -> ()
 		return function(text: any)
 			if type(text) ~= "string" and type(text) ~= "number" then
@@ -1699,14 +1729,49 @@ if command == "build" then
 end
 
 -- check: compile the checked files and every module they reach through relative requires
--- into a hidden mirror, so that requires between .taro modules resolve, and analyze them in
--- one luau-analyze run. The mirror sits in the closest directory holding all of them, so
--- .luaurc files there and above still apply.
+-- into a mirror, so that requires between .taro modules resolve, and analyze them in one
+-- luau-analyze run. The mirror is a temporary directory outside the project: an editor checks while
+-- a terminal does, and would see files beside the sources come and go.
 
+local problems: {Diagnostics.Problem} = {}
+-- The given files whose types are not checked, since they or a module they reach do not compile.
+local unchecked: {string} = {}
 
-local seeds = taroFiles(paths)
+-- Prints what was found and ends with `code`. `failure` says why the check did not finish.
+local function finish(code: number, failure: string?): never
+	problems = Diagnostics.distinct(problems)
+	if json then
+		stdio.write(Diagnostics.encode(problems, unchecked, failure) .. "\n")
+		return process.exit(code)
+	end
+	for _, problem in problems do
+		stdio.ewrite(Diagnostics.show(problem) .. "\n")
+	end
+	if failure then
+		stdio.ewrite(failure .. "\n")
+	end
+	return process.exit(code)
+end
+
+if readsUnsaved then
+	local decoded, texts = pcall(serde.decode, "json", stdio.readToEnd())
+	local valid = decoded and type(texts) == "table"
+	for path, text in if valid then texts else {} do
+		valid = valid and type(path) == "string" and type(text) == "string"
+		if valid then
+			unsaved[unsavedKey(path)] = text
+		end
+	end
+	if not valid then
+		finish(2, "taro check --unsaved reads a JSON object of paths and texts from standard input")
+	end
+end
+
+local seeds = taroFiles(paths, function(message)
+	finish(1, message)
+end)
 if #seeds == 0 then
-	exitWith(table.concat(paths, " ") .. ": no .taro files to check", 1)
+	finish(1, table.concat(paths, " ") .. ": no .taro files to check")
 end
 
 -- Compile each seed and follow requires from the generated and copied code.
@@ -1723,14 +1788,11 @@ local function checkLimits(path: string, code: string, map: any)
 		load(compile(path))
 	end
 end
-attempt(function()
+-- Modules that do not compile, and then also those that reach one.
+local broken: {[string]: boolean} = {}
+do
 	local queue = table.clone(seeds)
-	while #queue > 0 do
-		local path = table.remove(queue, 1) :: string
-		if seen[path] then
-			continue
-		end
-		seen[path] = true
+	local function visit(path: string)
 		local code, map
 		if isTaro(path) then
 			code, map = compile(path, not isLibrary(path))
@@ -1738,7 +1800,7 @@ attempt(function()
 				checkLimits(path, code, map)
 			end
 		else
-			code = fs.readFile(path)
+			code = readFile(path)
 		end
 		table.insert(modules, { path = path, code = code, map = map })
 		for _, entry in Aliases.requires(code) do
@@ -1752,7 +1814,53 @@ attempt(function()
 			end
 		end
 	end
-end)
+	while #queue > 0 do
+		local path = table.remove(queue, 1) :: string
+		if seen[path] then
+			continue
+		end
+		seen[path] = true
+		local compiled, problem = pcall(visit, path)
+		if not compiled then
+			broken[path] = true
+			table.insert(problems, Diagnostics.parse(tostring(problem)))
+		end
+	end
+	local settled = false
+	while not settled do
+		settled = true
+		for _, edge in edges do
+			if broken[edge.to] and not broken[edge.from] then
+				broken[edge.from] = true
+				settled = false
+			end
+		end
+	end
+	for _, seed in seeds do
+		if broken[seed] then
+			table.insert(unchecked, seed)
+		end
+	end
+	local function keep(items: {any}, pathOf: (item: any) -> string)
+		for at = #items, 1, -1 do
+			if broken[pathOf(items[at])] then
+				table.remove(items, at)
+			end
+		end
+	end
+	keep(seeds, function(seed: string)
+		return seed
+	end)
+	keep(modules, function(module: {path: string})
+		return module.path
+	end)
+	keep(edges, function(edge: Aliases.Edge)
+		return edge.from
+	end)
+end
+if #seeds == 0 then
+	finish(1)
+end
 
 -- The deepest directory holding every module and the checked directory, found from
 -- absolute paths so that relative paths climbing above the working directory work.
@@ -1816,20 +1924,72 @@ local root = table.concat(common :: {string}, "/")
 if root == "" then
 	root = "/"
 end
-local mirror = join(root, ".taro-check")
+-- A new directory that only this user can read, as the sources may be private.
+local function newDirectory(): string
+	if process.os ~= "windows" then
+		local made, result = pcall(process.exec, "mktemp", { "-d" })
+		if made and result.ok then
+			return trim((result.stdout:gsub("\n$", "")))
+		end
+	end
+	local base = trim(process.env.TMPDIR or process.env.TEMP or "/tmp")
+	return join(base, ("taro-check-%08x%08x"):format(math.random(0, 2 ^ 31 - 1), math.random(0, 2 ^ 31 - 1)))
+end
+local temporary = newDirectory()
 local function cleanup()
-	if fs.isDir(mirror) then
-		fs.removeDir(mirror)
+	if fs.isDir(temporary) then
+		fs.removeDir(temporary)
 	end
 end
-cleanup()
+-- Nothing says that the types of the remaining files are right.
+local function uncheckedSeeds()
+	table.move(seeds, 1, #seeds, #unchecked + 1, unchecked)
+end
+-- Ends with a failure of `f`, which comes after the temporary directory was made.
+local function settle<T...>(f: () -> T...): T...
+	local result = table.pack(pcall(f))
+	if not result[1] then
+		cleanup()
+		uncheckedSeeds()
+		table.insert(problems, Diagnostics.parse(tostring(result[2])))
+		finish(1)
+	end
+	return table.unpack(result, 2, result.n)
+end
+-- luau-analyze reads the configuration files in the directories above a module, the closest last.
+-- Above the mirror, those of `root` and of the directories that hold it are the same, in order.
+local mirror = temporary
+settle(function()
+	fs.writeDir(temporary)
+	local above: {string} = {}
+	local directory = root
+	while true do
+		table.insert(above, 1, directory)
+		local nextUp = if directory:match("^/[^/]+$") then "/" else parent(directory)
+		if directory == "/" or nextUp == "." then
+			break
+		end
+		directory = nextUp
+	end
+	for _, holder in above do
+		for _, name in { ".luaurc", ".config.luau" } do
+			local file = (if holder == "/" then "" else holder) .. "/" .. name
+			if fs.isFile(file) then
+				mirror = join(mirror, "config")
+				fs.writeDir(mirror)
+				fs.writeFile(join(mirror, name), fs.readFile(file))
+			end
+		end
+	end
+	mirror = join(mirror, ".taro-check")
+end)
 
 -- Where each module goes, relative to the mirror, by its path, and what each alias stands for.
 local placed: {[string]: string} = {}
 for path in own do
 	placed[path] = luauName(Paths.below(absolute(path), root) :: string)
 end
-local mirrorConfigs = attempt(function()
+local mirrorConfigs = settle(function()
 	return Aliases.place(workingDirectory, edges, placed)
 end)
 
@@ -1856,7 +2016,7 @@ local function writeModules()
 		end
 	end
 end
-attempt(writeModules, cleanup)
+settle(writeModules)
 
 -- Aliases in the mirror, relative to it, since luau-analyze on Windows does not resolve absolute
 -- ones: `@taro/` requires resolve to the compiled libraries in .taro-check/.taro, and `@lune/`
@@ -1872,7 +2032,7 @@ for _, module in modules do
 		rootAliases.taro = "./.taro"
 	end
 end
-attempt(function()
+settle(function()
 	if usesLune then
 		-- `lune setup` writes to the user's profile directory on Windows.
 		local home = trim((if process.os == "windows" then process.env.USERPROFILE else process.env.HOME) or "")
@@ -1895,7 +2055,7 @@ attempt(function()
 			fs.writeFile(join(mirror, join(directory, ".luaurc")), aliasConfig(aliases))
 		end
 	end
-end, cleanup)
+end)
 
 local analyzerArgs = { "--formatter=gnu" }
 for _, target in targets do
@@ -1941,20 +2101,21 @@ if ok then
 		end
 	end
 	if next(large) then
-		attempt(function()
+		settle(function()
 			for _, module in modules do
 				if large[module.path] then
 					module.code, module.map = compile(module.path)
 				end
 			end
 			writeModules()
-		end, cleanup)
+		end)
 		ok, analyzed = pcall(analyze)
 	end
 end
 cleanup()
 if not ok then
-	exitWith("taro check could not run luau-analyze; put it on PATH (install Luau or run `rokit install` in a checkout)", 2)
+	uncheckedSeeds()
+	finish(2, "taro check could not run luau-analyze; put it on PATH (install Luau or run `rokit install` in a checkout)")
 end
 
 -- luau-analyze --formatter=gnu prints "file:line.column-line.column: Kind: message", and a
@@ -1962,7 +2123,8 @@ end
 -- module that a target requires by its absolute path in the mirror. When the two are both
 -- analyzed, a diagnostic comes once for each, so each is reported once.
 local report = analyzed.stdout .. analyzed.stderr
-local blocks: {{string}} = {}
+-- How many of the problems are from compiling.
+local uncompiled = #problems
 -- A report about the type function that check adds gives its own lines, or says nothing of the
 -- program and is left out. When nothing but lints remains, every file passed.
 local code = analyzed.code
@@ -1974,10 +2136,11 @@ for _, line in report:split("\n") do
 	if file then
 		local name = targetOf(file)
 		local source = sources[name]
+		local sourceLine: number?, sourceColumn: number?
 		if source and not source.map then
-			line = ("%s:%s:%s: %s"):format(source.path, row, column, message)
+			sourceLine, sourceColumn = tonumber(row), tonumber(column)
 		elseif source then
-			local sourceLine, sourceColumn = taro.locate(source.map, tonumber(row) :: number, tonumber(column) :: number)
+			sourceLine, sourceColumn = taro.locate(source.map, tonumber(row) :: number, tonumber(column) :: number)
 			-- A lint such as LocalShadow names another line of the generated code.
 			message = message:gsub(" line (%d+)$", function(other)
 				local at = taro.locate(source.map, tonumber(other) :: number, 1)
@@ -1985,11 +2148,6 @@ for _, line in report:split("\n") do
 			end)
 			-- An error that a type-fn raises is a type error with its message.
 			message = message:gsub("^TypeError: '[%w_.]+' type function errored at runtime: ", "TypeError: ")
-			if sourceLine then
-				line = ("%s:%d:%d: %s"):format(source.path, sourceLine, sourceColumn, message)
-			else
-				line = ("%s: %s"):format(source.path, message)
-			end
 		end
 		ownReport = nil
 		if source and source.map and Tags.isCheck(source.lines[tonumber(row) :: number]) then
@@ -1997,19 +2155,23 @@ for _, line in report:split("\n") do
 			ownReport = { path = if source then source.path else name }
 		else
 			errors += if message:find("^%a+Error: ") then 1 else 0
-			table.insert(blocks, { line })
+			table.insert(problems, if source
+				then { file = source.path, line = sourceLine, column = sourceColumn, text = message }
+				else { text = line })
 		end
 	elseif ownReport then
 		local atLine, atColumn, text = line:match("^ *(%d+): *(%d+) (.*)$")
 		if text then
 			errors += 1
-			table.insert(blocks, { ("%s:%s:%s: TypeError: %s"):format(ownReport.path, atLine, atColumn, text) })
+			table.insert(problems, { file = ownReport.path, line = tonumber(atLine), column = tonumber(atColumn), text = "TypeError: " .. text })
 		end
 	elseif line ~= "" then
-		if #blocks == 0 then
-			table.insert(blocks, {})
+		local last = problems[#problems]
+		if #problems > uncompiled then
+			last.text ..= "\n" .. line
+		else
+			table.insert(problems, { text = line })
 		end
-		table.insert(blocks[#blocks], line)
 	end
 end
 -- Luau gives a value of type any that a test has narrowed the type *error-type*, and a type function
@@ -2040,11 +2202,11 @@ local function unresolved(text: string): boolean
 	end
 	return false
 end
-for at = #blocks, 1, -1 do
-	local text = table.concat(blocks[at], "\n")
+for at = #problems, uncompiled + 1, -1 do
+	local text = problems[at].text
 	if text:find("TypeError: Type functions do not currently support types of the form '*error-type*'", 1, true)
 		or (text:find("TypeError: ", 1, true) and unresolved(text)) then
-		table.remove(blocks, at)
+		table.remove(problems, at)
 		errors -= 1
 		dropped += 1
 	end
@@ -2056,20 +2218,13 @@ if analyzed.code == 9 then
 	unfinished = "it crashed, was killed or ran out of memory"
 elseif analyzed.code == 1 and dropped > 0 and errors == 0 then
 	code = 0
-elseif analyzed.code == 1 and #blocks == 0 then
+elseif analyzed.code == 1 and #problems == uncompiled then
 	unfinished = "it exited with code 1 and reported nothing"
 elseif analyzed.code ~= 0 and analyzed.code ~= 1 then
 	unfinished = "it exited with code " .. analyzed.code
 end
-local reported: {[string]: boolean} = {}
-for _, block in blocks do
-	local text = table.concat(block, "\n")
-	if not reported[text] then
-		reported[text] = true
-		stdio.ewrite(text .. "\n")
-	end
-end
 if unfinished then
-	exitWith("taro check: luau-analyze did not finish: " .. unfinished, 2)
+	uncheckedSeeds()
+	finish(2, "taro check: luau-analyze did not finish: " .. unfinished)
 end
-process.exit(code)
+finish(if uncompiled > 0 then 1 else code)

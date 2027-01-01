@@ -117,7 +117,7 @@ $ taro check --json src
 | Field | Value |
 | --- | --- |
 | `diagnostics` | An array of what was found, empty if every file passed |
-| `unchecked` | An array of the given files whose types were not checked, since they or a module they reach do not compile |
+| `unchecked` | An array of the given files whose types were not checked, since they or a module they reach do not compile, or since the check did not finish |
 | `failure` | Why the check did not finish, such as a missing `luau-analyze`. Left out when it did |
 
 Each diagnostic has:
@@ -127,7 +127,7 @@ Each diagnostic has:
 | `file` | The path, with `/`, relative to the working directory if the given path is. Left out, with `line` and `column`, if the analyzer names no file |
 | `line`, `column` | The position, from 1, as in the text. Columns count bytes of UTF-8. Left out where it is not known |
 | `severity` | `error`, or `warning` for a lint |
-| `kind` | `CompileError` for an error from Taro's compiler, or the analyzer's name for it, such as `TypeError` or `LocalUnused` |
+| `kind` | `CompileError` for an error from Taro's compiler, or the analyzer's name for it, such as `TypeError` or `LocalUnused`. `AnalyzerError` for text from the analyzer without one |
 | `message` | The text, which can have several lines |
 
 `taro check --schema` prints this as a [JSON Schema](https://json-schema.org). Ignore fields you do not know.

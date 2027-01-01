@@ -3,6 +3,7 @@
 from pathlib import Path
 import base64
 import email
+import functools
 import http.server
 import json
 import os
@@ -1179,7 +1180,6 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{main.as_posix()}:2:", result.stderr)
         self.assertIn("TypeError", result.stderr)
-        self.assertFalse((project / ".taro-check").exists())
 
         (project / "shapes" / "init.taro").write_text('(print [)\n')
         broken = self.directory / "broken"
@@ -1890,7 +1890,6 @@ class CodegenTests(unittest.TestCase):
         self.files({"vendor/geo/src/impl.taro": '(fn double [x: number] -> number (.. x "a"))\n{: double}\n'})
         result = self.taro("check", "src", check=False)
         self.assertIn("vendor/geo/src/impl.taro:1:", result.stderr)
-        self.assertFalse(list(self.directory.rglob(".taro-check")))
 
     def test_alias_layouts(self):
         # A library in a checkout beside the project, whose init module names modules in its own
@@ -2100,7 +2099,6 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr,
                          f"{script.as_posix()}:2:21: TypeError: Expected this to be 'number', but got 'string'\n")
-        self.assertFalse((self.directory / ".taro-check").exists())
 
     @unittest.skipIf(os.name == "nt", "Windows has no signals")
     def test_sh_killed_wherever_found(self):
@@ -2151,6 +2149,123 @@ class CodegenTests(unittest.TestCase):
             f"-d/y.taro:1:1: TypeError: {expected}",
             "main.taro:2:1: TypeError: Expected this to be 'string', but got 'number'"]))
 
+    def check_json(self, *args, texts=None):
+        """The exit code and the result of `taro check --json`, which leaves no file behind."""
+        temporary = self.directory / "temporary"
+        temporary.mkdir(exist_ok=True)
+        env = {**os.environ, "TMPDIR": str(temporary), "TEMP": str(temporary), "TMP": str(temporary)}
+        result = subprocess.run(
+            ["lune", "run", str(ROOT / "cli.luau"), "check", "--json", *(["--unsaved"] if texts is not None else []), *args],
+            cwd=self.directory, env=env, encoding="utf-8", capture_output=True, input=json.dumps(texts))
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.count("\n"), 1)
+        self.assertEqual(list(temporary.iterdir()), [])
+        report = json.loads(result.stdout)
+        self.assert_matches(report, self.schema)
+        return result.returncode, report
+
+    @functools.cached_property
+    def schema(self):
+        return json.loads(run("lune", "run", "cli.luau", "check", "--schema").stdout)
+
+    def assert_matches(self, value, schema):
+        """Checks the parts of JSON Schema that `taro check --schema` uses, and that no field is left out of it."""
+        if "enum" in schema:
+            self.assertIn(value, schema["enum"])
+            return
+        self.assertIsInstance(value, {"object": dict, "array": list, "string": str, "integer": int}[schema["type"]])
+        if schema["type"] == "object":
+            self.assertLessEqual(set(schema["required"]), set(value))
+            for name, item in value.items():
+                self.assert_matches(item, schema["properties"][name])
+        elif schema["type"] == "array":
+            for item in value:
+                self.assert_matches(item, schema["items"])
+        elif schema["type"] == "integer":
+            self.assertGreaterEqual(value, schema["minimum"])
+
+    def test_check_json(self):
+        src = self.directory / "src"
+        src.mkdir()
+        (src / "calc.taro").write_bytes(b"(fn double [x: number] -> number (* x 2))\n{: double}\n")
+        (src / "main.taro").write_bytes('(local calc (require :./calc))\n(print "é" (calc.double "a"))\n(local n 1)\n'.encode())
+        wrong = {"file": "src/main.taro", "line": 2, "column": 26, "severity": "error", "kind": "TypeError",
+                 "message": "Expected this to be 'number', but got 'string'"}
+        unused = {"file": "src/main.taro", "line": 3, "column": 1, "severity": "warning", "kind": "LocalUnused",
+                  "message": "Variable 'n' is never used; prefix with '_' to silence"}
+        self.assertEqual(self.check_json("src"), (1, {"diagnostics": [wrong, unused], "unchecked": []}))
+        self.assertEqual(self.check_json("src/calc.taro"), (0, {"diagnostics": [], "unchecked": []}))
+
+        # Each file that does not compile is reported, and the others are checked. The text of a
+        # compile error is not split at a colon.
+        (src / "calc.taro").write_bytes(b"(fn double [x: number] -> number (* x 2)\n")
+        (src / "macros.taro").write_bytes(b'(macro stop [] (error "bad: reason"))\n(stop)\n')
+        (src / "other.taro").write_bytes(b"(print (+ 1 :a))\n")
+        code, report = self.check_json("src")
+        self.assertEqual((code, report["unchecked"]), (1, ["src/calc.taro", "src/macros.taro", "src/main.taro"]))
+        self.assertEqual([(d["file"], d["line"], d["column"], d["kind"]) for d in report["diagnostics"]], [
+            ("src/calc.taro", 1, 1, "CompileError"),
+            ("src/macros.taro", 2, 1, "CompileError"),
+            ("src/other.taro", 1, 11, "TypeError"),
+        ])
+        self.assertEqual(report["diagnostics"][0]["message"], "unclosed list, expected )")
+        self.assertIn("bad: reason", report["diagnostics"][1]["message"])
+        # The same as text.
+        result = run("lune", "run", ROOT / "cli.luau", "check", "src", check=False, cwd=self.directory)
+        self.assertEqual((result.returncode, result.stdout, [line.split(" ")[0] for line in result.stderr.splitlines()]),
+                         (1, "", ["src/calc.taro:1:1:", "src/macros.taro:2:1:", "src/other.taro:1:11:"]))
+
+        self.assertEqual(self.check_json("missing"), (1, {
+            "diagnostics": [], "unchecked": [], "failure": "missing: no such file or directory"}))
+
+    def test_check_unsaved(self):
+        src = self.directory / "src"
+        src.mkdir()
+        calc = b"(fn double [x: number] -> number (* x 2))\n{: double}\n"
+        (src / "calc.taro").write_bytes(calc)
+        (src / "main.taro").write_bytes(b"(local calc (require :./calc))\n(print (calc.double 2))\n")
+
+        def places(*args, texts):
+            return [(d["file"], d["line"], d["column"]) for d in self.check_json(*args, texts=texts)[1]["diagnostics"]]
+
+        self.assertEqual(places("src", texts={}), [])
+        # The text of the file itself, and of a module that it requires, by any form of the path.
+        self.assertEqual(places("src/main.taro", texts={"src/main.taro": "\n(print (+ 1 :a))"}), [("src/main.taro", 2, 11)])
+        text = "(fn double [x: string] -> string x)\n{: double}\n"
+        for path in ["src/calc.taro", "./src/../src/calc.taro", str(src / "calc.taro")]:
+            with self.subTest(path=path):
+                self.assertEqual(places("src/main.taro", texts={path: text}), [("src/main.taro", 2, 21)])
+        # Files that are not there yet, one of them with a macro.
+        self.assertEqual(places("src/new.taro", texts={
+            "src/new.taro": "(import-macros {: twice} :./macros)\n(print (twice :a))",
+            "src/macros.taro": "(macro twice [x] `(+ ,x ,x))",
+        }), [("src/new.taro", 2, 8)])
+        self.assertEqual((src / "calc.taro").read_bytes(), calc)
+        self.assertEqual(sorted(path.name for path in src.iterdir()), ["calc.taro", "main.taro"])
+
+        # As text too.
+        result = run("lune", "run", ROOT / "cli.luau", "check", "--unsaved", "src/main.taro", check=False,
+                     cwd=self.directory, input='{"src/main.taro": "(print"}')
+        self.assertEqual((result.returncode, result.stderr), (1, "src/main.taro:1:1: unclosed list, expected )\n"))
+        for given in ["", "[1]", "3", '{"src/main.taro": 1}']:
+            with self.subTest(given=given):
+                result = run("lune", "run", ROOT / "cli.luau", "check", "--unsaved", "src", check=False,
+                             cwd=self.directory, input=given)
+                self.assertEqual((result.returncode, result.stderr), (
+                    2, "taro check --unsaved reads a JSON object of paths and texts from standard input\n"))
+
+    def test_check_configuration_above(self):
+        # `globals` of the closest .luaurc above the modules, as when the mirror was beside them.
+        app = self.directory / "app"
+        (app / "src").mkdir(parents=True)
+        (self.directory / ".luaurc").write_bytes(b'{"globals": ["outer"]}\n')
+        (app / ".luaurc").write_bytes(b'{"globals": ["inner"]}\n')
+        (app / "src" / "names.luau").write_bytes(b"return { inner = inner, outer = outer, other = other }\n")
+        (app / "src" / "main.taro").write_bytes(b"(local names (require :./names))\n(print names.inner)\n")
+        result = run("lune", "run", ROOT / "cli.luau", "check", "app/src", check=False, cwd=self.directory)
+        self.assertEqual([line for line in result.stderr.splitlines()],
+                         ["app/src/names.luau:1:48: TypeError: Unknown global 'other'; consider assigning to it first"])
+
     @unittest.skipIf(os.name == "nt", "a shell script stands in for luau-analyze")
     def test_check_unfinished_analyzer(self):
         # A type error, so a pass is wrong even if the analyzer says nothing (#176).
@@ -2182,7 +2297,12 @@ class CodegenTests(unittest.TestCase):
                                         cwd=self.directory, env=env, text=True, capture_output=True, timeout=60)
                 self.assertEqual((result.returncode, result.stderr), expected)
                 self.assertEqual(result.stdout, "")
-                self.assertFalse((self.directory / ".taro-check").exists())
+        analyzer.write_text("#!/bin/sh\necho partial; kill -KILL $$\n")
+        result = subprocess.run(["lune", "run", str(ROOT / "cli.luau"), "check", "--json", "a.taro"],
+                                cwd=self.directory, env=env, text=True, capture_output=True, timeout=60)
+        self.assertEqual((result.returncode, json.loads(result.stdout)), (2, {
+            "diagnostics": [{"severity": "error", "kind": "AnalyzerError", "message": "partial"}],
+            "unchecked": ["a.taro"], "failure": killed.strip()}))
 
     def test_check_missing_analyzer(self):
         source = self.directory / "a.taro"
@@ -2200,7 +2320,6 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (2, "", "taro check could not run luau-analyze; put it on PATH "
                                  "(install Luau or run `rokit install` in a checkout)\n"))
-        self.assertFalse((self.directory / ".taro-check").exists())
 
     def test_current_directory(self):
         # Bytes, so Windows does not write CRLF, which fmt --check would report.
@@ -2230,7 +2349,6 @@ class CodegenTests(unittest.TestCase):
         result = taro("check", "src", "tests", "main.taro")
         self.assertEqual(result.returncode, 1)
         self.assertIn("tests/use.taro:2:20: TypeError", result.stderr)
-        self.assertFalse((self.directory / ".taro-check").exists())
         self.assertEqual(taro("fmt", "main.taro", "src").returncode, 0)
         self.assertEqual((self.directory / "main.taro").read_text(), "(print 1)\n")
         for args, code, error in [

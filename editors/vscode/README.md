@@ -33,6 +33,7 @@ What [`taro check`](https://github.com/fino-run/taro/blob/main/docs/reference.md
 - The open files of a workspace folder are checked together, with their text in the editor, saved or not. The modules they require are checked too, as saved if they are not open.
 - A change stops a check that is running and starts another.
 - The compiler stops at the first error in a file, so a bracket that is not closed hides what follows it. A file that requires one with such an error keeps the type errors it had.
+- A check that does not end in a minute is stopped.
 - Checking runs the macros of the files. In a folder that is not trusted, VS Code turns the extension off, so nothing runs.
 - If a check cannot run, a message says why once, and it is in the Taro output channel.
 

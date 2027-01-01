@@ -26,7 +26,7 @@ LANGS = {
         "note": "Taro is a Lisp that compiles to strict-typed Luau. `reference.md` describes all of it: read it before writing Taro, "
                 "and do not guess syntax from Fennel, Clojure or Luau. `./taro check main.taro` type-checks the program, and has to accept it too.",
     },
-    "python": {"name": "Python", "program": "main.py", "command": [sys.executable, "-I"], "docs": {}, "note": "Use only the standard library."},
+    "python": {"name": "Python", "program": "main.py", "command": [sys.executable, "-I", "-u"], "docs": {}, "note": "Use only the standard library."},
 }
 
 PROMPT = """Write one program in {name}. TASK.md says what it does.
@@ -69,7 +69,7 @@ def task_text(task):
 
 
 def prepare(a):
-    out = os.path.abspath(a.out)
+    out = os.path.realpath(a.out)
     if os.path.exists(os.path.join(out, "attempts.jsonl")):
         sys.exit(f"{out} already holds a round")
     tasks = load(a.task_dir, a.tasks)
@@ -142,14 +142,19 @@ def test(program, lang, task, seed, name):
         want = task.solve(args, files)
         with tempfile.TemporaryDirectory() as folder:
             write_files(folder, files)
-            try:
-                done = subprocess.run(command + args, cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, timeout=SECONDS)
-                got = done.stdout.decode(errors="replace").replace("\r\n", "\n"), done.returncode
-                error = done.stderr.decode(errors="replace")[-600:]
-            except subprocess.TimeoutExpired:
-                got, error = ("", "timeout"), ""
-        # Newlines at the end do not count: a task cannot say how many without naming each language's print.
-        if (got[0].rstrip("\n"), got[1]) == (want[0].rstrip("\n"), want[1]):
+            # No task names a stream, so a program that prints its mistakes to standard error is right too. Then both go to one pipe, which keeps the order.
+            for stderr in (subprocess.PIPE, subprocess.STDOUT):
+                try:
+                    done = subprocess.run(command + args, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr, timeout=SECONDS)
+                    got = done.stdout.decode(errors="replace").replace("\r\n", "\n"), done.returncode
+                    error = (done.stderr or b"").decode(errors="replace")[-600:]
+                except subprocess.TimeoutExpired:
+                    got, error = ("", "timeout"), ""
+                # Newlines at the end do not count: a task cannot say how many without naming each language's print.
+                right = (got[0].rstrip("\n"), got[1]) == (want[0].rstrip("\n"), want[1])
+                if right or not error:
+                    break
+        if right:
             passed += 1
         elif not failure:
             failure = {"args": args, "files": files, "want": want, "got": [got[0][:3000], got[1]], "err": error}
@@ -163,12 +168,15 @@ def check(program):
 
 def read_agent(path, work):
     """Tokens, and the calls of a tool that name a path outside the agent's directory, from a transcript."""
-    usage, outside, model, turns = {}, [], None, 0
+    usage, outside, model, turns, whole = {}, [], None, 0, None
+    names = ["/private" + work, work]  # A Mac's /var is a link to /private/var.
     for line in open(path, errors="replace") if os.path.exists(path) else []:
         try:
             m = json.loads(line)
         except ValueError:
             continue
+        if isinstance(m, dict) and m.get("type") == "result":
+            whole = m.get("usage")  # The messages count their output only as far as it was when they began.
         m = m.get("message") if isinstance(m, dict) and m.get("type") == "assistant" else None
         if not isinstance(m, dict):
             continue
@@ -178,11 +186,14 @@ def read_agent(path, work):
             if isinstance(part, dict) and part.get("type") == "tool_use":
                 turns += 1
                 text = part["input"].get("command") or part["input"].get("file_path") or json.dumps(part["input"])
-                for word in text.replace(work, ".").replace("'", " ").replace('"', " ").split():
+                inside = text
+                for name in names:
+                    inside = inside.replace(name, ".")
+                for word in inside.replace("'", " ").replace('"', " ").split():
                     if word.startswith(("/", "~", "..")) and not word.startswith("/dev/null") and os.path.sep in word and len(word) > 2:
                         outside.append(text[:300])
                         break
-    total = lambda k: sum(u.get(k) or 0 for u in usage.values())
+    total = lambda k: sum(u.get(k) or 0 for u in ([whole] if whole else usage.values()))
     return {"model": model, "tools": turns, "outside": outside, "output_tokens": total("output_tokens"),
             "input_tokens": total("input_tokens") + total("cache_creation_input_tokens") + total("cache_read_input_tokens")}
 
@@ -276,23 +287,33 @@ def report(settings, rows):
     return "\n".join(out + (["Commands that name a path outside the agent's directory:\n", *outside, ""] if outside else []))
 
 
+def paths(files):
+    """The files and the directories that they are in."""
+    return {"/".join(f.split("/")[:n + 1]) for f in files for n in range(f.count("/") + 1)}
+
+
 def selftest(a):
-    """Run the reference solutions, and broken copies of them, as if agents had written them."""
+    """Run the reference solutions, broken copies of them, and copies that print every second line to standard error, as if agents had written them."""
+    for name, task in load(a.task_dir, a.tasks).items():
+        for _, files in [task.SAMPLE, *task.cases(random.Random(f"{a.seed}:{name}"))]:
+            if len({f.lower() for f in paths(files)}) < len(paths(files)):
+                sys.exit(f"{name}: names that differ only in case, which are one file on a Mac: {sorted(files)}")
     with tempfile.TemporaryDirectory() as kept, tempfile.TemporaryDirectory() as out:
-        a.out, a.langs, a.attempts = out, ["python"], 2
+        a.out, a.langs, a.attempts = out, ["python"], 3
         for x in prepare(a):
             source = open(os.path.join(a.task_dir, x["task"] + ".py")).read()
             broken = "print('wrong')\n" if x["attempt"] == 2 else ""
             files = "class Files(dict):\n    def __missing__(self, p): return open(p, newline='').read()\n    def __contains__(self, p):\n        import os; return os.path.isfile(p)\n" \
                     "    def items(self):\n        import os; return [(p, self[p]) for d, _, n in os.walk('.') for p in [os.path.join(d, f)[2:] for f in n]]\n"
-            write_files(x["dir"], {"main.py": source + files + broken + "import sys\nout, code = solve(sys.argv[1:], Files())\nsys.stdout.write(out)\nsys.exit(code)\n"})
+            write_files(x["dir"], {"main.py": source + files + broken + "import sys\nout, code = solve(sys.argv[1:], Files())\n"
+                                             f"for n, line in enumerate(out.splitlines(True)):\n    (sys.stderr if n % 2 and {x['attempt'] == 3} else sys.stdout).write(line)\nsys.exit(code)\n"})
             subprocess.run(["./python", "main.py", *load(a.task_dir, [x["task"]])[x["task"]].SAMPLE[0]], cwd=x["dir"], capture_output=True)
         # Scored where it ran, then from a copy once that directory is gone, as `run` leaves a round.
         rows = score(a)
         shutil.copytree(out, kept, dirs_exist_ok=True)
         shutil.rmtree(os.path.join(out, "work"))
         a.out = kept
-        bad = [r["id"] for r, again in zip(rows, score(a)) if r != again or r["final"]["ok"] != (r["attempt"] == 1) or r["calls"] != 1 or r["versions"] != 1]
+        bad = [r["id"] for r, again in zip(rows, score(a)) if r != again or r["final"]["ok"] != (r["attempt"] != 2) or r["calls"] != 1 or r["versions"] != 1]
     sys.exit(f"wrong score: {', '.join(bad)}" if bad else 0)
 
 

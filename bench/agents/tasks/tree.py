@@ -41,13 +41,13 @@ def solve(args, files):
 
 def cases(rng):
     files = {"d/a.txt": "x" * 1023, "d/b.txt": "x", "d/c.TXT": "x" * 1024, "d/noext": "", "d/x.tar.gz": "x" * 1126, "d/end.": "abc", "d/e-1/f.txt": "1", "d/e/f/g/h.txt": "22", "d/e/.h/i.txt": "3",
-             "d/E/.hidden": "4", "d/e.d/x": "55", "other": "q"}
-    for args in (["d"], ["d", "0"], ["d", "1"], ["d", "2"], ["d/e"], ["d/e", "1"], ["other"], ["gone"], ["d/E"], ["d/"]):
+             "d/Z/.hidden": "4", "d/e.d/x": "55", "other": "q"}
+    for args in (["d"], ["d", "0"], ["d", "1"], ["d", "2"], ["d/e"], ["d/e", "1"], ["other"], ["gone"], ["d/Z"], ["d/"]):
         yield args, files
     for _ in range(3):
         f = {}
         for _ in range(25):
-            path = "/".join(["r"] + [rng.choice(["a", "b", "B", "c1", ".x"]) for _ in range(rng.randrange(0, 4))])
+            path = "/".join(["r"] + [rng.choice(["a", "b", "D", "c1", ".x"]) for _ in range(rng.randrange(0, 4))])
             f[f"{path}/f{rng.randrange(99)}{rng.choice(['', '.md', '.c', '.H'])}"] = "k" * rng.choice([0, 7, 900, 1500, 5000])
         f["r/one"] = "1"
         yield ["r"] + rng.choice([[], ["1"]]), f

@@ -12,7 +12,7 @@ python3 bench/agents/run.py selftest                   # no model: checks the ta
 
 ## Method
 
-**Tasks.** Each file in `tasks/` has the text the agent reads, one example with its output, a reference solution in Python, and the hidden cases. A program reads files and arguments, prints to standard output, and passes when every case has the right output and exit code. Newlines at the end of the output do not count. Nothing in a task names a language. When programs fail a case in the same way in both languages, suspect the task first.
+**Tasks.** Each file in `tasks/` has the text the agent reads, one example with its output, a reference solution in Python, and the hidden cases. A program reads files and arguments, prints its output, and passes when every case has the right output and exit code. Newlines at the end of the output do not count. Mistakes may go to standard error: no task names a stream. Names of files in a case must differ in more than case, because a Mac's disk does not tell them apart. Nothing in a task names a language. When programs fail a case in the same way in both languages, suspect the task first.
 
 **What an agent gets.** The same prompt in every language, with the task, the example's files and one command.
 

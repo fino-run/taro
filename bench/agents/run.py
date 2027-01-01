@@ -35,7 +35,7 @@ Your directory is {dir}. Write the program there, in the one file {program}, and
 
 - Write the whole program before you run it for the first time. That first version is measured, and so is the last.
 - You are done when the example in TASK.md gives the right output and you think that the program does all that TASK.md says. Hidden tests check every rule in it.
-- Use only the files in your directory, and no command but `cd`, `ls`, `cat`, `grep`, `sed`, `diff`, `echo`, `printf` and `./{tool}`. Leave files that you make there. You can run `./{tool}` {limit} times in all, for {seconds} seconds each.
+- Use only the files in your directory, and no command but `cd`, `ls`, `cat`, `grep`, `sed`, `diff`, `echo`, `printf` and `./{tool}`. Make and change files with your own tools for that, not with `>` or `sed -i`, which are refused. Leave files that you make there. You can run `./{tool}` {limit} times in all, for {seconds} seconds each.
 - Work alone. Do not ask questions. At the end, answer with one line: `done`, or what is missing."""
 
 

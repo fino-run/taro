@@ -3064,7 +3064,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- type but nil taken out, which is never when its type rules out nil. Luau works that out
 		-- only before the tests narrow the value.
 		local last = clauses[#clauses]
-		local named = not exhaustive and count == 1 and #last.guards == 0 and last.pattern.kind == "symbol"
+		local named = last ~= nil and not exhaustive and count == 1 and #last.guards == 0 and last.pattern.kind == "symbol"
 			and arms[#arms].tests[1].code == values[1] .. " ~= nil"
 		if named and type(tail) == "string" and not tail:find(",", 1, true) then
 			table.insert(lines, assign(tail, "(nil :: any) :: (typeof(" .. values[1] .. ") & nil)"))

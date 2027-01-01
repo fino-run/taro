@@ -1082,6 +1082,44 @@ class CodegenTests(unittest.TestCase):
 """
         self.assertEqual(self.check_lines(program), (0, []))
 
+    def test_check_case_that_handles_every_tag(self):
+        # The value is never nil where the clauses handle every value of the type (#284).
+        program = self.CASE_TYPES + """(fn area [s: Shape] -> number
+  (local a (case s {:kind :circle : r} (* 3 r r) {:kind (or :rect :dot)} 1))
+  (+ a 1))
+(fn key [k: Key] -> number (+ 1 (match k :a 1 :b 2 :c 3)))
+(fn reply [r: Reply] -> number (+ 1 (case r {:ok true :key :a} 1 {:ok true :key (or :b :c)} 2 {:ok false} 3)))
+(fn inferred [k: Key] (case k :a 1 (or :b :c) 2))
+(fn names [p: (| {:kind :a :x number :y number?} {:kind :b})] -> number
+  (+ (case p {:kind :a : x : ?y} 1 {:kind :b} 2) (case p {:kind :a :x ?v :y ?w &as p} 1 {:kind :b} 2)))
+(print (area {:kind :dot}) (key :c) (reply {:ok true :key :b}) (+ 1 (inferred :b)) (names {:kind :b}))
+"""
+        self.assertEqual(self.check_lines(program), (0, []))
+        self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["2", "4", "3", "3", "4"])
+        # A name that a pattern repeats is an equality test, also with ? before it.
+        for pattern in ["{:kind :a :x v :y v}", "{:kind :a :x ?v :y v}", "{:kind :a :x v :y ?v}", "{:kind :a :x ?v :y ?v}",
+                        "{:kind :a :x (or ?v [v]) :y ?v}", "{:kind :a :x v &as v}", "{:kind :a &as ?v :x ?v}",
+                        # A literal is a test too.
+                        "{:kind :a &as nil}", "{:kind :a &as :b}", "{:kind :a :x nil}", "{:kind :a :x (or 1 nil)}"]:
+            with self.subTest(pattern=pattern):
+                code, lines = self.check_lines("(fn f [p: (| {:kind :a :x number :y number} {:kind :b})] -> number\n"
+                                               f"  (+ 1 (case p {pattern} 1 {{:kind :b}} 2)))\n(print f)\n")
+                self.assertEqual(code, 1)
+                self.assertIn("2:8: TypeError: case does not handle {:kind :a}", lines)
+                self.assertTrue(any("number?" in line for line in lines), lines)
+        # Elsewhere the value can be nil.
+        for case in [
+            "(fn f [k: Key? n: number] -> number (+ n (case k :a 1 :b 2 :c 3)))",
+            "(fn f [o: (| {:kind :a :n number?} {:kind :b}) n: number] -> number (+ n (case o {:kind :a : n} 1 {:kind :b} 2)))",
+            "(fn f [k: Key n: number] -> number (+ n (case k :a 1 :b 2 :c (when (> n 1) 3))))",
+            "(fn f [s: string n: number] -> number (+ n (case s :a 1 :b 2)))",
+            "(fn f [x: any n: number] -> number (+ n (case x :a 1 {:kind :b} 2)))",
+        ]:
+            with self.subTest(case=case):
+                code, lines = self.check_lines(self.CASE_TYPES + case + "\n(print f)\n")
+                self.assertEqual((code, len(lines)), (1, 1), lines)
+                self.assertIn("number?", lines[0])
+
     def test_check_narrows_or_patterns(self):
         # Fields bound beside an `or` of tags had `~nil`, and the types of other members.
         program = self.CASE_TYPES + """(fn total [e: Expr] -> number
@@ -4096,6 +4134,22 @@ class CodegenTests(unittest.TestCase):
         errors = [line for line in (result.stdout + result.stderr).splitlines() if "Error" in line]
         failed = re.search(r"seed-(\d+)\.taro", "\n".join(errors))
         self.assertEqual(result.returncode, 0, "\n".join(errors[:5] + [programs[failed[1]] if failed else ""]))
+
+    def test_generated_programs_report_an_error_while_checking_lines(self):
+        # The smallest program has to fail with the error of the first one, not with another.
+        for folder in ["src", "tests/programs"]:
+            shutil.copytree(ROOT / folder, self.directory / folder)
+        runner = self.directory / "tests/programs/run.luau"
+        text = runner.read_text()
+        fault = "if number then error('probe') end "
+        line = "ran[number] = debug.info"
+        self.assertIn(line, text)
+        runner.write_text(text.replace(line, fault + line))
+        # A relative path, since on Windows luau does not resolve a require from an absolute one.
+        result = run("luau", "tests/programs/run.luau", "-a", "1", "1", check=False, cwd=self.directory)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stdout, r"seed 1, error while checking lines\n[^\n]*: probe\n", result.stderr)
+        self.assertRegex(result.stdout, r"\(t \d+")
 
 
 if __name__ == "__main__":

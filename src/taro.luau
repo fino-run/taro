@@ -3114,6 +3114,23 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return table.concat(out, "\n")
 		end
 
+		-- A name as the last clause matches every value but nil, so where no clause matches, the
+		-- matched value is nil. The result then has the type that the matched value has with every
+		-- type but nil taken out, which is never when its type rules out nil. Luau works that out
+		-- only before the tests narrow the value.
+		local last = clauses[#clauses]
+		local named = last ~= nil and not exhaustive and count == 1 and #last.guards == 0 and last.pattern.kind == "symbol"
+			and arms[#arms].tests[1].code == values[1] .. " ~= nil"
+		if named and type(tail) == "string" and not tail:find(",", 1, true) then
+			table.insert(lines, assign(tail, "(nil :: any) :: (typeof(" .. values[1] .. ") & nil)"))
+			for _, arm in arms do
+				local code = arm.code or ""
+				if not assigns(code, tail) then
+					arm.code = assign(tail, "nil") .. (if code ~= "" then "\n" .. code else "")
+				end
+			end
+		end
+
 		local grouped = nest(group(arms))
 		local code: string
 		if tail ~= true and fallsThrough(grouped) then
@@ -3135,7 +3152,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if tail == true and not exhaustive then
 			-- Luau does not check that clauses cover a union, so where the declared result type
 			-- rules out nil, a value that no clause matches is an error instead (#44).
-			table.insert(lines, if env[strictResultKey] then 'error("no case matched")' else "return nil")
+			table.insert(lines, if env[strictResultKey] then 'error("no case matched")'
+				elseif named then "return " .. values[1] else "return nil")
 		end
 		local result = table.concat(lines, "\n")
 		-- Keep the temporaries scoped to the case when it is not the last statement.

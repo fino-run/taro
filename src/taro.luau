@@ -395,7 +395,13 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return
 			end
 		end
-		table.insert(problems, { path = file, line = line, column = column, message = message, name = name })
+		if #problems < Recover.most then
+			table.insert(problems, { path = file, line = line, column = column, message = message, name = name })
+		end
+		-- Not every error leaves the form that it is in, so the search ends here and not in `recovering`.
+		if #problems >= Recover.most then
+			error(Recover.reported, 0)
+		end
 	end
 	local function report(at: Node, message: string, name: string?)
 		-- A mistake in a macro shows at each of its calls.
@@ -918,16 +924,22 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- What to write for an unknown name that @taro/core has. The names come from the library's
-	-- source, where the host can read it. Macros and type functions cannot use the library.
+	-- source, read once, where the host can read it. Macros and type functions cannot use the library.
+	local coreNames: {[string]: any}? = nil
 	local function coreHint(name: string, env: Env): string?
 		local readModule = options and options.readModule
 		if not readModule or env[macroKey] or env.types == typeFunctions.types then
 			return nil
 		end
-		local read, names = pcall(function()
-			return Signatures.ofModule(Reader.read(readModule("@taro/core", path)))
-		end)
-		return if read and names[name]
+		local names = coreNames
+		if not names then
+			local read, found = pcall(function()
+				return Signatures.ofModule(Reader.read(readModule("@taro/core", path)))
+			end)
+			names = if read then found else {}
+			coreNames = names
+		end
+		return if names and names[name]
 			then ("it is in @taro/core: (local {: %s} (require :@taro/core))"):format(name)
 			else nil
 	end

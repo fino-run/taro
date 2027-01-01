@@ -2397,6 +2397,13 @@ class CodegenTests(unittest.TestCase):
             self.assertEqual(lines[49:51], ["many.taro:50:8: unknown name n50", "many.taro: 11 more errors"])
             self.assertEqual(lines[51:], wanted if "check" in args else [])
         self.assertEqual(len(self.check_json("many.taro")[1]["diagnostics"]), 61)
+        # The search stops at 1,000, for errors that the reader, the compiler and the types report.
+        for line in ("(print n{})", "(print {}))", "(local n{}: {{number}} 1)"):
+            for count in (999, 1000, 1002):
+                with self.subTest(line=line, count=count):
+                    self.files({"most.taro": "".join(line.format(n) + "\n" for n in range(count))})
+                    found = self.check_json("most.taro")[1]["diagnostics"]
+                    self.assertEqual([d["line"] for d in found], list(range(1, min(count, 1000) + 1)))
 
         # A reply of the editor protocol has the first. Code that stops early and has another error is
         # not incomplete.

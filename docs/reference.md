@@ -125,10 +125,10 @@ main.taro:4:9: unknown name totl
 An error that would only follow from another is left out, so a mistake can show up once the ones before it are fixed:
 
 - **An unknown name** is reported where it is first used, not at each use. What an unknown name is called with is not checked, since the name may be a form of another language, such as `defn`.
-- **Brackets and quotes.** Nothing else is reported for a top-level form whose brackets or quotes do not match, or for the names it may define. The next form that starts in column 1 is read as usual. A `)` too many says where the form before it ended, which is often where the mistake is.
+- **Brackets and quotes.** Nothing else is reported for a top-level form whose brackets or quotes do not match, or for the names it may define. Reading goes on at the next form that starts in column 1, where the form before it has an indented line or the next one is a definition, such as `(fn` or `(local`. Otherwise the lines after it count as part of it. A `)` too many says where the form before it ended, which is often where the mistake is.
 - **Macros.** Where a macro has an error, its calls are not checked.
 
-On a terminal, a file shows its first 50 errors and how many more there are. [`--json`](#check-results-as-json) gives up to 1,000. Errors that a program raises while it runs still come one at a time.
+The search stops at 1,000 errors. A terminal shows the first 50 of a file and how many more were found, and [`--json`](#check-results-as-json) gives all of them. Errors that a program raises while it runs still come one at a time.
 
 ### Check results as JSON
 

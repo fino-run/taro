@@ -3405,8 +3405,9 @@ class CodegenTests(unittest.TestCase):
                 ])
                 self.assertEqual([method or http for http, method, _ in seen][3:], ["tools/call", "tools/call", "DELETE"])
 
-    def api_server(self, answers):
+    def api_server(self, answers, links={}):
         # An HTTP server that notes each request and gives the answer for its path: a status, a type and a text.
+        # `links` has the link headers for a path with its query.
         seen = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -3418,6 +3419,8 @@ class CodegenTests(unittest.TestCase):
                 status, kind, text = answers.get(target.split("?")[0], (200, "application/json; charset=utf-8", "{}"))
                 handler.send_response(status)
                 handler.send_header("Content-Type", kind)
+                for link in links.get(target, []):
+                    handler.send_header("Link", link)
                 if status == 302:
                     handler.send_header("Location", "https://example.com/")
                 if "chunks" not in target:
@@ -3825,6 +3828,75 @@ class CodegenTests(unittest.TestCase):
             ("(up.form client {})", "missing field :file"),
             ("(up.bytes client {:body 1})", "field :body is"),
             ("(up.csv client {:body 1})", "field :body is"),
+        ]:
+            with self.subTest(call=call):
+                target.write_text(head + call)
+                found = self.check(target)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(message, found[0])
+
+    def test_api_pages(self):
+        def listed(schema):
+            return {"200": {"description": "", "content": {"application/json": {"schema": schema}}}}
+
+        items = {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}
+        query = [{"name": "q", "in": "query", "schema": {"type": "string"}}]
+        (self.directory / "list.json").write_text(json.dumps({"openapi": "3.1.0", "info": {}, "paths": {
+            "/things": {"get": {"operationId": "list", "parameters": query, "responses": listed(items)}},
+            "/things/wrapped": {"get": {"operationId": "wrapped", "responses": listed({"type": "object", "required": ["rows"], "properties": {"rows": items}})}},
+        }}))
+        run("lune", "run", ROOT / "cli.luau", "add", "api", "out", "list.json", cwd=self.directory)
+        links = {}
+        url, seen = self.api_server({
+            "/api/things": (200, "application/json", '[{"id": 1}, {"id": 2}]'), "/api/things/wrapped": (200, "application/json", '{"rows": [{"id": 3}]}'),
+            "/last": (200, "application/json", "[]"),
+            **{path: (200, "application/json", '[{"id": 1}, {"id": 2}]') for path in ["/two", "/right/", "/right/second"]},
+        }, links)
+        links.update({
+            "/api/things?q=a": [f'<{url}/x?a=1,2>; rel="prev"', f'<{url}/api/things?page=2>; title="b"; REL="last next"'],
+            "/api/things?page=2": ["<?page=3>; rel=next"], "/api/things?page=3": ['</last>; rel="next"'],
+            "/api/things?q=far": ['<https://example.com/things>; rel="next"'], "/api/things?q=same": ['<?q=same>; rel="next"'],
+            "/api/things?q=round": ['</two>; rel="next"'], "/two": ['</api/things?q=round>; rel="next"'],
+            "/api/things?q=text": [r'</wrong>; title="\"tag\"; rel=next, </wrong>; \\"; rel="prev" x, </wrong>; title="\\"; rel="", <../right/./a/..?b=../c#d>; rel="next"; rel="prev"'],
+            "/right/?b=../c": ['<second?page=2>; rel="next"'],
+            "/api/things?q=odd": ['<//example.com/things>; rel="next"'], "/api/things/wrapped": ['<?page=2>; rel="nextish"'],
+        })
+        head = f'(local api (require :@taro/api))\n(local things (require :./out/things))\n(local client (api.client {{:url "{url}/api" :headers {{:x-key "k"}}}}))\n'
+        target = self.directory / "main.taro"
+        target.write_text(head + textwrap.dedent("""\
+            (fn ids [items: [{:id number}]] -> string (table.concat (icollect [_ item (ipairs items)] (tostring item.id)) " "))
+            (print (ids (api.all client #(things.list $ {:q "a"}))))
+            (print (ids (api.all client #(things.list $ {:q "a"}) {:limit 3})))
+            (print (ids (api.all client #(things.list $ {:q "a"}) {:limit 2})))
+            (print (ids (api.all client #(things.list $ {:q "a"}) {:limit 0})))
+            (print (ids (api.all client #(. (things.wrapped $) :rows))))
+            (each [_ q (ipairs [:far :same :odd])]
+              (print (pcall (fn [] (api.all client #(things.list $ {: q}))))))
+            (print (# (api.all client #(things.list $ {:q "round"}) {:limit 4})))
+            (print (pcall (fn [] (api.all client #(things.list $ {:q "round"})))))
+            (print (# (api.all client #(things.list $ {:q "text"}))))
+            (print (pcall (fn [] (api.all client (fn [_] (things.list client))))))
+            (print (# (things.list client {:q "a"})))
+        """))
+        self.assertEqual(self.check(target), [])
+        self.assertEqual(run("lune", "run", ROOT / "cli.luau", "main.taro", cwd=self.directory).stdout.splitlines(), [
+            "1 2 1 2 1 2", "1 2 1", "1 2", "", "3",
+            "false main.taro:11:41: things.list: the next page is at another address, https://example.com/things",
+            "false main.taro:11:41: things.list: the next page is one that came before, " + url + "/api/things?q=same",
+            "false main.taro:11:41: things.list: the next page is at another address, http://example.com/things",
+            "4", "false main.taro:13:39: things.list: the next page is one that came before, " + url + "/api/things?q=round", "6",
+            "false main.taro:15:22: api.all: the function has to make one request with the client that it gets", "2",
+        ])
+        self.assertEqual([path for _, path, *_ in seen], [
+            "/api/things?q=a", "/api/things?page=2", "/api/things?page=3", "/last", "/api/things?q=a", "/api/things?page=2", "/api/things?q=a",
+            "/api/things/wrapped", "/api/things?q=far", "/api/things?q=same", "/api/things?q=odd",
+            "/api/things?q=round", "/two", "/api/things?q=round", "/two", "/api/things?q=text", "/right/?b=../c", "/right/second?page=2", "/api/things", "/api/things?q=a",
+        ])
+        self.assertEqual({headers["x-key"] for *_, headers in seen}, {"k"})
+
+        for call, message in [
+            ("(print (. (api.all client #(things.list $)) 1 :idd))", "Key 'idd' not found"),
+            ("(api.all client #(things.wrapped $))", "Expected this to be '{T}'"),
         ]:
             with self.subTest(call=call):
                 target.write_text(head + call)

@@ -126,7 +126,7 @@ See [Taro and Fennel](docs/fennel.md) for a form-by-form comparison with Fennel,
 
 ## Editor support
 
-[`editors/vscode`](editors/vscode) is a [VS Code](https://code.visualstudio.com) extension with a [TextMate grammar](https://macromates.com/manual/en/language_grammars) for syntax highlighting, formatting through `taro fmt`, evaluation in a REPL session, bracket matching and comment toggling. See its README to install it from a checkout. `taro fmt` formats files in place, and `taro fmt -` formats standard input for editors that pipe through a command.
+[`editors/vscode`](editors/vscode) is a [VS Code](https://code.visualstudio.com) extension with a [TextMate grammar](https://macromates.com/manual/en/language_grammars) for syntax highlighting, errors from `taro check` while typing, formatting through `taro fmt`, evaluation in a REPL session, bracket matching and comment toggling. See its README to install it from a checkout. `taro fmt` formats files in place, and `taro fmt -` formats standard input for editors that pipe through a command.
 
 ## Roadmap
 

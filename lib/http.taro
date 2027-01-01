@@ -72,7 +72,10 @@
   (when (> status 599) (error "the answer is not HTTP" 0))
   (local headers: {[string] string} {})
   (each [name value (string.gmatch head "\r\n([^:\r\n]+):[ \t]*([^\r\n]*)")]
-    (tset headers (string.lower (tostring name)) (tostring value)))
+    (local key (string.lower (tostring name)))
+    (local before (. headers key))
+    ; One that comes twice is a list.
+    (tset headers key (if before (.. before ", " (tostring value)) (tostring value))))
 
   (local size (tonumber (or headers.content-length "")))
   (local chunked (string.find (string.lower (or headers.transfer-encoding "")) "chunked" 1 true))

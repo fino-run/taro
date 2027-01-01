@@ -1099,6 +1099,10 @@ assert(taro.compile("(local my-print 1) (my_print my-print)", "case.taro", { glo
 emits("(local x {}) (print x.my_key) (local my-key 2)", "local my_key = 2")
 emits("(local a? 1) (local a-p 2)", "local __taro_613f = 1\nlocal __taro_612d70 = 2")
 emits("(local __taro-x 1)", "local __taro_5f5f7461726f2d78 = 1")
+-- A local can have the name of a temporary or of a fresh name.
+check("(fn f [__taro_tmp1] (-?> 5 (+ __taro_tmp1))) (f 7)", 12)
+check("(fn f [__taro_tmp1] (. (doto [] (table.insert __taro_tmp1)) 1)) (f 7)", 7)
+check("(macro plus5 [a] `(let [x# 5] (+ x# ,a))) (local __taro_g1_x 1) (plus5 __taro_g1_x)", 6)
 check("(local my-value 1) (local my_value 2) (local a? 3) (local a-p 4) (+ my-value my_value a? a-p)", 10)
 check("(local my-print 5) (fn my_print [x] (* x 2)) (my_print my-print)", 10)
 check("(macro m [] `(local ,(sym :helper-name) 7)) (m) helper-name", 7)

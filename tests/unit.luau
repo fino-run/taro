@@ -813,6 +813,10 @@ check("(case [1] [a b] :two [a] :one)", "one")
 check("(case [1] [a ?b] (= b nil))", true)
 check("(case [1 1] [x x] :same _ :different)", "same")
 check("(case [1 2] [x x] :same _ :different)", "different")
+-- A name as the last clause does not match nil, and the case gives nil then.
+check("(fn f [x] (local y (case x 1 :one z z)) y) (f nil)", nil)
+check("(fn f [x] (local y (case x {:a 1 : b} b z :z)) y) (f nil)", nil)
+check("(fn f [x] (local y (case x {:a 1 : b} b z (when (= z 2) :two))) y) (.. (f 2) (tostring (f 3)) (f {:a 1 :b :b}))", "twonilb")
 -- A name of the pattern can be the name of the value, or of a key in a later path (#200).
 check("(local xs [[1 2] 9]) (case xs [xs y] (+ (* 10 (# xs)) y))", 29)
 check("(local p {:a 1 :b 2}) (match p {:a ?p :b q} (+ (* 10 p) q))", 12)

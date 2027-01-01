@@ -2775,8 +2775,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 		-- Each clause becomes an arm: its tests, then its body. An arm with no tests always
 		-- matches, so the clauses after it never run. A group holds arms that share tests.
-		-- `setup` is a statement to run before the arms of a group.
-		type Arm = { tests: {Test}, code: string?, arms: {Arm}?, setup: string? }
+		-- `setup` is a statement to run before the arms of a group. `settled` marks an arm whose
+		-- code gives the case a value whatever happens in it.
+		type Arm = { tests: {Test}, code: string?, arms: {Arm}?, setup: string?, settled: boolean? }
 		local saved: {[string]: string}, fields: {string} = {}, {}
 		local arms: {Arm} = {}
 		local exhaustive = false
@@ -3043,7 +3044,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				else
 					code = arm.code or ""
 					local result = assigned
-					if result and not assigns(code, result) then
+					if result and not arm.settled and not assigns(code, result) then
 						code = assign(result, "nil") .. (if code ~= "" then "\n" .. code else "")
 					end
 					if not last then
@@ -3059,7 +3060,30 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return table.concat(out, "\n")
 		end
 
+		-- A name as the last clause matches every value but nil. Where it does not match, the value
+		-- of the case is the matched value, which is nil then, and which Luau knows cannot be there
+		-- when its type rules out nil.
+		local last = clauses[#clauses]
+		local named = not exhaustive and count == 1 and #last.guards == 0 and last.pattern.kind == "symbol"
+			and arms[#arms].tests[1].code == values[1] .. " ~= nil"
+		local unmatched: string? = nil
+		if named and type(tail) == "string" and not tail:find(",", 1, true) then
+			unmatched = assign(tail, values[1])
+		end
+
 		local grouped = nest(group(arms))
+		if unmatched and type(tail) == "string" and fallsThrough(grouped) then
+			-- The last arm always runs then, and tests the value inside.
+			local arm = arms[#arms]
+			local code = arm.code or ""
+			if not assigns(code, tail) then
+				code = assign(tail, "nil") .. (if code == "" then "" else "\n" .. code)
+			end
+			arm.code = "if " .. joinTests(arm.tests) .. " then\n" .. indent(code) .. "\nelse\n" .. indent(unmatched) .. "\nend"
+			arm.tests, arm.settled = {}, true
+			assigned = tail
+			grouped = nest(group(arms))
+		end
 		local code: string
 		if tail ~= true and fallsThrough(grouped) then
 			local matched = temporary()
@@ -3072,7 +3096,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			scoped = true
 			code = flat(grouped, matched, true)
 		else
-			code = chain(grouped, nil, false)
+			code = chain(grouped, unmatched, false)
 		end
 		if code ~= "" then
 			table.insert(lines, code)
@@ -3080,7 +3104,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if tail == true and not exhaustive then
 			-- Luau does not check that clauses cover a union, so where the declared result type
 			-- rules out nil, a value that no clause matches is an error instead (#44).
-			table.insert(lines, if env[strictResultKey] then 'error("no case matched")' else "return nil")
+			table.insert(lines, if env[strictResultKey] then 'error("no case matched")'
+				elseif named then "return " .. values[1] else "return nil")
 		end
 		local result = table.concat(lines, "\n")
 		-- Keep the temporaries scoped to the case when it is not the last statement.

@@ -53,9 +53,10 @@ git config core.hooksPath .githooks
 | `examples/` | Example programs, compiled and run by the codegen tests |
 | `docs/reference.md` | Language reference |
 | `docs/fennel.md` | Form-by-form comparison with [Fennel](https://fennel-lang.org) |
-| `docs/roadmap.md` | Planned phases and the issues for each |
+| `docs/roadmap.md` | The plan in order, and the issue for each step |
 | `AGENTS.md` | Rules for every change, the loop and wrong first guesses. `CLAUDE.md` imports it |
 | `bench/` | Taro and Fennel benchmarks, run with `python3 bench/run.py` |
+| `bench/agents/` | How well coding agents write Taro: tasks with hidden tests, a runner and [results](bench/agents/results.md) |
 | `editors/vscode/` | [VS Code](https://code.visualstudio.com) extension: [TextMate grammar](https://macromates.com/manual/en/language_grammars), language configuration, formatting provider and their tests |
 
 ## Changes

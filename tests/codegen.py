@@ -817,6 +817,12 @@ class CodegenTests(unittest.TestCase):
             (say + '(fn f [x: number] (case x 1 (say "one") 2 (say "two")))\n(f 1)\n',
              "Expected this to be '()', but got 'nil'",
              say + '(fn f [x: number] (case x 1 (say "one") 2 (say "two")) nil)\n(f 1)\n'),
+            ('(fn add [op: string text: string] (print op text))\n(each [op text (string.gmatch "+a-b" "([+-])(%w*)")] (add op text))\n',
+             "Expected this to be 'string', but got 'string?'",
+             '(fn add [op: string text: string] (print op text))\n(each [op text (string.gmatch "+a-b" "([+-])(%w*)")] (add op (or text "")))\n'),
+            ('(fn say [x: string] (print x))\n(local (from _ name) (string.find "a=1" "(%w+)="))\n(when from (say name))\n',
+             "Expected this to be 'string', but got 'string?'",
+             '(fn say [x: string] (print x))\n(local (_ _ name) (string.find "a=1" "(%w+)="))\n(when name (say name))\n'),
             ('(local items: [number] [])\n(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))\n(push 1)\n',
              "Expected this to be 'nil', but got '()'",
              '(local items: [number] [])\n(local push: (-> [number] (values)) (fn [x: number] (table.insert items x)))\n(push 1)\n'),
@@ -940,6 +946,44 @@ class CodegenTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, branch)
         source.write_text('(case (tostring 1) "1" (print (+ 1 "a")) _ (print 2))')
         self.assertIn("main.taro:1:", run("lune", "run", "cli.luau", "check", source, check=False).stderr)
+
+    def test_check_branch_that_exits(self):
+        # A branch that ends in process.exit or error returns nothing to compare with the others (#278).
+        usage = '(fn usage [] (print "usage") (process.exit 2)) '
+        say = "(fn say [] (print 1)) "
+        for program in [
+            '(if (fs.isDir "x") (print "a") (do (print "b") (process.exit 1)))',
+            '(when (fs.isDir "x") (print "a") (process.exit 1))',
+            '(fn main [n: number] (when (= n 0) (print "a") (process.exit 1))) (main 1)',
+            '(if (fs.isDir "x") (do (print "a") (process.exit 1)) (each [_ x (ipairs [1])] (print x)))',
+            '(if (fs.isDir "x") (do (stdio.write "a") (process.exit 1)) (stdio.write "b"))',
+            '(if (fs.isDir "x") (do (print "a") (fs.removeDir "x")) (when (fs.isFile "x") (print "b") (fs.removeFile "x")))',
+            say + '(if (fs.isDir "x") (say) (do (print "a") (process.exit 1)))',
+            say + '(if (fs.isDir "x") (do (print "a") (process.exit 1)) (say))',
+            '(fn f [x: number] (if (= x 1) (do (print 1) (process.exit 1)) 5)) (print (+ 1 (f 2)))',
+            '(fn f [x: number] (if (= x 1) (do (print 1) (error "a")) 5)) (print (+ 1 (f 2)))',
+            '(fn f [x: number] (case x 1 (do (print 1) (process.exit 1)) 2 "b" _ "a")) (print (.. "x" (f 2)))',
+            # A function that always exits still has the type never.
+            usage + '(fn f [x: number] (if (= x 1) (usage) 5)) (print (+ 1 (f 2)))',
+            '(fn usage [n: number] (if (= n 1) (do (print 1) (process.exit 2)) (let [x 1] (process.exit x)))) '
+            '(fn f [x: number] -> number (if (= x 1) (usage 1) 5)) (print (+ 1 (f 2)))',
+            '(fn usage [n: number] (case n 1 (do (print 1) (process.exit 2)) _ (error "a"))) '
+            '(fn f [x: number] -> number (if (= x 1) (usage 1) 5)) (print (+ 1 (f 2)))',
+            # A name that hides the module gives a value.
+            '(fn f [b: boolean process: {:exit (-> [number] number)}] (if b (do (print 1) (process.exit 1)) 2))\n'
+            '(print (+ 1 (f true {:exit #(+ $ 1)})))',
+        ]:
+            with self.subTest(program=program):
+                self.assertEqual(self.check_lines(program + "\n"), (0, []))
+        # The type of the other branches stays.
+        code, lines = self.check_lines('(fn f [x: number] (if (= x 1) (do (print 1) (process.exit 1)) 5))\n(print (.. "a" (f 2) {}))\n')
+        self.assertEqual((code, lines[0][:13]), (1, "2:16: TypeErr"), lines)
+        # Only check compiles it so.
+        source = self.directory / "main.taro"
+        source.write_text('(when true (print "a") (process.exit 3))\n', newline="\n")
+        self.assertIn("return process.exit(3)", run("lune", "run", "cli.luau", "-c", source).stdout)
+        result = run("lune", "run", "cli.luau", source, check=False)
+        self.assertEqual((result.returncode, result.stdout), (3, "a\n"))
 
     def test_check_case_tags(self):
         # check compares the tags of a case with the type of its value (#197).

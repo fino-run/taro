@@ -111,9 +111,11 @@ local special: {[string]: boolean} = {}
 for name in ("if when fn do let local var set while for each icollect collect fcollect accumulate faccumulate break continue case match values pick-values native type-alias export-type type-fn export-type-fn macro macros macrodebug import-macros splice quote quasiquote unquote unquote-splicing hashfn case-try match-try not # . ?. :: -> ->> -?> -?>> doto tset length not= comment :"):gmatch("%S+") do
 	special[name] = true
 end
--- Functions of Luau that give no value.
+-- Functions of Luau and Lune that give no value.
 local givesNothing: {[string]: boolean} = {
 	print = true, warn = true, ["table.insert"] = true, ["table.sort"] = true, ["table.clear"] = true,
+	["stdio.write"] = true, ["stdio.ewrite"] = true, ["fs.writeFile"] = true, ["fs.writeDir"] = true,
+	["fs.removeFile"] = true, ["fs.removeDir"] = true, ["fs.move"] = true, ["fs.copy"] = true,
 }
 -- Forms whose value is nil, and forms that have the value of a form in them.
 local givesNil: {[string]: boolean}, givesBranch: {[string]: boolean} = {}, {}
@@ -526,6 +528,36 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- and the second is not.
 	local tailPrints, tailGives = false, false
 	local printsLast: {[Node]: boolean} = {}
+	-- A call of process.exit or error, which does not return.
+	local function exits(node: Node, env: Env): boolean
+		return isForm(node, "process.exit") and not env.process or isForm(node, "error") and not env.error
+	end
+	-- Whether every branch of a form ends in such a call.
+	local function alwaysExits(node: Node, env: Env): boolean
+		local items = node.items
+		if isForm(node, "do") or isForm(node, "let") then
+			return #items > 1 and alwaysExits(items[#items], env)
+		elseif isForm(node, "if") then
+			for i = 3, #items do
+				if (i % 2 == 1 or i == #items) and not alwaysExits(items[i], env) then
+					return false
+				end
+			end
+			return #items >= 4 and #items % 2 == 0
+		elseif isForm(node, "case") or isForm(node, "match") then
+			for i = 4, #items, 2 do
+				if not alwaysExits(items[i], env) then
+					return false
+				end
+			end
+			return #items >= 4 and token(items[#items - 1], "_")
+		end
+		return exits(node, env)
+	end
+	-- With the `check` option: whether the function being compiled has no declared result and only some
+	-- of its branches exit. Luau compares `return process.exit(1)`, of type never, with the results of
+	-- the others, so the call is a statement there (#278).
+	local someExit = false
 	local function noteTail(node: Node, env: Env)
 		local op = if node.kind == "list" and node.items[1] and node.items[1].kind == "symbol" then node.items[1].value else ""
 		if givesNothing[op] and isCall(node) and not env[op:match("^[^.]+") :: string] then
@@ -536,7 +568,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					noteTail(node.items[i], env)
 				end
 			end
-		elseif not (token(node, "nil") or givesNil[op]) then
+		elseif not (token(node, "nil") or givesNil[op] or exits(node, env)) then
 			tailGives = true
 		end
 	end
@@ -548,7 +580,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local function body(items: {Node}, start: number, env: Env, tail: Tail, open: boolean?): string
 		items = spliced(items, start)
 		local lines: {string} = {}
+		local outer = someExit
 		for i = start, #items do
+			if open ~= nil and i == #items then
+				someExit = open and not alwaysExits(items[i], env)
+			end
 			if i < #items and (isForm(items[i], "break") or isForm(items[i], "continue")) then
 				fail(items[i + 1], "unreachable form after (" .. items[i].items[1].value .. ")")
 			end
@@ -582,6 +618,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				table.insert(lines, mark(items[i]) .. code)
 			end
 		end
+		someExit = outer
 		if #lines == 0 and tail == true then
 			return "return nil"
 		end
@@ -830,6 +867,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	local temporaries = 0
+
+	-- Number temporaries and fresh names after those a program writes itself, so that a local
+	-- it names __taro_tmp1 or __taro_g1_x is never one of them.
+	local function skipWritten(node: Node)
+		if node.kind == "symbol" then
+			local kind, digits = node.value:match("^__taro_([tmpg]+)(%d+)")
+			local n = if digits and #digits < 16 then tonumber(digits) :: number else 0
+			if kind == "tmp" then
+				temporaries = math.max(temporaries, n)
+			elseif kind == "g" then
+				state.gensyms = math.max(state.gensyms, n)
+			end
+		end
+		for _, item in node.items do
+			skipWritten(item)
+		end
+	end
+
 	local function temporary(): string
 		temporaries += 1
 		return "__taro_tmp" .. temporaries
@@ -3844,6 +3899,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
 			return if values == "" then "return" else "return " .. values
+		elseif tail == true and someExit and exits(node, env) then
+			-- Luau knows that a block that ends in a call of error does not return, but not one of
+			-- process.exit.
+			return statementText(call(node, env)) .. (if op == "error" then "" else '\nerror("process.exit returned")')
 		elseif tail == true then
 			-- A call in tail position returns all of its results.
 			return "return " .. (if isCall(node) then call(node, env) else emit(node, env))
@@ -4687,6 +4746,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			definition = nil
 		end
 		first = false
+	end
+	for _, form in forms do
+		skipWritten(form)
 	end
 	for _, form in forms do
 		expandTop(form, 0)

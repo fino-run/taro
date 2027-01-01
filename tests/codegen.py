@@ -302,10 +302,12 @@ class CodegenTests(unittest.TestCase):
             (fn bare [s: string] -> number (local x (case s :one 1 other (# other))) (+ x 1))
             (fn tagged [s: S] -> number (local x (case s {:kind :a : r} r other (# other.kind))) (+ x 1))
             (fn result [s: string] (case s :one 1 other (# other)))
-            (print (bare "one") (bare "three") (tagged {:kind :a :r 4}) (tagged {:kind :b}) (+ (result "two") 1))
+            (fn called [n: number] -> number (+ 1 (case (tostring n) :1 10 other (# other))))
+            (print (bare "one") (bare "three") (tagged {:kind :a :r 4}) (tagged {:kind :b}) (+ (result "two") 1)
+              (called 1) (called 234))
         """)
         run("luau-analyze", target)
-        self.assertEqual(run("luau", target).stdout.split(), ["2", "6", "5", "2", "4"])
+        self.assertEqual(run("luau", target).stdout.split(), ["2", "6", "5", "2", "4", "11", "4"])
         # Where the value can be nil, so can the result.
         for value, body in [("string?", "(# other)"), ("string", "(when (= other :two) 2)")]:
             with self.subTest(value=value, body=body):

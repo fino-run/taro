@@ -2887,6 +2887,23 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(luau, self.auto("types.taro"))
         self.assertIn("2 functions, 1 passed, 1 failed, 0 skipped", luau[1])
 
+    def test_fmt_keeps_types_from_macros(self):
+        # {[K]:V} and {[K] :V} are different types, also when a macro puts them together (#292).
+        path = self.directory / "map.taro"
+        for source, good in (("[string]:number", "{:x 1}"), ("[string] :number", "{:x :number}")):
+            path.write_text(textwrap.dedent(f"""\
+                (macro define-map [k v] `(type-alias M {{,k ,v}}))
+                (define-map   {source})
+                (local a: M {good})
+                (print a.x)
+            """))
+            before = run("lune", "run", ROOT / "cli.luau", "-c", path).stdout
+            run("lune", "run", ROOT / "cli.luau", "check", path)
+            run("lune", "run", ROOT / "cli.luau", "fmt", path)
+            self.assertIn(f"(define-map {source})", path.read_text())
+            run("lune", "run", ROOT / "cli.luau", "check", path)
+            self.assertEqual(before, run("lune", "run", ROOT / "cli.luau", "-c", path).stdout)
+
     def test_auto_type_names(self):
         # A name for a type means the same in each function that takes it (#211).
         (self.directory / "names.taro").write_text(textwrap.dedent("""

@@ -44,7 +44,7 @@ local cases: {{string}} = {
 	{ "(local a {b}) (f c: {d}) {:e {f}}", "(local a {b}) (f c: {d}) {:e {f}}\n" },
 	{ "(local a: {[b]:c :d {[e]:f?}} {})", "(local a: {[b] c :d {[e] f?}} {})\n" },
 	{ "(local a: {[b] :c [d]::e} {})", "(local a: {[b] :c [d] :e} {})\n" },
-	{ "(f {:a [b]:c d})", "(f {:a [b] :c d})\n" },
+	{ "(f [a]:b [a]  :b)", "(f [a]:b [a] :b)\n" },
 	{ "(defschema A {[b]:c})", "(defschema A {[b]:c})\n" },
 	{ "(macro m [a] `(:: ,a {[b]:c})) `(:: a {[b] :c})", "(macro m [a] `(:: ,a {[b]:c})) `(:: a {[b] :c})\n" },
 	{ "'(fn [a: {b}] a)", "'(fn [a: {b}] a)\n" },

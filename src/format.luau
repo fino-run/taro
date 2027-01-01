@@ -3,7 +3,7 @@
 -- otherwise the formatter only changes whitespace within and at the start of lines:
 --   * each line is indented by the forms open at its start;
 --   * tokens on a line are separated by one space, with none just inside brackets or
---     after a quote prefix or `#`;
+--     after a quote prefix or `#`, and none added between a `]` and a keyword;
 --   * closing brackets at the start of a line move to the end of the line before;
 --   * runs of blank lines become one, and the file ends with one newline;
 --   * a type written as in Luau, {T} or {[K]: V}, becomes [T] or {[K] V}.
@@ -14,7 +14,9 @@ local Types = require("./types")
 type Node = Reader.Node
 
 type TokenKind = "open" | "close" | "prefix" | "string" | "comment" | "atom"
-type Token = { kind: TokenKind, text: string, newlines: number, line: number, column: number, beside: boolean? }
+-- `beside` marks a keyword right after a `]`. No space goes between the two, since {[K]:V} and
+-- {[K] :V} are different types, and a macro can make a type of any forms it is given.
+type Token = { kind: TokenKind, text: string, newlines: number, line: number, column: number, beside: boolean }
 
 -- Forms whose body is indented two spaces from the opening bracket, whatever follows
 -- the head on its line. Other lists, including `if` and `do`, align their items with the
@@ -47,10 +49,8 @@ end
 -- Where the types of a file are written as in Luau: the line and column of each bracket to
 -- replace, as "3:12", and of each colon to leave out. Looks only where the compiler takes a type.
 -- Quoted forms and the arguments of the file's macros are data, whatever they look like, and stay.
--- Then where each keyword is that keeps its place right after a key, in case the form is a type
--- there: {[K]:V} and {[K] :V} are different types.
-local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolean}, {[string]: boolean})
-	local arrays: {[string]: boolean}, colons: {[string]: boolean}, beside: {[string]: boolean} = {}, {}, {}
+local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolean})
+	local arrays: {[string]: boolean}, colons: {[string]: boolean} = {}, {}
 	-- The macros that the file defines or imports. Those of Taro's own library compile what they are given.
 	local macros: {[string]: boolean} = {}
 	local functions: {[string]: boolean} = { fn = true, ["type-fn"] = true, ["export-type-fn"] = true }
@@ -85,10 +85,7 @@ local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolea
 				end
 			end
 		end
-		for i, item in items do
-			if item.touches and node.kind == "map" and i % 2 == 0 then
-				beside[item.line .. ":" .. item.column] = true
-			end
+		for _, item in items do
 			find(item)
 		end
 	end
@@ -189,7 +186,7 @@ local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolea
 	for _, node in nodes do
 		walk(node)
 	end
-	return arrays, colons, beside
+	return arrays, colons
 end
 
 -- Splits source into tokens. Each token records how many newlines precede it.
@@ -200,7 +197,8 @@ local function tokenize(source: string): {Token}
 	-- The line being read, and the offset before its first character.
 	local line, before = 1, 0
 	local function add(kind: TokenKind, text: string)
-		table.insert(tokens, { kind = kind, text = text, newlines = newlines, line = line, column = offset - before })
+		table.insert(tokens, { kind = kind, text = text, newlines = newlines, line = line, column = offset - before,
+			beside = kind == "atom" and source:sub(offset - 1, offset - 1) == "]" and text:match("^:.") ~= nil })
 		newlines = 0
 		for at in text:gmatch("()\n") do
 			line, before = line + 1, offset + (at :: any) - 1
@@ -278,7 +276,7 @@ local function format(source: string, filename: string): string
 	end
 
 	local tokens: {Token} = {}
-	local arrays, colons, beside = luauTypes(nodes)
+	local arrays, colons = luauTypes(nodes)
 	-- Whether each open bracket is a `{` to replace, and the newlines before a colon left out.
 	local replaced: {boolean} = {}
 	local kept = 0
@@ -295,9 +293,7 @@ local function format(source: string, filename: string): string
 			kept = token.newlines
 			continue
 		elseif colons[at] then
-			token.text = token.text:sub(2)
-		else
-			token.beside = beside[at]
+			token.text, token.beside = token.text:sub(2), false
 		end
 		table.insert(tokens, token)
 	end

@@ -18,7 +18,7 @@ local OpenApi = require("./src/openapi")
 local Tags = require("./src/tags")
 
 -- The release workflow checks that a v* tag matches this.
-local version = "0.2.0" -- x-release-please-version
+local version = "0.3.0" -- x-release-please-version
 
 local usage = [[
 Usage:

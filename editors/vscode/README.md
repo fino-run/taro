@@ -22,7 +22,7 @@ The extension is not on the Marketplace yet. Install it from a checkout of the T
 
 ## Errors
 
-What [`taro check`](https://github.com/fino-run/taro/blob/main/docs/reference.md#command-line) finds in the open `.taro` files shows in the editor and in the Problems panel while you type: compile errors, type errors and lints. It needs `luau-analyze` on PATH, as `taro check` does, and a Taro later than 0.2.0.
+What [`taro check`](https://github.com/fino-run/taro/blob/main/docs/reference.md#command-line) finds in the open `.taro` files shows in the editor and in the Problems panel while you type: compile errors, type errors and lints. It needs `luau-analyze` on PATH, as `taro check` does, and a Taro later than 0.3.0.
 
 | `taro.check` | When |
 | --- | --- |

@@ -57,7 +57,7 @@ class Check {
         } catch {
           const message = Buffer.concat(stderr).toString("utf8").trim();
           reject(new Error(message.startsWith("Usage:")
-            ? "this Taro cannot check for an editor, which needs one later than 0.2.0"
+            ? "this Taro cannot check for an editor, which needs one later than 0.3.0"
             : message || `${executable} exited with ${signal ?? `code ${code}`}`));
         }
       }));

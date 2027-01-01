@@ -67,7 +67,7 @@ test("says why a check did not run", async () => {
 
 test("names a Taro that is too old", { skip }, async () => {
   // An older Taro prints its usage, as for this command that does not take the options.
-  await assert.rejects(new Check([...command, "tasks"], { "a.taro": "" }, { cwd }).result, /needs one later than 0\.2\.0/);
+  await assert.rejects(new Check([...command, "tasks"], { "a.taro": "" }, { cwd }).result, /needs one later than 0\.3\.0/);
 });
 
 test("finds the range of a problem", () => {

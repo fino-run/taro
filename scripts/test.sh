@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 luau-analyze src/*.luau
 luau tests/unit.luau
+luau tests/programs/run.luau
 "${PYTHON:-python3}" tests/codegen.py
 lune run cli.luau check tests/lib tasks.taro
 lune run cli.luau test tests/lib

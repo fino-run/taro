@@ -44,6 +44,7 @@ git config core.hooksPath .githooks
 | `lib/` | Libraries that ship with Taro, required as `@taro/<name>` |
 | `scripts/bundle.luau` | Bundles `cli.luau`, `src/` and `lib/` into one file for `lune build` |
 | `tests/unit.luau` | Runtime results and compile errors, run with `luau` |
+| `tests/programs/` | Random programs, compiled and compared with an interpreter written from `docs/reference.md`, run with `luau`; see [Generated programs](#generated-programs) |
 | `tests/codegen.py` | Strict [`luau-analyze`](https://github.com/luau-lang/luau), `--codegen` runs and native assembly checks |
 | `tests/format.luau` | Formatter cases, and checks that examples are formatted, run with `lune` |
 | `tests/docs.luau` | Examples in `docs/reference.md`, `docs/fennel.md`, `README.md` and `AGENTS.md`, run with `lune` |
@@ -68,6 +69,26 @@ git config core.hooksPath .githooks
 - `tests/format.luau` fails on an unformatted file under `examples/`, `bench/`, `lib/` or `tests/lib/`, or an unformatted `tasks.taro`.
 - Generated code must pass `luau-analyze` in `--!strict` mode.
 - CI runs on Linux, macOS and Windows.
+
+## Generated programs
+
+`tests/programs/run.luau` writes random programs, each from a seed, and compares what the compiled code gives with what an interpreter gives.
+
+| File | Contents |
+| --- | --- |
+| `generate.luau` | A program with types for a seed. Names hide each other, and some are names that generated code uses |
+| `interpret.luau` | What a program should give, written from `docs/reference.md` and not from the compiler |
+| `shrink.luau` | Makes a failing program smaller |
+| `run.luau` | Runs each program as a module and as REPL entries, formats it and reads it again, and checks the lines that errors name |
+
+| Command | Runs |
+| --- | --- |
+| `luau tests/programs/run.luau` | Seeds 1 to 400, as `./scripts/test.sh` does. It takes about 12 seconds and starts no program after 30 |
+| `luau tests/programs/run.luau -a 5000 20000` | 20,000 programs from seed 5000, without a limit |
+| `luau tests/programs/run.luau -a 5123 1` | One program again |
+| `luau tests/programs/run.luau -a print 1 100` | Nothing. It prints small programs, such as the 400 that `tests/codegen.py` checks with `taro check` |
+
+A failure prints the seed and the smallest program found that fails in the same way. File it with that program, since a change to `generate.luau` changes what a seed gives. A new form goes in `generate.luau` and `interpret.luau`.
 
 ## Commit messages
 

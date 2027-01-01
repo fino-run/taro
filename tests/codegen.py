@@ -4044,6 +4044,17 @@ class CodegenTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("TypeError", result.stdout + result.stderr)
 
+    def test_generated_programs(self):
+        # Small random programs with types have no type error (#268).
+        output = run("luau", "tests/programs/run.luau", "-a", "print", "1", "400").stdout
+        programs = dict(part.split("\n", 1) for part in output.split("; seed ")[1:])
+        for seed, text in programs.items():
+            (self.directory / f"seed-{seed}.taro").write_text(text)
+        result = run("lune", "run", "cli.luau", "check", self.directory, check=False)
+        errors = [line for line in (result.stdout + result.stderr).splitlines() if "Error" in line]
+        failed = re.search(r"seed-(\d+)\.taro", "\n".join(errors))
+        self.assertEqual(result.returncode, 0, "\n".join(errors[:5] + [programs[failed[1]] if failed else ""]))
+
 
 if __name__ == "__main__":
     unittest.main()

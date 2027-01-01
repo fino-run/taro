@@ -24,8 +24,8 @@ None of the 11 is a bug in the program.
 
 | First drafts | What `check` rejects | What the agent added | Fix |
 | --- | --- | --- | --- |
-| 8 of 34 | A file or function that ends in an `if` or `when` with `process.exit` in one branch | `nil` at the end | Compiler: treat `process.exit` and `stdio.write` as it treats `print`. In a trial, 6 of the 8 then pass. [#278](https://github.com/fino-run/taro/issues/278) |
-| 3 of 34 | A capture of `string.find` or `string.gmatch` given to a `string` parameter: `Expected this to be 'string', but got 'string?'` | `(or text "")` | A row in "Writing code that passes `check`". It is not there |
+| 8 of 34 | A file or function that ends in an `if` or `when` with `process.exit` in one branch | `nil` at the end | Compiler, [#282](https://github.com/fino-run/taro/pull/282): all 8 then pass, and 31 of the 34 first drafts |
+| 3 of 34 | A capture of `string.find` or `string.gmatch` given to a `string` parameter: `Expected this to be 'string', but got 'string?'` | `(or text "")` | A row in "Writing code that passes `check`". Also in #282 |
 
 No agent met a compile error in its program, and none used a form from another Lisp.
 
@@ -34,6 +34,18 @@ No agent met a compile error in its program, and none used a form from another L
 - **Small models.** Only large ones could run. An earlier trial in [#214](https://github.com/fino-run/taro/issues/214) found a gap with a small one, on other tasks. Run this with `--model haiku` for that.
 - **An agent without the reference**, or with part of it.
 - **Large programs.** These are 44 to 214 lines, in one file.
+
+### What harder tasks need
+
+All programs were right in both languages, so these tasks cannot rank the two, or two setups, for a large model. With #282 the `check` row has little room as well. For a large model the next set needs:
+
+- **Work on code that is there.** Several modules with types that they share, a change or a bug to fix in them, and tests that the change must not break. An agent then has to read Taro, not only write it.
+- **More than the base language.** `@taro/schema`, MCP, HTTP and tests, where Python has a library for the same job.
+- **Less help.** The same tasks with a page of the reference, or none.
+- **Tasks that the model sometimes fails.** Try each a few times in both languages, and keep those that either language fails now and then. Choosing by Taro's failures alone would favor Python.
+- **More attempts.** About 75 for each setup to tell 80% from 95%, as #269 says.
+
+For a small model, the tasks here may be hard enough. Run them before writing others.
 
 ### How it ran
 

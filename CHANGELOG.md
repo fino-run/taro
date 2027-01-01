@@ -1,5 +1,74 @@
 # Changelog
 
+## [0.3.0](https://github.com/fino-run/taro/compare/v0.2.0...v0.3.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **reader:** a name followed directly by `[` and `#` followed directly by a name are errors. Put a space before the `[`, as in `(fn f [x] x)` for `(fn f[x] x)`, and write `(fn [] name)` for `#name`.
+* **lib:** keep a record's type through merge, assoc and paths ([#225](https://github.com/fino-run/taro/issues/225))
+* **compiler:** splice, for macros that give several top-level forms ([#219](https://github.com/fino-run/taro/issues/219))
+* **compiler:** type-fn, for functions that compute a type ([#223](https://github.com/fino-run/taro/issues/223))
+
+### Features
+
+* **cli:** depend on a library through a .luaurc alias ([#167](https://github.com/fino-run/taro/issues/167)) ([1854ebb](https://github.com/fino-run/taro/commit/1854ebbddfd41d9b7a9dbee064a65251ef0732d2)), closes [#111](https://github.com/fino-run/taro/issues/111)
+* **cli:** report a loop over indexes and a parameter named as a type ([#252](https://github.com/fino-run/taro/issues/252)) ([b30ab40](https://github.com/fino-run/taro/commit/b30ab4017b40161ff793a3ed401c569bd84f6fe9))
+* **cli:** report case tags that the type does not have, and missing ones ([#221](https://github.com/fino-run/taro/issues/221)) ([b0fd6e7](https://github.com/fino-run/taro/commit/b0fd6e7e2544b0a5a700b0b9fb60fa348e2cdfac)), closes [#197](https://github.com/fino-run/taro/issues/197)
+* **cli:** send files to the endpoints of an API ([#265](https://github.com/fino-run/taro/issues/265)) ([d879562](https://github.com/fino-run/taro/commit/d87956245614710d216a143276750169044f293f))
+* **cli:** taro new creates a project ([#173](https://github.com/fino-run/taro/issues/173)) ([a514352](https://github.com/fino-run/taro/commit/a5143527e7b27864581e578c914ada0516f219bc)), closes [#103](https://github.com/fino-run/taro/issues/103)
+* **cli:** write a typed module from an MCP server ([#260](https://github.com/fino-run/taro/issues/260)) ([476a4bb](https://github.com/fino-run/taro/commit/476a4bb153925a954f1c98220ecbd981a1e26c48))
+* **cli:** write a typed module from an MCP server over HTTP ([#264](https://github.com/fino-run/taro/issues/264)) ([7ec9e72](https://github.com/fino-run/taro/commit/7ec9e727bff9f5d5470dd4237766becb7775502f))
+* **cli:** write typed modules from an OpenAPI description ([#261](https://github.com/fino-run/taro/issues/261)) ([ad12f38](https://github.com/fino-run/taro/commit/ad12f38e30be02c16a3ad44f841577a7a47539e0))
+* **compiler:** hint at @taro/core for the names it has, and at if for return ([#250](https://github.com/fino-run/taro/issues/250)) ([25b0772](https://github.com/fino-run/taro/commit/25b0772ae59e68b3f099c04c832255617fff6b3b)), closes [#206](https://github.com/fino-run/taro/issues/206)
+* **compiler:** splice, for macros that give several top-level forms ([#219](https://github.com/fino-run/taro/issues/219)) ([5c942a2](https://github.com/fino-run/taro/commit/5c942a2b840431eb045232575311a2cd8e3bf473)), closes [#196](https://github.com/fino-run/taro/issues/196)
+* **compiler:** type function literals from the call they are in ([#195](https://github.com/fino-run/taro/issues/195)) ([c614d4d](https://github.com/fino-run/taro/commit/c614d4db68c6425d8253db845dd6d1900094e694)), closes [#194](https://github.com/fino-run/taro/issues/194)
+* **compiler:** type-fn, for functions that compute a type ([#223](https://github.com/fino-run/taro/issues/223)) ([8b606c5](https://github.com/fino-run/taro/commit/8b606c52cd2f0d987632a5bd60fb86a2738add48)), closes [#222](https://github.com/fino-run/taro/issues/222)
+* **fmt:** indent bodies of def* and with-* macros ([#161](https://github.com/fino-run/taro/issues/161)) ([1315cf9](https://github.com/fino-run/taro/commit/1315cf91f73c03ed3b64ade596ca84490dae2271)), closes [#109](https://github.com/fino-run/taro/issues/109)
+* **lib:** 40 more functions in @taro/core ([#234](https://github.com/fino-run/taro/issues/234)) ([f07ff1d](https://github.com/fino-run/taro/commit/f07ff1d70eab88675929f786f31734f3fe228d79)), closes [#233](https://github.com/fino-run/taro/issues/233)
+* **lib:** add script-args, the same run and built ([#164](https://github.com/fino-run/taro/issues/164)) ([85b16d7](https://github.com/fino-run/taro/commit/85b16d753f86e2d11208d7d2911f1022693a929b)), closes [#125](https://github.com/fino-run/taro/issues/125)
+* **lib:** decode, JSON Schema and random values from a schema ([#231](https://github.com/fino-run/taro/issues/231)) ([1b49586](https://github.com/fino-run/taro/commit/1b49586e1785e21aeeb7c37a59b1b058780311bc)), closes [#228](https://github.com/fino-run/taro/issues/228)
+* **lib:** keep a record's type through merge, assoc and paths ([#225](https://github.com/fino-run/taro/issues/225)) ([1645e71](https://github.com/fino-run/taro/commit/1645e7146baa1269736511d9a86dec8e000bd1c4)), closes [#224](https://github.com/fino-run/taro/issues/224)
+* **lib:** report unknown fields in a table argument ([#253](https://github.com/fino-run/taro/issues/253)) ([3069505](https://github.com/fino-run/taro/commit/30695051eca1049d0dbf4a19fa651bfe7f675a45))
+* **lib:** schemas, one definition for a type and a validator ([#227](https://github.com/fino-run/taro/issues/227)) ([be78bce](https://github.com/fino-run/taro/commit/be78bce5ec0c17bc454ad2da63f8d7147e31ffa4)), closes [#226](https://github.com/fino-run/taro/issues/226)
+* **macros:** types on fresh names, and checks for forms built by hand ([#172](https://github.com/fino-run/taro/issues/172)) ([ca6e8bb](https://github.com/fino-run/taro/commit/ca6e8bbca0873db4b20fc5f5f367f62fd5432a68)), closes [#169](https://github.com/fino-run/taro/issues/169) [#168](https://github.com/fino-run/taro/issues/168)
+* **reader:** reject xs[1] and #xs, which meant something else ([#251](https://github.com/fino-run/taro/issues/251)) ([2b11896](https://github.com/fino-run/taro/commit/2b118961c2ebe11da904abd5f3eeb3d89eda35f4))
+* **repl:** comma commands ([#159](https://github.com/fino-run/taro/issues/159)) ([d32c6c0](https://github.com/fino-run/taro/commit/d32c6c002e12ca69aa397b67dc378b20cabb5322)), closes [#93](https://github.com/fino-run/taro/issues/93)
+* **repl:** JSON lines protocol for editors ([#170](https://github.com/fino-run/taro/issues/170)) ([34bbf7f](https://github.com/fino-run/taro/commit/34bbf7f0fcbeefa7ce97b1019432ce75f48f28a1))
+* **test:** taro test --auto, tests made from function types ([#235](https://github.com/fino-run/taro/issues/235)) ([af25fa6](https://github.com/fino-run/taro/commit/af25fa6d89b38e6ef30b17bc178b07171a4ad307)), closes [#211](https://github.com/fino-run/taro/issues/211)
+* **types:** record fields whose names are not keywords ([#230](https://github.com/fino-run/taro/issues/230)) ([af953af](https://github.com/fino-run/taro/commit/af953afcfd663370cff72f5c2f2ca8546c3e8462)), closes [#229](https://github.com/fino-run/taro/issues/229)
+* **types:** type parameters that stand for several values ([#259](https://github.com/fino-run/taro/issues/259)) ([dd8c15e](https://github.com/fino-run/taro/commit/dd8c15ea3acce284a22b8dc4db9df33ccdfc3c56)), closes [#258](https://github.com/fino-run/taro/issues/258)
+* **vscode:** evaluate code in a REPL session ([#174](https://github.com/fino-run/taro/issues/174)) ([99db898](https://github.com/fino-run/taro/commit/99db89843c893f10a865f7cbaa453b1cfec8fa61)), closes [#94](https://github.com/fino-run/taro/issues/94)
+
+
+### Bug Fixes
+
+* **cli:** accept a narrowed any in calls of type functions ([#263](https://github.com/fino-run/taro/issues/263)) ([31331a5](https://github.com/fino-run/taro/commit/31331a5bce1e8f8e4ecf7d977c7213250b6ab7a2)), closes [#262](https://github.com/fino-run/taro/issues/262)
+* **cli:** check fails when luau-analyze does not finish ([#179](https://github.com/fino-run/taro/issues/179)) ([6c5ef29](https://github.com/fino-run/taro/commit/6c5ef2968f8707c77ffa789e0d10b0a59b46ba3b)), closes [#176](https://github.com/fino-run/taro/issues/176)
+* **cli:** check reads files whose names start with a dash ([#198](https://github.com/fino-run/taro/issues/198)) ([fce6a31](https://github.com/fino-run/taro/commit/fce6a318a75e106cbf31da910f757ff07bbec653)), closes [#180](https://github.com/fino-run/taro/issues/180)
+* **cli:** report Luau's limits at their Taro position, in check too ([#246](https://github.com/fino-run/taro/issues/246)) ([9ff2f59](https://github.com/fino-run/taro/commit/9ff2f5900b5aeba845b3a7b4bdccc10999ee3e37)), closes [#204](https://github.com/fino-run/taro/issues/204)
+* **compiler:** a literal's parameter that nothing types is any ([#237](https://github.com/fino-run/taro/issues/237)) ([5d1f1b0](https://github.com/fino-run/taro/commit/5d1f1b09ffb8bb488b941f2ffed7559b30ed655b)), closes [#236](https://github.com/fino-run/taro/issues/236)
+* **compiler:** a type before a typed rest pattern, and two bad errors ([#175](https://github.com/fino-run/taro/issues/175)) ([7bfeb45](https://github.com/fino-run/taro/commit/7bfeb45b953a05665681d04350ddd45c9915f81f))
+* **compiler:** check accepts code that ends by printing in branches ([#239](https://github.com/fino-run/taro/issues/239)) ([488a928](https://github.com/fino-run/taro/commit/488a928570b8ef6ed00473154ba13e466afbd432)), closes [#232](https://github.com/fino-run/taro/issues/232)
+* **compiler:** keep a local named error or math from capturing generated code ([#245](https://github.com/fino-run/taro/issues/245)) ([2d01121](https://github.com/fino-run/taro/commit/2d0112164cadf0c57e89fff6b54af7a181cada35)), closes [#201](https://github.com/fino-run/taro/issues/201)
+* **compiler:** pick-values keeps its count as a last argument ([#171](https://github.com/fino-run/taro/issues/171)) ([84e4213](https://github.com/fino-run/taro/commit/84e42131a3cc34167ab74743990d9ed9226ec273)), closes [#165](https://github.com/fino-run/taro/issues/165) [#160](https://github.com/fino-run/taro/issues/160)
+* **compiler:** read every path of a case pattern before binding its names ([#243](https://github.com/fino-run/taro/issues/243)) ([230ea9e](https://github.com/fino-run/taro/commit/230ea9ea5f5c7e1a126b900eb16e447fe8a35c3b)), closes [#200](https://github.com/fino-run/taro/issues/200)
+* **compiler:** type a case with a catch-all without nil ([#244](https://github.com/fino-run/taro/issues/244)) ([01f3b97](https://github.com/fino-run/taro/commit/01f3b9745749594fbef19c42209c861a06cdb473)), closes [#202](https://github.com/fino-run/taro/issues/202)
+* **lib:** compare the names of fields in assoc and merge ([#257](https://github.com/fino-run/taro/issues/257)) ([b68451c](https://github.com/fino-run/taro/commit/b68451ce257c102cb47628b21e60f02740892238)), closes [#256](https://github.com/fino-run/taro/issues/256)
+* **lib:** handle NaN and nil keys in core functions ([#183](https://github.com/fino-run/taro/issues/183)) ([336e566](https://github.com/fino-run/taro/commit/336e566f64700d9dc88a129245bc75a14881cd48)), closes [#182](https://github.com/fino-run/taro/issues/182)
+* **lib:** lines keeps a final \r that no \n follows ([#187](https://github.com/fino-run/taro/issues/187)) ([09d0e62](https://github.com/fino-run/taro/commit/09d0e620b3ef46d4e0a45a490c8f4fafb954ba22)), closes [#186](https://github.com/fino-run/taro/issues/186)
+* **lib:** parse-args reads -12 as a plain argument ([#191](https://github.com/fino-run/taro/issues/191)) ([6b4b2c3](https://github.com/fino-run/taro/commit/6b4b2c31987abde7942aeef3ee544465912b55d1)), closes [#190](https://github.com/fino-run/taro/issues/190)
+* **lib:** parse-args rejects a number option without a value ([#189](https://github.com/fino-run/taro/issues/189)) ([f4a2647](https://github.com/fino-run/taro/commit/f4a2647297ec9c3b9a60a69de347069a8c1fd802)), closes [#188](https://github.com/fino-run/taro/issues/188)
+* **lib:** sh and sh! fail when the program is killed ([#199](https://github.com/fino-run/taro/issues/199)) ([b397a43](https://github.com/fino-run/taro/commit/b397a43844b0f2b122d2e0e1e437bb1c5e901c76)), closes [#178](https://github.com/fino-run/taro/issues/178)
+* **lib:** trim takes linear time ([#185](https://github.com/fino-run/taro/issues/185)) ([f2ba6e3](https://github.com/fino-run/taro/commit/f2ba6e3fc4d2f19d2a2596c348d5ed5bbcc34315)), closes [#184](https://github.com/fino-run/taro/issues/184)
+* **macros:** unquote forms built by hand, and document source as forms ([#163](https://github.com/fino-run/taro/issues/163)) ([e1a4875](https://github.com/fino-run/taro/commit/e1a48755a533f439cb810a52924cba485905fa17))
+
+
+### Performance
+
+* **cli:** run Taro code with fast built-in calls and native code ([#181](https://github.com/fino-run/taro/issues/181)) ([7c1590e](https://github.com/fino-run/taro/commit/7c1590e35961e619c776dde75aaea72f3a22e55a)), closes [#177](https://github.com/fino-run/taro/issues/177)
+* **compiler:** build the rest of an array once in a case pattern ([#247](https://github.com/fino-run/taro/issues/247)) ([08396ad](https://github.com/fino-run/taro/commit/08396ad46de71dad988a69da3c74f6d00f0edd76)), closes [#203](https://github.com/fino-run/taro/issues/203)
+
 ## [0.2.0](https://github.com/fino-run/taro/compare/v0.1.0...v0.2.0) (2026-12-30)
 
 

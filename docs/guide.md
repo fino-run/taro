@@ -53,7 +53,7 @@ An error reads `means.taro:12:5: message`, with the line and column of the form 
 | --- | --- | --- |
 | `(fn add [a: number b: number] -> number (+ a b))` | `local function add(a: number, b: number): number` | The last form is the result. There is no `return`: put the rest of the body in the other branch of an `if` |
 | `(fn [x] (+ x 1))`, `#(+ $1 1)` | `function(` | Functions without a name. In the short one, `$1` and `$2` are the arguments |
-| `(local x 1)`, `(var n 0)`, `(set n (+ n 1))` | `local x = 1`, `local n = 0`, `n = (n + 1)` | Only a `var` and the fields of a table can be `set`. Parameters and loop names cannot |
+| `(local x 1)`, `(var n 0)`, `(set n (+ n 1))` | `local x = 1`, `local n = 0`, `n = (n + 1)` | Only a `var` and the fields of a table can be `set`. Parameters and loop names cannot. A form's name, such as `length`, `values` or `match`, cannot be a name of yours |
 | `(let [a 1 b (+ a 1)] (* a b))` | `local b = (a + 1)` | Names for the forms inside `let` only |
 | `(if (> n 0) "more" (< n 0) "less" "zero")` | `elseif` | Any number of tests, then the else. One form for each branch: `(do a b)` holds several |
 | `(when (> n 0) (print n) (set n 0))` | `if (n > 0) then` | One branch of any number of forms |
@@ -90,7 +90,7 @@ Annotate the parameters and results of functions, and each table that starts emp
 | `(\| :open :closed)` | `("open" \| "closed")` |
 | `(-> [number string] boolean)` | `((number, string) -> boolean)` |
 
-The result of a function that gives nothing is `(values)`.
+Leave out the result of a function that gives nothing.
 
 ## When `check` rejects a program that runs
 

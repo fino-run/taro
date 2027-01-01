@@ -2211,6 +2211,24 @@ for at = #problems, uncompiled + 1, -1 do
 		dropped += 1
 	end
 end
+-- luau-analyze reports required modules in an order that depends on the temporary directory's name.
+-- Give the files in the order they were found in, the given ones first, each with its problems as
+-- they came.
+do
+	local order: {[string]: number} = {}
+	for at, module in modules do
+		order[module.path] = at
+	end
+	local ranks: {[Diagnostics.Problem]: number} = {}
+	for at = uncompiled + 1, #problems do
+		ranks[problems[at]] = (order[problems[at].file or ""] or 0) * (#problems + 1) + at
+	end
+	local analyzerProblems = table.move(problems, uncompiled + 1, #problems, 1, {})
+	table.sort(analyzerProblems, function(a, b)
+		return ranks[a] < ranks[b]
+	end)
+	table.move(analyzerProblems, 1, #analyzerProblems, uncompiled + 1, problems)
+end
 -- luau-analyze exits with 0, or with 1 after it reports something. After anything else, some
 -- files may not have been checked.
 local unfinished: string? = nil

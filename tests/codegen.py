@@ -2215,6 +2215,16 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, [line.split(" ")[0] for line in result.stderr.splitlines()]),
                          (1, "", ["src/calc.taro:1:1:", "src/macros.taro:2:1:", "src/other.taro:1:11:"]))
 
+        # The given files come first, and then the others as they are found.
+        names = [f"m{n}" for n in range(8)]
+        for name in names:
+            (src / f"{name}.taro").write_bytes(b"(print (+ 1 :a))\nnil\n")
+        (src / "all.taro").write_bytes("".join(f"(require :./{name})\n" for name in names).encode() + b"(+ 1 :a)\n")
+        for _ in range(3):
+            report = self.check_json("src/all.taro")[1]
+            files = [d["file"] for d in report["diagnostics"] if d["kind"] == "TypeError"]
+            self.assertEqual(files, [f"src/{name}.taro" for name in ["all", *names]])
+
         self.assertEqual(self.check_json("missing"), (1, {
             "diagnostics": [], "unchecked": [], "failure": "missing: no such file or directory"}))
 

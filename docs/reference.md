@@ -107,7 +107,7 @@ A `@lune/...` require checks against the type definitions that `lune setup` writ
 
 ### Check results as JSON
 
-`taro check --json` prints one JSON object on standard output, on one line, in place of the text on standard error. Exit codes are the same.
+`taro check --json` prints one JSON object on standard output, on one line, in place of the text on standard error. Exit codes are the same. What a macro prints goes to standard error.
 
 ```text
 $ taro check --json src

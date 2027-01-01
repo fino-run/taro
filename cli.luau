@@ -534,12 +534,30 @@ local function selfRequires(from: string, code: string, placed: {[string]: strin
 	return code
 end
 
--- With --json, standard output holds the replies, so what a program writes goes to these, for
+-- With repl --json, standard output holds the replies, so what a program writes goes to these, for
 -- the next reply, and the Lune modules that write or read the terminal are replaced.
 local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
 local hostModules: {[string]: any} = {}
 local printers: {[string]: (...any) -> ()} = {}
-if json and command == "repl" then
+-- Gives `print` and `warn` other places to write to. Macros run with this script's globals, and
+-- loaded code gets the same two functions. The globals are set by code that assigns them, since
+-- getfenv would turn off Luau's fast calls.
+local function replacePrinters(writers: {[string]: (text: string) -> ()})
+	for name, write in writers do
+		printers[name] = function(...: any)
+			local shown: {string} = {}
+			for at = 1, select("#", ...) do
+				table.insert(shown, stdio.format((select(at, ...))))
+			end
+			write(table.concat(shown, " ") .. "\n")
+		end
+	end
+	luau.load("print, warn = ...", { debugName = "taro" })(printers.print, printers.warn)
+end
+if json and command == "check" then
+	-- Standard output holds the result, so what a macro prints goes to standard error.
+	replacePrinters({ print = stdio.ewrite, warn = stdio.ewrite })
+elseif json then
 	local function push(stream: {string}): (text: any) -> ()
 		return function(text: any)
 			if type(text) ~= "string" and type(text) ~= "number" then
@@ -551,18 +569,7 @@ if json and command == "repl" then
 	local function unavailable()
 		error("standard input holds the editor's requests", 2)
 	end
-	-- Macros run with this script's globals, and loaded code gets the same two functions. The
-	-- globals are set by code that assigns them, since getfenv would turn off Luau's fast calls.
-	for name, stream in { print = printed.out, warn = printed.err } do
-		printers[name] = function(...: any)
-			local shown: {string} = {}
-			for at = 1, select("#", ...) do
-				table.insert(shown, stdio.format((select(at, ...))))
-			end
-			table.insert(stream, table.concat(shown, " ") .. "\n")
-		end
-	end
-	luau.load("print, warn = ...", { debugName = "taro" })(printers.print, printers.warn)
+	replacePrinters({ print = push(printed.out), warn = push(printed.err) })
 	local terminal: any = table.clone(stdio :: any)
 	terminal.write, terminal.ewrite = push(printed.out), push(printed.err)
 	terminal.readLine, terminal.readToEnd, terminal.prompt = unavailable, unavailable, unavailable
@@ -1788,7 +1795,8 @@ local function checkLimits(path: string, code: string, map: any)
 		load(compile(path))
 	end
 end
--- Modules that do not compile, and then also those that reach one.
+-- Modules that do not compile, and then also those that reach one, and those that no file left to
+-- check reaches.
 local broken: {[string]: boolean} = {}
 do
 	local queue = table.clone(seeds)
@@ -1839,6 +1847,26 @@ do
 	for _, seed in seeds do
 		if broken[seed] then
 			table.insert(unchecked, seed)
+		end
+	end
+	local reached: {[string]: boolean} = {}
+	local function reach(path: string)
+		if reached[path] or broken[path] then
+			return
+		end
+		reached[path] = true
+		for _, edge in edges do
+			if edge.from == path then
+				reach(edge.to)
+			end
+		end
+	end
+	for _, seed in seeds do
+		reach(seed)
+	end
+	for _, module in modules do
+		if not reached[module.path] and not isLibrary(module.path) then
+			broken[module.path] = true
 		end
 	end
 	local function keep(items: {any}, pathOf: (item: any) -> string)

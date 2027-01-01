@@ -2149,15 +2149,16 @@ class CodegenTests(unittest.TestCase):
             f"-d/y.taro:1:1: TypeError: {expected}",
             "main.taro:2:1: TypeError: Expected this to be 'string', but got 'number'"]))
 
-    def check_json(self, *args, texts=None):
-        """The exit code and the result of `taro check --json`, which leaves no file behind."""
+    def check_json(self, *args, texts=None, printed=""):
+        """The exit code and the result of `taro check --json`, which leaves no file behind and writes
+        `printed` to standard error."""
         temporary = self.directory / "temporary"
         temporary.mkdir(exist_ok=True)
         env = {**os.environ, "TMPDIR": str(temporary), "TEMP": str(temporary), "TMP": str(temporary)}
         result = subprocess.run(
             ["lune", "run", str(ROOT / "cli.luau"), "check", "--json", *(["--unsaved"] if texts is not None else []), *args],
             cwd=self.directory, env=env, encoding="utf-8", capture_output=True, input=json.dumps(texts))
-        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stderr, printed)
         self.assertEqual(result.stdout.count("\n"), 1)
         self.assertEqual(list(temporary.iterdir()), [])
         report = json.loads(result.stdout)
@@ -2214,6 +2215,26 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", ROOT / "cli.luau", "check", "src", check=False, cwd=self.directory)
         self.assertEqual((result.returncode, result.stdout, [line.split(" ")[0] for line in result.stderr.splitlines()]),
                          (1, "", ["src/calc.taro:1:1:", "src/macros.taro:2:1:", "src/other.taro:1:11:"]))
+
+        # A module that compiles, but that only a file which is not checked reaches.
+        self.assertEqual(self.check_json("a.taro", "good.taro", texts={
+            "a.taro": "(print (require :./b) (require :./c))", "b.taro": "(", "c.taro": "(print (require :./d))\n{:x 1}",
+            "d.taro": "{:y 1}", "good.taro": "(print (+ 1 :a))",
+        }), (1, {
+            "diagnostics": [
+                {"file": "b.taro", "line": 1, "column": 1, "severity": "error", "kind": "CompileError",
+                 "message": "unclosed list, expected )"},
+                {"file": "good.taro", "line": 1, "column": 11, "severity": "error", "kind": "TypeError",
+                 "message": "Operator '+' could not be applied to operands of types number and string; "
+                            "there is no corresponding overload for __add"},
+            ],
+            "unchecked": ["a.taro"],
+        }))
+
+        # What a macro prints is not part of the result.
+        texts = {"say.taro": '(macro say [] (print "hello" 1) 1)\n(print (say))'}
+        self.assertEqual(self.check_json("say.taro", texts=texts, printed="hello 1\n"),
+                         (0, {"diagnostics": [], "unchecked": []}))
 
         # The given files come first, and then the others as they are found.
         names = [f"m{n}" for n in range(8)]

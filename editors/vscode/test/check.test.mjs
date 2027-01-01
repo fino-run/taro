@@ -40,6 +40,12 @@ test("checks text that is not saved, with the modules it requires", { skip }, as
   assert.equal(existsSync(check.directory), false);
 });
 
+test("reads the result of a check whose macros print", { skip }, async () => {
+  const files = { "src/main.taro": '(macro say [] (print "hello") 1)\n(print (say) (+ 1 :a))' };
+  const result = await new Check(command, files, { cwd }).result;
+  assert.deepEqual(covered(files["src/main.taro"], result), [["TypeError", 1, "1"]]);
+});
+
 test("reports what does not compile", { skip }, async () => {
   const files = { "src/main.taro": "(local calc (require :./calc))\n(print (calc.double 1))", "src/calc.taro": "(fn double [x" };
   const result = await new Check(command, files, { cwd }).result;

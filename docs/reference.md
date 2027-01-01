@@ -1283,7 +1283,7 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 | `(of Box number)` | `Box<number>` |
 | `(:: x number)` | `(x :: number)` |
 
-Two types can also be written as in Luau: `{number}` is `[number]`, and `{[string]: number}` is `{[string] number}`. `taro fmt` changes them to Taro's spelling, which this page uses. The space after the colon matters: in `{[string] :circle}`, and so in `{[string]:circle}`, `:circle` is a singleton type. The schemas of `defschema` take only Taro's spelling.
+Two types can also be written as in Luau: `{number}` is `[number]`, and `{[string]: number}` is `{[string] number}`. `taro fmt` changes them to Taro's spelling, which this page uses. The space before a colon matters: in `{[string] :circle}`, `:circle` is a singleton type, while `{[string]:number}` is the same as `{[string]: number}`. The schemas of `defschema` take only Taro's spelling.
 
 `?` makes a type name optional, as in `number?`. An optional array, record or type form is a union with `nil`, such as `(| [number] nil)`; `[number]?` is an error, `unexpected ? after ]`.
 
@@ -1540,7 +1540,7 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 | `[number]` | `{number}` | `number[]` | `unexpected [ after number; write [number] for the type of an array, or put a space before [` |
 | `[number]` | `{number}` | `{number}` | Works, as a type. `taro fmt` writes `[number]` |
 | `{:name string}` | `{name: string}` | `{name: string}` | `expected a record field such as :name; a field is written :name string` |
-| `{[string] number}` | `{[string]: number}` | `{[string]: number}` | Works. `taro fmt` writes `{[string] number}`. Without the space, `{[string]:number}` is a table whose values are the string `"number"` |
+| `{[string] number}` | `{[string]: number}` | `{[string]: number}` | Works, also as `{[string]:number}`. `taro fmt` writes `{[string] number}`. With a space before the colon, `{[string] :number}` is a table whose values are the string `"number"` |
 | `(\| number string)` | `(number \| string)` | `number \| string` | `a union is written (\| number string)` |
 | `(\| [number] nil)` | `({number} \| nil)` | `[number]?` | `unexpected ? after ]; write an optional array, record or type form as (\| T nil)` |
 | `(fn f [x: number] x)` | `local function f(x: number)` | `(fn f [x number] x)` | Declares two parameters, `x` and `number`. Where the function does not use the second, `taro check` reports `number is a parameter of its own here, not the type of x; write x: number` |

@@ -31,8 +31,8 @@ local function packName(node: Node?): boolean
 end
 
 -- How a type in braces differs from Taro's spelling: `array` for {T}, which is [T], and the indexes
--- of the colons to leave out of {[K]: V}, which is {[K] V}. A lone keyword, string or name: may be a
--- field that lacks its type, so those stay errors.
+-- of the symbols whose colon to leave out of {[K]: V} or {[K]:V}, which are {[K] V}. A lone keyword,
+-- string or name: may be a field that lacks its type, so those stay errors.
 local function luauSpelling(at: Node): (boolean, {[number]: boolean}?)
 	local items = at.items
 	if at.kind ~= "map" then
@@ -45,17 +45,18 @@ local function luauSpelling(at: Node): (boolean, {[number]: boolean}?)
 	local i = 1
 	while items[i] do
 		local colon = items[i + 1]
-		if items[i].kind == "vector" and colon and colon.kind == "symbol" and colon.value == ":" and items[i + 2] then
+		local alone = colon ~= nil and colon.kind == "symbol" and colon.value == ":" and items[i + 2] ~= nil
+		if items[i].kind == "vector" and (alone or (colon and colon.touches)) then
 			colons = colons or {}
 			assert(colons)[i + 1] = true
-			i += 1
+			i += if alone then 1 else 0
 		end
 		i += 2
 	end
 	return false, colons
 end
 
--- A type form with {T} and {[K]: V} in Taro's spelling. Gives the same node where there are none.
+-- A type form with {T}, {[K]: V} and {[K]:V} in Taro's spelling. Gives the same node where there are none.
 local function plain(at: Node): Node
 	local array, colons = luauSpelling(at)
 	local items: {Node}, changed = {}, array or colons ~= nil
@@ -64,6 +65,10 @@ local function plain(at: Node): Node
 			local new = plain(item)
 			changed = changed or new ~= item
 			table.insert(items, new)
+		elseif item.value ~= ":" then
+			local name = table.clone(item)
+			name.value, name.column, name.touches = item.value:sub(2), item.column + 1, nil
+			table.insert(items, name)
 		end
 	end
 	if not changed then

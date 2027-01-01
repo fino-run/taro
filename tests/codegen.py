@@ -2633,6 +2633,7 @@ class CodegenTests(unittest.TestCase):
             ("(where boolean {:min 1})", "the option :min does not apply to boolean"),
             ("(where int {:mn 1})", "unknown schema option :mn"),
             ("{1 int}", "a schema has field names or one [key] entry"),
+            ("{[string]:int}", "a schema of a table is written {[string] number}"),
             ("(f 1)", "not a schema: (f 1)"),
         ]:
             target.write_text(f"(import-macros {{: defschema}} :@taro/schema) (defschema X {schema})")

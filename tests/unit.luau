@@ -680,8 +680,15 @@ emits("(type-alias M {[string]: number :n number})", "type M = {[string]: number
 emits("(fn first<T> [xs: {T}] -> (values {T} number) (values xs 1))", "local function first<T>(xs: {T}): ({T}, number)")
 emits("(print (:: [] {number}))", "{} :: {number}")
 emits("(macro typed [x] `(:: ,x {number})) (print (typed []))", "{} :: {number}")
+-- A colon that touches the bracket is Luau's, and one after a space starts a keyword.
+emits("(type-alias M {[string]:number :n {[number]:geo.Point?}})", "type M = {[string]: number, n: {[number]: geo.Point?}}")
+emits("(type-alias M {[string]::circle})", 'type M = {[string]: "circle"}')
+emits("(type-alias M {[string] :circle})", 'type M = {[string]: "circle"}')
+emits("(macro typed [x k] `(:: ,x {[,k]:number})) (print (typed {} string))", "{[string]: number}")
+emits("(macro typed [x] `(:: ,x {[string] :number})) (print (typed {}))", '{[string]: "number"}')
+emits("(macro same [x] x) (print (same (:: {} {[string]:number})))", "{[string]: number}")
+check("(local k :a) (. {k :b [1]:c} k)", "b")
 -- These meant something before, and still do.
-emits("(type-alias M {[string]:circle})", 'type M = {[string]: "circle"}')
 emits("(type-alias M {})", "type M = {}")
 check("(macro count [t] (# t.items)) (+ (count {a}) (count {[a]: b}))", 4)
 rejects("(local x {a})", "map expects key/value pairs")

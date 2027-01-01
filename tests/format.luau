@@ -42,7 +42,11 @@ local cases: {{string}} = {
 	{ "(local a: { ; b\nc} \"{d}\n\") (local e: {f} g)", "(local a: [; b\n           c] \"{d}\n\") (local e: [f] g)\n" },
 	-- What is no type stays: data, quoted forms, and what a macro of the file is given.
 	{ "(local a {b}) (f c: {d}) {:e {f}}", "(local a {b}) (f c: {d}) {:e {f}}\n" },
-	{ "(local a: {[b]:c} {})", "(local a: {[b] :c} {})\n" },
+	{ "(local a: {[b]:c :d {[e]:f?}} {})", "(local a: {[b] c :d {[e] f?}} {})\n" },
+	{ "(local a: {[b] :c [d]::e} {})", "(local a: {[b] :c [d] :e} {})\n" },
+	{ "(f {:a [b]:c d})", "(f {:a [b] :c d})\n" },
+	{ "(defschema A {[b]:c})", "(defschema A {[b]:c})\n" },
+	{ "(macro m [a] `(:: ,a {[b]:c})) `(:: a {[b] :c})", "(macro m [a] `(:: ,a {[b]:c})) `(:: a {[b] :c})\n" },
 	{ "'(fn [a: {b}] a)", "'(fn [a: {b}] a)\n" },
 	{ "(macro m [a] `(fn [b: {c}] ,a)) (m (fn [d: {e}] d)) (f (fn [d: {e}] d))",
 		"(macro m [a] `(fn [b: {c}] ,a)) (m (fn [d: {e}] d)) (f (fn [d: [e]] d))\n" },

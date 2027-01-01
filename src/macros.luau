@@ -167,7 +167,7 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		return error("expected a form, number, string, boolean or nil, got " .. typeof(v) .. hint, 0)
 	end
 
-	local function sym(name: any, quoted: boolean?): Node
+	local function sym(name: any, quoted: boolean?, touches: boolean?): Node
 		if type(name) ~= "string" or name == "" then
 			error("sym expects a name", 0)
 		end
@@ -175,6 +175,7 @@ local function helpers(session: Session, scope: {[string]: any}?): {any}
 		if quoted then
 			node.quoted = true
 			node.scope = scope
+			node.touches = touches
 		end
 		return node
 	end

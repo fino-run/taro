@@ -14,7 +14,7 @@ local Types = require("./types")
 type Node = Reader.Node
 
 type TokenKind = "open" | "close" | "prefix" | "string" | "comment" | "atom"
-type Token = { kind: TokenKind, text: string, newlines: number, line: number, column: number }
+type Token = { kind: TokenKind, text: string, newlines: number, line: number, column: number, beside: boolean? }
 
 -- Forms whose body is indented two spaces from the opening bracket, whatever follows
 -- the head on its line. Other lists, including `if` and `do`, align their items with the
@@ -47,8 +47,10 @@ end
 -- Where the types of a file are written as in Luau: the line and column of each bracket to
 -- replace, as "3:12", and of each colon to leave out. Looks only where the compiler takes a type.
 -- Quoted forms and the arguments of the file's macros are data, whatever they look like, and stay.
-local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolean})
-	local arrays: {[string]: boolean}, colons: {[string]: boolean} = {}, {}
+-- Then where each keyword is that keeps its place right after a key, in case the form is a type
+-- there: {[K]:V} and {[K] :V} are different types.
+local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolean}, {[string]: boolean})
+	local arrays: {[string]: boolean}, colons: {[string]: boolean}, beside: {[string]: boolean} = {}, {}, {}
 	-- The macros that the file defines or imports. Those of Taro's own library compile what they are given.
 	local macros: {[string]: boolean} = {}
 	local functions: {[string]: boolean} = { fn = true, ["type-fn"] = true, ["export-type-fn"] = true }
@@ -83,7 +85,10 @@ local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolea
 				end
 			end
 		end
-		for _, item in items do
+		for i, item in items do
+			if item.touches and node.kind == "map" and i % 2 == 0 then
+				beside[item.line .. ":" .. item.column] = true
+			end
 			find(item)
 		end
 	end
@@ -184,7 +189,7 @@ local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolea
 	for _, node in nodes do
 		walk(node)
 	end
-	return arrays, colons
+	return arrays, colons, beside
 end
 
 -- Splits source into tokens. Each token records how many newlines precede it.
@@ -273,7 +278,7 @@ local function format(source: string, filename: string): string
 	end
 
 	local tokens: {Token} = {}
-	local arrays, colons = luauTypes(nodes)
+	local arrays, colons, beside = luauTypes(nodes)
 	-- Whether each open bracket is a `{` to replace, and the newlines before a colon left out.
 	local replaced: {boolean} = {}
 	local kept = 0
@@ -286,9 +291,13 @@ local function format(source: string, filename: string): string
 			token.text = if arrays[at] then "[" else token.text
 		elseif token.kind == "close" then
 			token.text = if table.remove(replaced) then "]" else token.text
-		elseif colons[at] then
+		elseif colons[at] and token.text == ":" then
 			kept = token.newlines
 			continue
+		elseif colons[at] then
+			token.text = token.text:sub(2)
+		else
+			token.beside = beside[at]
 		end
 		table.insert(tokens, token)
 	end
@@ -348,7 +357,7 @@ local function format(source: string, filename: string): string
 			-- The first token starts the first line.
 		elseif token.newlines > 0 and not (token.kind == "close" and prior.kind ~= "comment") then
 			newline(token.newlines > 1)
-		elseif not (prior.kind == "open" or prior.kind == "prefix" or token.kind == "close") then
+		elseif not (prior.kind == "open" or prior.kind == "prefix" or token.kind == "close" or token.beside) then
 			table.insert(current, " ")
 			column += 1
 		end

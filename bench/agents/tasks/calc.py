@@ -11,7 +11,7 @@ Evaluate lines of arithmetic.
 - `/` rounds toward negative infinity, and `%` gives what is left, so that `a = (a / b) * b + a % b`. `-7 / 2` is -4 and `-7 % 2` is 1.
 - Spaces can stand between any two tokens.
 
-For an expression print its value. For an assignment print `NAME = VALUE`. For a line with an error print `line N: ` and the error, where N counts all lines from 1, and go on with the next line. An assignment with an error assigns nothing. The errors are:
+For an expression print its value. For an assignment print `NAME = VALUE`. For a line with an error print `line N: ` and the error, where N counts all lines from 1, and go on with the next line. An assignment with an error assigns nothing. The exit code is 0, also after errors. The errors are:
 
 - `syntax error`, for anything that is not a statement as described
 - `unknown name NAME`, for a name that no earlier line assigned

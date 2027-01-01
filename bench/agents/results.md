@@ -1,5 +1,50 @@
 # Results
 
+## Round 2, January 1, 2027: a small model
+
+Setup A of [#269](https://github.com/fino-run/taro/issues/269), as in round 1, with Claude Haiku 5.5 and `run.py run --model haiku` on a Mac. Taro d517d36, 48 agents: the 12 tasks of `tasks/`, 2 attempts each in Taro and in Python.
+
+| | Taro | Python |
+| --- | --- | --- |
+| First draft runs right | 16 of 24 (47 to 82%) | 22 of 24 (74 to 98%) |
+| Final runs right | 23 of 24 (80 to 99%) | 22 of 24 (74 to 98%) |
+| First draft runs right and passes `check` | 10 of 24 (24 to 61%) | |
+| The same, with the compiler of 945c2c9 | 12 of 24 (31 to 69%) | |
+| Final runs right and passes `check` | 23 of 24 (80 to 99%) | |
+| Versions, median | 2 | 1 |
+| Commands, median | 4 | 1 |
+| Model calls, median | 9 | 5 |
+| Output tokens, median | 24,600 | 7,600 |
+| Input tokens with cache, median | 469,000 | 63,000 |
+| Time, median | 110 s | 33 s |
+
+Taro less Python is -25 points for the first draft (-46 to +0), and +4 for the final (-12 to +25). Taro's first and second attempts differ by 50 points (+8 to +83) in the first draft, with nothing changed between them, so 24 attempts show only large differences.
+
+- **Every wrong Taro draft is a slip of syntax.** None of the 8 compiles. With only the slips corrected, all 8 pass every hidden test and `check`.
+- **The errors work.** Each agent that ran its program had it right after one more version, or two. The one wrong final is an agent that stopped when its first command was refused, and never ran its program.
+- **The reference is most of the input.** Read whole, it is about 50,000 tokens, and 15 of 24 agents read it so. The rest is that context read again, from the cache, at each of about 9 calls.
+
+### Mistakes
+
+| First drafts | Mistake | Fix |
+| --- | --- | --- |
+| 5 of 24, do not compile | A type as Luau writes it: `{string}` or `{[string]: number}`, for `[string]` and `{[string] number}`. One also wrote the array `{0 0 0}` | All five had read the row of the reference that forbids it, so more text may not help. Take both spellings, or try a one-page guide ([#214](https://github.com/fino-run/taro/issues/214)) |
+| 3 of 24, do not compile | One `)` too many at the end of a long function | The error gives the place of the extra `)`. It could also name the form that was already closed |
+| 2 of 24, run right, `check` rejected them | `process.exit` in one branch | Done, [#282](https://github.com/fino-run/taro/pull/282): both pass now |
+| 1 of 24, runs right, `check` rejects it | A function declared `-> (values)` that always exits: `Expected this to be '()', but got 'never'` | Compiler. #282 covers only functions without a declared result |
+| 1 of 24, runs right, `check` rejects it | `(each [k: string v (pairs x)] ...)` where `x` has `unknown` keys | Docs |
+| 1 of 24, runs right, `check` rejects it | The fields of an item of `(ipairs (or order.items []))`, where `order` is `any` | Docs: cast the array first |
+| 1 of 24, runs right, `check` rejects it | A capture of `string.match` given to a `string` parameter | Docs, done in #282 |
+
+The mistakes concern step 1 of the [roadmap](../../docs/roadmap.md), errors and the guide. They say nothing for or against the order of steps 2 to 4: no draft had a wrong result for a contract or a generated test to find, and no agent had a REPL.
+
+### How it ran
+
+- Both Python misses are `calc`, where the program exits with code 1 after a line with an error. The text gave the exit code only in general words. It now says so, and the scores above are for the old text.
+- The round was scored on Linux, with the faults of the first report corrected: `tree` used names that are one directory on a Mac, and mistakes printed to standard error did not count.
+- 10 Taro agents and 2 Python agents had a command refused, nearly always one that wrote a file with `>`. The prompt now says to use the tools for files.
+- Nothing ran outside the agents' directories: the two commands that name `/tmp` were refused.
+
 ## Round 1, January 1, 2027
 
 Setup A of [#269](https://github.com/fino-run/taro/issues/269): files, the whole reference, `taro` and `taro check`, on Taro d879562. 68 agents: 12 tasks from `tasks/` and 5 held-out tasks, 2 attempts each in Taro and in Python. One large Claude model, current on that day.
@@ -31,7 +76,7 @@ No agent met a compile error in its program, and none used a form from another L
 
 ### What this does not show
 
-- **Small models.** Only large ones could run. An earlier trial in [#214](https://github.com/fino-run/taro/issues/214) found a gap with a small one, on other tasks. Run this with `--model haiku` for that.
+- **Small models.** Round 2 has one.
 - **An agent without the reference**, or with part of it.
 - **Large programs.** These are 44 to 214 lines, in one file.
 
@@ -45,7 +90,7 @@ All programs were right in both languages, so these tasks cannot rank the two, o
 - **Tasks that the model sometimes fails.** Try each a few times in both languages, and keep those that either language fails now and then. Choosing by Taro's failures alone would favor Python.
 - **More attempts.** About 75 for each setup to tell 80% from 95%, as #269 says.
 
-For a small model, the tasks here may be hard enough. Run them before writing others.
+For a small model, the tasks here are hard enough: see round 2.
 
 ### How it ran
 

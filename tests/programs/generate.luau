@@ -313,9 +313,8 @@ local function generate(seed: number, checked: boolean?): string
 				if handles("all") or handles("name") or handles("last") then break end
 			end
 			-- No type here but `number?` has nil, which is all that a name does not match.
-			-- #284: check takes a case that handles every tag as optional.
 			local tags = handles(":circle") and handles(":rect") and handles(":dot") and not guarded
-			local whole = handles("all") or (handles("name") and kind ~= "number?") or (tags and not checked)
+			local whole = handles("all") or (handles("name") and kind ~= "number?") or tags
 			if not complete and kind ~= "Shape" and chance(0.02) then clauses = {} end
 			-- A Shape is always handled in full, since `check` reports a tag that is left out.
 			if not whole and (complete or kind == "Shape" and not handles("name")) then

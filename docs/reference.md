@@ -1181,6 +1181,8 @@ The value counts as used where it is assigned, passed to a call or returned from
 
 Nothing is reported where the type may leave out values that the program has: for a name bound to the value of a `var` that `set` changes to a literal or another name, for a `case` inside a clause of a `case` on the same value, and in a function that also compares a field of the value, as in `(= s.kind :rect)`. The same goes for tags that a macro template writes, for `catch` clauses of `case-try`, and for tags inside `[...]` patterns.
 
+Where the clauses handle every value of such a type, `taro check` takes the result to be a value of a clause and never `nil`, so `(+ 1 (case key :a 1 :b 2))` passes for a `key` of type `(| :a :b)`. Where it cannot tell, such as for a `nil` in the union, a guard, a field that can be `nil` bound to a name, or a `var`, the result is optional.
+
 `taro check` also gives the fields bound beside an `or` of tags, as in `{:op (or :add :mul) : args}`, the types they have under those tags.
 
 An `or` whose alternatives bind no names compiles to one test, `(x == "a" or x == "b")`. When they bind names, which come from a different place in each alternative, the clause compiles to one `elseif` branch per alternative, each repeating the guards and body:

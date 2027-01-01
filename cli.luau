@@ -63,6 +63,7 @@ Usage:
   taro add api <directory> [<file or url>]      Write modules with a typed function for each endpoint of
                                                 an OpenAPI description; without one, read the same
                                                 description again and show what changed
+  taro guide                                    Print Taro on one page, for coding agents and people
   taro --version                                Print the version
 
 A command name wins over a file of the same name: `taro ./test` runs a file named test.
@@ -91,7 +92,7 @@ end
 local args = table.clone(process.args)
 -- Without a command, a file runs, -c compiles it, -e runs code, and no file starts the REPL.
 local command = "default"
-local commands = { new = true, build = true, check = true, run = true, repl = true, fmt = true, test = true, task = true, tasks = true, add = true }
+local commands = { new = true, build = true, check = true, run = true, repl = true, fmt = true, test = true, task = true, tasks = true, add = true, guide = true }
 if commands[args[1]] then
 	command = table.remove(args, 1) :: string
 end
@@ -144,7 +145,7 @@ while i <= #args do
 	elseif arg == "--version" then
 		stdio.write("taro " .. version .. "\n")
 		process.exit(0)
-	elseif arg == "--native" and command ~= "fmt" and command ~= "new" then
+	elseif arg == "--native" and command ~= "fmt" and command ~= "new" and command ~= "guide" then
 		native = true
 	elseif arg == "--quiet" and command == "task" and not quiet then
 		quiet = true
@@ -189,7 +190,7 @@ while i <= #args do
 	elseif arg == "-o" and (command == "build" or command == "print") and args[i + 1] and not output then
 		output = args[i + 1]
 		i += 1
-	elseif arg:sub(1, 1) == "-" or given or command == "repl" or command == "tasks" or command == "add" then
+	elseif arg:sub(1, 1) == "-" or given or command == "repl" or command == "tasks" or command == "add" or command == "guide" then
 		exitWith(usage, 2)
 	else
 		given = arg
@@ -204,7 +205,7 @@ if (readLines and ((command ~= "eval" and command ~= "run") or given == "-"))
 	or (writeLines and command ~= "eval" and command ~= "run" and command ~= "stdin") then
 	exitWith(usage, 2)
 end
-if (command ~= "repl" and command ~= "test" and command ~= "tasks" and not given) or (command == "build" and not output)
+if (command ~= "repl" and command ~= "test" and command ~= "tasks" and command ~= "guide" and not given) or (command == "build" and not output)
 	or (command == "new" and given == "") then
 	exitWith(usage, 2)
 end
@@ -292,7 +293,10 @@ end
 -- Libraries that ship with Taro, required as `@taro/<name>`: from a checkout, lib/<name>.taro
 -- beside this file; in the executable, the sources scripts/bundle.luau embeds here.
 local bundledLibraries: {[string]: string}? = nil -- filled in by scripts/bundle.luau
-local libraryDirectory = join(parent(trim(debug.info(1, "s"))), "lib")
+local sourceDirectory = parent(trim(debug.info(1, "s")))
+local libraryDirectory = join(sourceDirectory, "lib")
+-- docs/guide.md, which `taro guide` prints, in the same way.
+local bundledGuide: string? = nil -- filled in by scripts/bundle.luau
 
 local function isLibrary(path: string): boolean
 	return path:match("^@taro/[%w_%-]+$") ~= nil
@@ -880,6 +884,15 @@ local function incomplete(message: string, path: string): boolean
 	end
 	return message:find(": unclosed ", 1, true) ~= nil or message:find(": unterminated string", 1, true) ~= nil
 		or message:find(": expected a form after ", 1, true) ~= nil
+end
+
+if command == "guide" then
+	local text = bundledGuide or fs.readFile(join(sourceDirectory, "docs/guide.md"))
+	-- Without what is for the tests, and with links that work away from the repository.
+	text = text:gsub("<!%-%- doctest: .- %-%->\n", "")
+	text = text:gsub("%]%(reference%.md", "](https://github.com/fino-run/taro/blob/v" .. version .. "/docs/reference.md")
+	stdio.write(text)
+	process.exit(0)
 end
 
 if command == "new" then

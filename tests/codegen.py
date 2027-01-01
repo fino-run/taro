@@ -1482,6 +1482,14 @@ class CodegenTests(unittest.TestCase):
         for args, message in (([data], "line 2: expected a name and a number\n"), ([], "usage: means.taro FILE\n")):
             result = taro(program, *args, check=False)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+        printed = taro("guide").stdout
+        self.assertEqual(printed.split("```clojure\n")[1].split("```")[0], program.read_text())
+        self.assertNotIn("<!--", printed)
+        version = taro("--version").stdout.split()[1]
+        links = re.findall(r"\]\(([^)#]+)", printed)
+        self.assertEqual(set(links) - {"https://luau.org"}, {f"https://github.com/fino-run/taro/blob/v{version}/docs/reference.md"})
+        for args in (["guide", "x"], ["guide", "--native"]):
+            self.assertEqual(taro(*args, check=False).returncode, 2, args)
 
     def test_output_file(self):
         out = self.directory / "nested" / "triangular.luau"

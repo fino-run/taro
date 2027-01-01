@@ -133,10 +133,13 @@ local function wrongLine(forms): string?
 	for _, form in Reader.read(text, "program.taro") do visit(form, nil, form.line) end
 	local code, map = taro.compileWithMap(text, "program.taro")
 	local ran = {}
-	pcall(load(code, { _G = { at = function(number, value)
+	local ended, message = pcall(load(code, { _G = { at = function(number, value)
 		ran[number] = debug.info(2, "l")
 		return value
 	end } }))
+	if not ended then
+		return "the program stops when it says its lines: " .. tostring(message) .. "\n" .. text
+	end
 	for number, line in ran do
 		local named = taro.locate(map, line, 1)
 		if lines[number] and not allowed(lines[number], named) then

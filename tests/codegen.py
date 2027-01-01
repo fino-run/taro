@@ -4055,6 +4055,21 @@ class CodegenTests(unittest.TestCase):
         failed = re.search(r"seed-(\d+)\.taro", "\n".join(errors))
         self.assertEqual(result.returncode, 0, "\n".join(errors[:5] + [programs[failed[1]] if failed else ""]))
 
+    def test_generated_programs_report_an_error_while_checking_lines(self):
+        # The smallest program has to fail with the error of the first one, not with another.
+        for folder in ["src", "tests/programs"]:
+            shutil.copytree(ROOT / folder, self.directory / folder)
+        runner = self.directory / "tests/programs/run.luau"
+        text = runner.read_text()
+        fault = "if number then error('probe') end "
+        line = "ran[number] = debug.info"
+        self.assertIn(line, text)
+        runner.write_text(text.replace(line, fault + line))
+        result = run("luau", runner, "-a", "1", "1", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stdout, r"seed 1, error while checking lines\n[^\n]*: probe\n")
+        self.assertRegex(result.stdout, r"\(t \d+")
+
 
 if __name__ == "__main__":
     unittest.main()

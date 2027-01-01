@@ -101,8 +101,9 @@ local function spaced(node): string
 end
 
 -- An error names the line of its statement, or of a form around it where Luau has one line for
--- both. Each `(t 3 x)` that the program runs says what line it is on: nil, or a wrong line.
-local function wrongLine(forms): string?
+-- both. Each `(t 3 x)` that the program runs says what line it is on. Gives how that fails and
+-- the details, or nil.
+local function wrongLine(forms): (string?, string?)
 	local out = {}
 	for index, form in forms do
 		local name = form.items[2] and form.items[2].value
@@ -138,12 +139,12 @@ local function wrongLine(forms): string?
 		return value
 	end } }))
 	if not ended then
-		return "the program stops when it says its lines: " .. tostring(message) .. "\n" .. text
+		return "error while checking lines", tostring(message)
 	end
 	for number, line in ran do
 		local named = taro.locate(map, line, 1)
 		if lines[number] and not allowed(lines[number], named) then
-			return ("line %d for (t %s ...) in\n%s"):format(named, tostring(number), text)
+			return "a line of the source is wrong", ("line %d for (t %s ...) in\n%s"):format(named, tostring(number), text)
 		end
 	end
 	return nil
@@ -175,9 +176,9 @@ local function problem(text: string): (string?, string?)
 			return way[1] .. ": wrong value", ("expected %s\n     got %s"):format(expected, value)
 		end
 	end
-	local misplaced = wrongLine(forms)
-	if misplaced then
-		return "a line of the source is wrong", misplaced
+	local kind, detail = wrongLine(forms)
+	if kind then
+		return kind, detail
 	end
 	-- Line breaks in other places, which the formatter keeps, do not change what is read.
 	local formatted = Format.format(shrink.text(forms, "\n"), "program.taro")

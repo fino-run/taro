@@ -135,4 +135,20 @@ function topLevelFormAt(text, offset) {
     ?? forms[lastIndex(forms, (form) => form.end < offset)];
 }
 
-module.exports = { readForms, formAt, topLevelFormAt };
+/**
+ * The outermost of `forms`, or of the forms in them, that starts at `offset`.
+ * @param {Form[]} forms
+ * @param {number} offset
+ * @returns {Form | undefined}
+ */
+function formFrom(forms, offset) {
+  for (;;) {
+    const next = forms.find((form) => form.start <= offset && offset < form.end);
+    if (!next || next.start === offset) {
+      return next;
+    }
+    forms = next.items;
+  }
+}
+
+module.exports = { readForms, formAt, formFrom, topLevelFormAt };

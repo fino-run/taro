@@ -1,9 +1,7 @@
 // A `taro repl --json` session: a request and a reply on each line. Kept apart from the VS Code
 // API so it can be tested with plain Node. docs/reference.md describes the protocol.
-const { spawn, spawnSync } = require("node:child_process");
-const { split, startError } = require("./run");
-
-const windows = process.platform === "win32";
+const { spawn } = require("node:child_process");
+const { endProcesses, ownGroup, split, startError } = require("./run");
 
 class Session {
   /**
@@ -20,7 +18,7 @@ class Session {
     this.child = spawn(executable, [...args, "repl", "--json"], {
       cwd: options.cwd,
       windowsHide: true,
-      detached: !windows, // in a process group, which dispose ends
+      ...ownGroup,
     });
     const stderr = [];
     this.child.stderr.on("data", (chunk) => stderr.push(chunk));
@@ -83,23 +81,11 @@ class Session {
   /** Ends the session, and with it a program that does not stop. */
   dispose() {
     this.end(new Error("the Taro session was stopped"));
-    const { pid } = this.child;
-    if (pid === undefined || this.ended) {
+    if (this.child.pid === undefined || this.ended) {
       return;
     }
-    // The command can be a launcher that runs Taro as a child, so end that too. This also runs
-    // as VS Code closes, so it does not wait for an event.
-    if (windows) {
-      if (spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true }).error) {
-        this.child.kill();
-      }
-      return;
-    }
-    try {
-      process.kill(-pid);
-    } catch {
-      // It has just ended.
-    }
+    // This also runs as VS Code closes, so it does not wait for an event.
+    endProcesses(this.child);
   }
 }
 

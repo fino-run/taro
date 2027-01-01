@@ -15,7 +15,7 @@ On `main`. The latest release is [0.3.0](https://github.com/fino-run/taro/releas
 | Libraries | `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)), schemas that give a type, a validator, JSON Schema and random values ([#210](https://github.com/fino-run/taro/issues/210)), `@taro/script`, `@taro/task`, libraries of others through `.luaurc` ([#111](https://github.com/fino-run/taro/issues/111)) |
 | Typed modules | `taro add mcp` from an MCP server, `taro add api` from an OpenAPI description, with files and lists of several pages ([#216](https://github.com/fino-run/taro/issues/216), still open) |
 | Tests | `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), and `taro test --auto`, which makes tests from function types ([#211](https://github.com/fino-run/taro/issues/211)) |
-| Tools | `check` ([#90](https://github.com/fino-run/taro/issues/90)), `fmt`, `build`, `new` ([#103](https://github.com/fino-run/taro/issues/103)), the REPL and its commands ([#93](https://github.com/fino-run/taro/issues/93)), a REPL protocol in JSON and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)) |
+| Tools | `check` ([#90](https://github.com/fino-run/taro/issues/90)), `fmt`, `build`, `new` ([#103](https://github.com/fino-run/taro/issues/103)), the REPL and its commands ([#93](https://github.com/fino-run/taro/issues/93)), a REPL protocol in JSON and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)), the result of `check` in JSON and errors in VS Code while typing (first step of [#213](https://github.com/fino-run/taro/issues/213)) |
 
 ## In work
 
@@ -23,7 +23,6 @@ On `main`. The latest release is [0.3.0](https://github.com/fino-run/taro/releas
 | --- | --- | --- |
 | [#268](https://github.com/fino-run/taro/issues/268) | Check the compiler with generated programs, and changes that must keep their result | Every later step rests on the compiler. It needs nothing first |
 | [#269](https://github.com/fino-run/taro/issues/269) | Measure which of Taro's tools help an agent write programs | Its result can change the order of steps 2 to 4 |
-| [#213](https://github.com/fino-run/taro/issues/213), first step | Errors from `taro check` in VS Code while typing | It settles the machine-readable form of an error, which step 2 uses too |
 
 ## Next, in order
 

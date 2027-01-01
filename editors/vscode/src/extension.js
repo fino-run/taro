@@ -1,6 +1,8 @@
-// Formats .taro documents through `taro fmt -`, and evaluates code through `taro repl --json`.
+// Formats .taro documents through `taro fmt -`, shows what `taro check --json` finds in them, and
+// evaluates code through `taro repl --json`.
 const path = require("node:path");
 const vscode = require("vscode");
+const { registerDiagnostics } = require("./diagnostics");
 const { registerEvaluation } = require("./evaluate");
 const { runFormatter } = require("./run");
 
@@ -16,6 +18,7 @@ function directoryOf(document) {
 function activate(context) {
   const output = vscode.window.createOutputChannel("Taro");
   context.subscriptions.push(output);
+  registerDiagnostics(context, output, directoryOf);
   registerEvaluation(context, output, directoryOf);
   context.subscriptions.push(
     vscode.languages.registerDocumentFormattingEditProvider("taro", {

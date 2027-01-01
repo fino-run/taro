@@ -1,7 +1,7 @@
 {
   "name": "taro",
   "displayName": "Taro",
-  "description": "Syntax highlighting, formatting and evaluation for Taro, a Lisp that compiles to Luau",
+  "description": "Syntax highlighting, errors, formatting and evaluation for Taro, a Lisp that compiles to Luau",
   "version": "0.3.0",
   "publisher": "joshrotenberg",
   "license": "MIT",
@@ -17,7 +17,8 @@
   },
   "categories": [
     "Programming Languages",
-    "Formatters"
+    "Formatters",
+    "Linters"
   ],
   "activationEvents": [
     "onLanguage:taro"
@@ -96,13 +97,23 @@
           "default": [
             "taro"
           ],
-          "markdownDescription": "The Taro command line, as an executable and its arguments. Formatting runs it with `fmt -` appended, and evaluation with `repl --json`. From a checkout, use `[\"lune\", \"run\", \"/path/to/taro/cli.luau\"]`."
+          "markdownDescription": "The Taro command line, as an executable and its arguments. Formatting runs it with `fmt -` appended, checking with `check --json --unsaved`, and evaluation with `repl --json`. From a checkout, use `[\"lune\", \"run\", \"/path/to/taro/cli.luau\"]`."
+        },
+        "taro.check": {
+          "type": "string",
+          "enum": [
+            "onType",
+            "onSave",
+            "off"
+          ],
+          "default": "onType",
+          "markdownDescription": "When to show what `taro check` finds in the open Taro files."
         }
       }
     }
   },
   "scripts": {
-    "test": "node --test --test-reporter=dot test/grammar.test.mjs test/run.test.mjs test/session.test.mjs"
+    "test": "node --test --test-reporter=dot test/grammar.test.mjs test/check.test.mjs test/run.test.mjs test/session.test.mjs"
   },
   "devDependencies": {
     "vscode-oniguruma": "^2.0.1",

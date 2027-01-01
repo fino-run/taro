@@ -257,6 +257,7 @@ local function generate(seed: number, checked: boolean?): string
 				declare(name, kind)
 			end
 			local clauses, started, handled = {}, {}, ""
+			local guarded = false
 			local tagPattern = if kind == "string" then ":%l" elseif kind == "Shape" then ":%l%l%l+" else "^$"
 			local function handles(tag)
 				return handled:find(tag, 1, true) ~= nil
@@ -290,6 +291,7 @@ local function generate(seed: number, checked: boolean?): string
 						guard = outer
 						-- Luau takes a tag as handled, even if the guard is false.
 						matched = if checked and matched and matched:find("^:") then matched else nil
+						guarded = guarded or matched ~= nil
 					end
 					local body = make()
 					if #found > 0 and chance(0.4) then
@@ -312,7 +314,7 @@ local function generate(seed: number, checked: boolean?): string
 			end
 			-- No type here but `number?` has nil, which is all that a name does not match.
 			-- #284: check takes a case that handles every tag as optional.
-			local tags = handles(":circle") and handles(":rect") and handles(":dot")
+			local tags = handles(":circle") and handles(":rect") and handles(":dot") and not guarded
 			local whole = handles("all") or (handles("name") and kind ~= "number?") or (tags and not checked)
 			if not complete and kind ~= "Shape" and chance(0.02) then clauses = {} end
 			-- A Shape is always handled in full, since `check` reports a tag that is left out.

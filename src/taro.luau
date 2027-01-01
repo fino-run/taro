@@ -3083,6 +3083,15 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return false
 		end
 
+		-- Whether nothing is tried after an arm: it has no test, and neither has one of its arms.
+		local function always(arm: Arm): boolean
+			local covered = arm.arms == nil
+			for _, member in arm.arms or {} do
+				covered = covered or always(member)
+			end
+			return covered and #arm.tests == 0
+		end
+
 		-- Outside tail position an arm cannot return, so when a group may fall through, each
 		-- arm becomes its own if, and a flag records that one matched. `final` is true when
 		-- nothing is tried after the list.
@@ -3116,6 +3125,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					table.insert(out, code)
 				else
 					table.insert(out, block("if " .. table.concat(conditions, " and ") .. " then", code))
+				end
+				if always(arm) then
+					-- The arms after this one never run, and would read the matched value in the
+					-- scope of this one's names.
+					break
 				end
 			end
 			return table.concat(out, "\n")

@@ -336,6 +336,17 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(run("luau", "--codegen", target).stdout.split(),
                          ["3", "nil", "false", "no", "case", "matched"])
 
+    def test_case_with_a_clause_that_cannot_run(self):
+        # [y 2] matches only what [a] matched before it, so its code is left out. It would read the
+        # value where the name a hides it (#281).
+        target = self.compile("""
+            (fn f [a: [number]] -> number (local z (case a [a] a (or [y 2] [_ y]) y _ 0)) z)
+            (print (f [3 2]) (f []))
+        """)
+        self.assertNotIn("== 2", target.read_text())
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["3", "0"])
+
     def test_operator_arity(self):
         # Chained comparisons and one-operand arithmetic check strictly (#59).
         target = self.compile("""

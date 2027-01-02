@@ -4,6 +4,7 @@
 -- copies of the library's modules so that they still find each other in the output of build and
 -- in the files that check analyzes.
 local Paths = require("./paths")
+local Reader = require("./reader")
 
 export type Host = {
 	-- The directory that relative paths start from, itself from the root.
@@ -145,6 +146,7 @@ end
 -- The stem that a relative require names, from the module at `from`.
 local function relativeStem(from: string, required: string): string
 	local directory = Paths.parent(from)
+	required = required:gsub("\\", "/")
 	if required:sub(1, 6) == "@self/" then
 		required = "./" .. required:sub(7)
 	elseif isInit(from) then
@@ -317,27 +319,45 @@ local function unquoted(text: string): string
 	return table.concat(parts)
 end
 
--- Whether Luau code binds the name require, as a local, a parameter or a loop variable. A call of
--- it there may not be a require.
-local function bindsRequire(code: string): boolean
-	local bare = code:gsub("\\.", ""):gsub('"[^"\n]*"', '""'):gsub("'[^'\n]*'", "''"):gsub("%-%-[^\n]*", "")
-	local function named(names: string): boolean
-		return (" " .. names .. " "):find("[^%w_]require[^%w_]") ~= nil
-	end
-	for names in bare:gmatch("%f[%w_]local%s+([%w_,%s]+)") do
-		if named(names) then
-			return true
+-- The forms in whose clauses a list such as (require e) can be a pattern that binds both names.
+local patternForms: {[string]: boolean} = {
+	case = true, match = true, ["case-try"] = true, ["match-try"] = true, catch = true, where = true, ["or"] = true,
+}
+
+-- Whether Taro source uses the name require for more than calls: as a local, a parameter, a loop
+-- variable or a pattern, after which a call of it may be no require. Read from the source, not the
+-- Luau: a binding writes the name somewhere other than at the head of a call. Any other use of the
+-- name counts too, so that a module is reported on only where every require is a call.
+local function bindsRequire(source: string, filename: string): boolean
+	local function used(node: any, pattern: boolean): boolean
+		if node.kind == "symbol" then
+			-- A parameter with a type is read with its colon.
+			return node.value == "require" or node.value == "require:"
 		end
-	end
-	for names in bare:gmatch("%f[%w_]for%s+([%w_,%s:]-)%s+in%f[^%w_]") do
-		if named(names) then
-			return true
+		local items = node.items
+		local first = 1
+		local head: string? = if node.kind == "list" and items[1] and items[1].kind == "symbol" then items[1].value else nil
+		if head == "require" then
+			local argument = items[2]
+			if #items ~= 2 or (pattern and argument.kind == "symbol" and argument.value:sub(1, 1) ~= ":") then
+				return true
+			end
+			first = 2
+		elseif (head == "pcall" or head == "xpcall") and items[2] and items[2].kind == "symbol"
+			and items[2].value == "require" then
+			first = 3
 		end
+		for at = first, #items do
+			local binds = node.kind ~= "list" or patternForms[head or ""] == true
+				or ((head == "local" or head == "var") and at == 2)
+			if used(items[at], binds) then
+				return true
+			end
+		end
+		return false
 	end
-	for parameters in bare:gmatch("%f[%w_]function[%w_%.:<>,%s]-(%b())") do
-		-- Without the types, which may name a field require.
-		local names = parameters:sub(2, -2):gsub("%b{}", ""):gsub("%b()", ""):gsub("%b<>", "")
-		if ("," .. names .. ","):find(",%s*require%s*[:,]") then
+	for _, form in Reader.read(source, filename) do
+		if used(form, false) then
 			return true
 		end
 	end

@@ -503,7 +503,10 @@ local loadFile: (string, boolean?, string?) -> (...any) -> ...any
 local function modulePath(from: string, required: string): (string? | false, Aliases.Alias?)
 	if isLibrary(required) then
 		return if library(required) then required else nil
-	elseif required:match("^%.%.?/") or required:match("^@self/") or required:lower() == "@self" then
+	end
+	-- Lune takes a backslash as a slash in a require that names a file.
+	required = required:gsub("\\", "/")
+	if required:match("^%.%.?/") or required:match("^@self/") or required:lower() == "@self" then
 		return resolve(from, required)
 	end
 	local alias = findAlias(from, required)
@@ -1695,11 +1698,14 @@ if command == "build" then
 	local built = attempt(function()
 		if not isDirectory then
 			local code = compileScript(input)
-			for _, entry in if Aliases.bindsRequire(code) then {} else Aliases.requires(code) do
+			for _, entry in if Aliases.bindsRequire(compiled[input].source, input) then {} else Aliases.requires(code) do
 				local required = entry.name
 				-- A require may name a module that the output reaches and the source does not, such as one
 				-- beside the output or in its .luaurc.
-				if isMissing((modulePath(input, required)), required) and isMissing((modulePath(out, required)), required) then
+				local beside = modulePath(out, required)
+				-- Lune loads no .taro file that is beside the output.
+				local taroOnly = type(beside) == "string" and beside:match("%.taro$") ~= nil and not isFile((beside:gsub("%.taro$", ".luau")))
+				if isMissing((modulePath(input, required)), required) and (taroOnly or isMissing(beside, required)) then
 					lose(input, code, entry, "cannot find module " .. required)
 				end
 			end
@@ -1759,7 +1765,8 @@ if command == "build" then
 		end
 		local function follow(from: string, code: string, copied: boolean)
 			-- A module that binds require may call what it bound: nothing that it names is missing.
-			local imports = compiled[from] ~= nil and not Aliases.bindsRequire(code)
+			local module = compiled[from]
+			local imports = module ~= nil and not Aliases.bindsRequire(module.source, from)
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
 				local path, alias = modulePath(from, required)
@@ -1945,7 +1952,7 @@ do
 			code = readFile(path)
 		end
 		table.insert(modules, { path = path, code = code, map = map })
-		local imports = source ~= nil and not isLibrary(path) and not Aliases.bindsRequire(code)
+		local imports = source ~= nil and not isLibrary(path) and not Aliases.bindsRequire(source, path)
 		for _, entry in Aliases.requires(code) do
 			local required = entry.name
 			local found, alias = modulePath(path, required)

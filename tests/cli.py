@@ -396,6 +396,10 @@ class MissingModuleTests(unittest.TestCase):
         programs = {
             "local": "(local require (fn [p: string] p))\n(print (require :./gone))\n",
             "parameter": "(fn f [require: (-> [string] string)] (require :./gone))\n(print (f (fn [p: string] p)))\n",
+            "function": "(fn require [p: string] -> string p)\n(print (require :./gone))\n",
+            "table pattern": "(local {: require} {:require (fn [p: string] p)})\n(print (require :./gone))\n",
+            "one of several": "(fn two [] (values (fn [p: string] p) 1))\n(local (require _) (two))\n(print (require :./gone))\n",
+            "case": "(fn the [] -> (-> [string] string) (fn [p] p))\n(print (case (the) require (require :./gone)))\n",
         }
         for name, program in programs.items():
             with self.subTest(name):
@@ -404,6 +408,45 @@ class MissingModuleTests(unittest.TestCase):
                 self.assertEqual(self.taro("build", "src", "-o", "out").stderr, "compiled 1 .taro file to out\n")
                 self.assertEqual(self.lune("out/main").stdout, "./gone\n")
                 self.assertEqual(self.taro("build", "src/main.taro", "-o", "one.luau").returncode, 0)
+
+    def test_a_require_after_a_local_is_still_an_import(self):
+        # The Luau has the call on the line after a local, which reads as one of its names.
+        programs = {
+            "do": ("(print (do (require :./gone) 42))\n", "1:21"),
+            "if": ("(print (if (< 0 1) (do (require :./gone) 1) 2))\n", "1:33"),
+            "beside pcall": ("(local (ok _) (pcall require :./maybe))\n(print ok (require :./gone))\n", "2:20"),
+        }
+        for name, (program, place) in programs.items():
+            with self.subTest(name):
+                self.files({"src/main.taro": program})
+                line = f"src/main.taro:{place}: cannot find module ./gone"
+                self.fails(["build", "src", "-o", "out"], line)
+                self.fails(["check", "src"], line)
+                self.fails(["build", "src/main.taro", "-o", "one.luau"], line)
+
+    def test_a_require_with_backslashes_names_the_same_module(self):
+        self.files({
+            ".luaurc": '{"aliases":{"lib":"./src/lib"}}\n',
+            "src/lib/paths.taro": "42\n",
+            "src/main.taro": r"""(print (require ".\\lib\\paths"))
+""",
+            "src/init.taro": r"""(print (require ".\\src\\lib\\paths") (require "@self\\lib\\paths"))
+""",
+        })
+        self.assertEqual(self.taro("src/main.taro").stdout, "42\n")
+        self.assertEqual(self.taro("check", "src").stderr, "")
+        self.assertEqual(self.taro("build", "src", "-o", "out").stderr, "compiled 3 .taro files to out\n")
+        self.assertEqual(self.lune("out/main").stdout, "42\n")
+        self.write_and_run("use.luau", 'require("./out")\n', "42 42\n")
+        self.assertEqual(self.taro("build", "src/main.taro", "-o", "src/one.luau").returncode, 0)
+
+    def write_and_run(self, name, source, printed):
+        self.files({name: source})
+        self.assertEqual(self.lune(name).stdout, printed)
+
+    def test_build_of_one_file_takes_no_taro_file_beside_the_output(self):
+        self.files({"src/main.taro": "(print (require :./dep))\n", "dist/dep.taro": "42\n"})
+        self.fails(["build", "src/main.taro", "-o", "dist/main.luau"], "src/main.taro:1:17: cannot find module ./dep")
 
     def test_a_name_with_an_escape_is_read(self):
         self.files({"src/main.taro": '(print (require "./miss\\"ing"))\n'})

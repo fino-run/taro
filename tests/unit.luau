@@ -688,6 +688,50 @@ for _, value in { "(-> 1 (-> pair))", "(->> pair (->> 1))", "(-> 1 (->> pair))",
 	count(paired .. "(fn g [c] (if c (values " .. value .. ") nil)) (g true)", 2)
 	check(paired .. "(local (a b) (if true (values " .. value .. ") nil)) (+ a b)", 3)
 end
+-- A nil-safe thread after other operands of values gives every result of its last step, and one
+-- nil where a step stops it. The operands before it are evaluated first, each once.
+local function gives(source, expected)
+	local values = table.pack(evaluate(paired .. source))
+	for i = 1, values.n do
+		values[i] = tostring(values[i])
+	end
+	local got = table.concat(values, " ", 1, values.n)
+	assert(got == expected, ("%s: expected %s, got %s"):format(source, expected, got))
+end
+for _, case in {
+	{ "(-?> 1 pair)", "0 1 2", "0 nil nil" },
+	{ "(-?>> 1 (math.max 0) pair)", "0 1 2", "0 nil nil" },
+	{ "(-> 1 (-?> pair))", "0 1 2", "0 nil nil" },
+	{ "(-?> 1 (-?> pair))", "0 1 2", "0 nil nil" },
+} do
+	for i, value in { case[1], (case[1]:gsub("1", "nil", 1)) } do
+		local expected = case[i + 1]
+		local values = "(values 0 " .. value .. ")"
+		local arity = if i == 1 then expected else "0 nil"
+		gives("(fn g [] " .. values .. ") (g)", arity)
+		gives("(fn g [c] (if c " .. values .. " nil)) (g true)", arity)
+		gives("(local (a b c) " .. values .. ") (values a b c)", expected)
+		gives("(local (a b c) (if true " .. values .. " nil)) (values a b c)", expected)
+		gives("(var (a b c) (values 7 8 9)) (set (a b c) " .. values .. ") (values a b c)", expected)
+		gives("(local (a b c) (pick-values 3 " .. values .. ")) (values a b c)", expected)
+		gives("(local (a b c) (-> 0 (values " .. value .. "))) (values a b c)", expected)
+		if i == 1 then
+			gives("(case " .. values .. " (a b c) (values a b c))", expected)
+		end
+	end
+end
+gives('(var seen "") (fn note [tag: string v: any] (set seen (.. seen tag)) v) '
+	.. '(local (a b c d) (values (note :p :p) (note :q :q) (-?> (note :s 1) pair))) (values a b c d seen)', "p q 1 2 pqs")
+gives('(var seen "") (fn note [tag: string v: any] (set seen (.. seen tag)) v) '
+	.. '(local (a b c) (values (note :p :p) (-?> (note :s nil) pair))) (values a b c seen)', "p nil nil ps")
+gives("(var n 1) (fn bump [x] (set n 9) (values x n)) (local (a b c) (values n (-?> 5 bump))) (values a b c)", "1 5 9")
+gives("(local t {:x 1}) (fn change [x] (set t.x 9) (values x t.x)) (local (a b c) (values t.x (-?> 5 change))) (values a b c)",
+	"1 5 9")
+gives("(local (a b) (accumulate [(a b) (values 1 2) _ v (ipairs [1 2])] (values a (-?> (if (= v 2) nil v) pair)))) (values a b)",
+	"1 nil")
+gives("(local (a b c) (accumulate [(a b c) (values 1 2 3) _ _v (ipairs [1 2])] (values b (-?> a pair)))) (values a b c)",
+	"1 2 2")
+
 -- Where one value is wanted, a branch gives the first
 check(two .. "(+ 10 (if true (values (two)) 0))", 11)
 count(two .. "(local a (if true (values (two)) nil)) a", 1)

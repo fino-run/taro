@@ -2,8 +2,8 @@
 
 from pathlib import Path
 import http.server
-import json
 import os
+import json
 import socket
 import subprocess
 import tempfile
@@ -77,6 +77,123 @@ class CliTests(unittest.TestCase):
         result = self.taro("-o", "-e", program)
         self.assertEqual(result.stdout.splitlines(), ["1", "2", "later"])
         self.assertEqual(result.returncode, 0)
+
+    SOURCE = "(print 1)\n"
+
+    def refused(self, source, out, why):
+        """Each command that writes one file refuses `out`, and leaves the directory as it was."""
+        before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
+        for command in [["build"], ["-c"]]:
+            with self.subTest(command=command, out=out):
+                result = self.taro(*command, source, "-o", out)
+                self.assertEqual(result.returncode, 1)
+                self.assertRegex(result.stderr, why)
+                self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, before)
+
+    def test_the_input_is_not_replaced(self):
+        # A script needs no extension.
+        self.write("script", self.SOURCE)
+        spellings = ["script", "./script", str(self.directory / "script")]
+        if (self.directory / "SCRIPT").exists():
+            spellings.append("SCRIPT")
+        try:
+            os.symlink("script", self.directory / "link.luau")
+            spellings.append("link.luau")
+        except OSError:
+            pass  # Windows allows links only to some users.
+        for out in spellings:
+            self.refused("script", out, "the output is the input file")
+        self.write("keep.taro", self.SOURCE)
+        for out in ["keep.taro", "./keep.taro", str(self.directory / "keep.taro")]:
+            self.refused("keep.taro", out, "the output is the input file")
+
+    def test_taro_source_is_not_written(self):
+        self.write("keep.taro", self.SOURCE)
+        self.write("other.taro", "(print 2)\n")
+        for out in ["other.taro", "new.taro", "new.TARO"]:
+            self.refused("keep.taro", out, "ends in .taro")
+
+    def test_another_output_is_written(self):
+        self.write("keep.taro", self.SOURCE)
+        for command in [["build"], ["-c"], ["build"]]:
+            self.assertEqual(self.taro(*command, "keep.taro", "-o", "keep.luau").returncode, 0)
+        self.assertEqual(self.lune("keep").stdout, "1\n")
+
+    def test_a_name_that_windows_shortens_is_refused(self):
+        self.write("input.taro", self.SOURCE)
+        self.write("other.taro", "(print 2)\n")
+        for out in ["other.taro.", "other.TARO. ."]:
+            self.refused("input.taro", out, "would be Taro source")
+
+    def test_a_directory_builds_into_a_name_that_ends_in_taro(self):
+        (self.directory / "src").mkdir()
+        self.write("src/main.taro", self.SOURCE)
+        for out in [".taro", "built.taro"]:
+            with self.subTest(out=out):
+                result = self.taro("build", "src", "-o", out)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.directory / out / "main.luau").is_file())
+
+    def test_a_copy_with_other_times_is_replaced(self):
+        # The same text, with times that differ by less than a millisecond.
+        self.write("input.taro", self.SOURCE)
+        self.write("out.luau", self.SOURCE)
+        for name, nanoseconds in [("input.taro", 100_000), ("out.luau", 900_000)]:
+            stamp = 1_600_000_000_000_000_000 + nanoseconds
+            os.utime(self.directory / name, ns=(stamp, stamp))
+        if (self.directory / "input.taro").stat().st_mtime_ns == (self.directory / "out.luau").stat().st_mtime_ns:
+            self.skipTest("the file system does not keep times this precisely")
+        result = self.taro("build", "input.taro", "-o", "out.luau")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual((self.directory / "out.luau").read_text(), self.SOURCE)
+
+    def check(self, *args, input=None):
+        result = self.taro("check", "--json", *args, input=input)
+        return result.returncode, json.loads(result.stdout)
+
+    def test_a_missing_path_leaves_every_given_file_unchecked(self):
+        (self.directory / "src").mkdir()
+        self.write("src/a.taro", "(print 1)\n")
+        self.write("e.taro", "(print (+ 1 :a))\n")
+        failure = "nothing.taro: no such file or directory"
+        self.assertEqual(self.check("e.taro", "nothing.taro"), (1, {
+            "diagnostics": [], "unchecked": ["e.taro", "nothing.taro"], "failure": failure}))
+        self.assertEqual(self.check("nothing.taro", "src", "src/a.taro", "./e.taro"), (1, {
+            "diagnostics": [], "unchecked": ["nothing.taro", "src/a.taro", "e.taro"], "failure": failure}))
+        texts = json.dumps({"new.taro": "1\n"})
+        self.assertEqual(self.check("--unsaved", "new.taro", "nothing.taro", input=texts), (1, {
+            "diagnostics": [], "unchecked": ["new.taro", "nothing.taro"], "failure": failure}))
+        # The text is as it was.
+        result = self.taro("check", "e.taro", "nothing.taro")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
+
+    def test_a_path_that_cannot_be_listed_keeps_the_first_failure(self):
+        self.write("file", "")
+        self.assertEqual(self.check("nothing.taro", "file/below.taro"), (1, {
+            "diagnostics": [], "unchecked": ["nothing.taro", "file/below.taro"],
+            "failure": "nothing.taro: no such file or directory"}))
+
+    def test_a_path_below_a_file_is_a_path_that_does_not_exist(self):
+        self.write("file", "")
+        self.write("e.taro", "1\n")
+        failure = "file/below.taro: no such file or directory"
+        self.assertEqual(self.check("e.taro", "file/below.taro"), (1, {
+            "diagnostics": [], "unchecked": ["e.taro", "file/below.taro"], "failure": failure}))
+        self.assertEqual(self.check("file/below.taro"), (1, {
+            "diagnostics": [], "unchecked": ["file/below.taro"], "failure": failure}))
+        for command in ["check", "fmt"]:
+            with self.subTest(command=command):
+                result = self.taro(command, "file/below.taro")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
+
+    def test_other_checks_that_end_early(self):
+        self.write("e.taro", "1\n")
+        code, report = self.check("--unsaved", "e.taro", input="[")
+        self.assertEqual((code, report["unchecked"]), (2, ["e.taro"]))
+        # No file was given that could be checked.
+        (self.directory / "empty").mkdir()
+        self.assertEqual(self.check("empty"), (1, {
+            "diagnostics": [], "unchecked": [], "failure": "empty: no .taro files to check"}))
 
     def test_pending_work_of_the_tasks_file_and_of_a_dependency(self):
         self.write("tasks.taro", """; tasks.taro
@@ -275,137 +392,6 @@ class CliTests(unittest.TestCase):
         result = self.taro("tasks")
         self.assertEqual(result.stdout.split(), ["go", "Go"])
         self.assertEqual(result.returncode, 0)
-
-
-class OutputTests(unittest.TestCase):
-    setUp = CliTests.setUp
-    write = CliTests.write
-    lune = CliTests.lune
-    taro = CliTests.taro
-
-    SOURCE = "(print 1)\n"
-
-    def refused(self, source, out, why):
-        """Each command that writes one file refuses `out`, and leaves the directory as it was."""
-        before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
-        for command in [["build"], ["-c"]]:
-            with self.subTest(command=command, out=out):
-                result = self.taro(*command, source, "-o", out)
-                self.assertEqual(result.returncode, 1)
-                self.assertRegex(result.stderr, why)
-                self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, before)
-
-    def test_the_input_is_not_replaced(self):
-        # A script needs no extension.
-        self.write("script", self.SOURCE)
-        spellings = ["script", "./script", str(self.directory / "script")]
-        if (self.directory / "SCRIPT").exists():
-            spellings.append("SCRIPT")
-        try:
-            os.symlink("script", self.directory / "link.luau")
-            spellings.append("link.luau")
-        except OSError:
-            pass  # Windows allows links only to some users.
-        for out in spellings:
-            self.refused("script", out, "the output is the input file")
-        self.write("keep.taro", self.SOURCE)
-        for out in ["keep.taro", "./keep.taro", str(self.directory / "keep.taro")]:
-            self.refused("keep.taro", out, "the output is the input file")
-
-    def test_taro_source_is_not_written(self):
-        self.write("keep.taro", self.SOURCE)
-        self.write("other.taro", "(print 2)\n")
-        for out in ["other.taro", "new.taro", "new.TARO"]:
-            self.refused("keep.taro", out, "ends in .taro")
-
-    def test_another_output_is_written(self):
-        self.write("keep.taro", self.SOURCE)
-        for command in [["build"], ["-c"], ["build"]]:
-            self.assertEqual(self.taro(*command, "keep.taro", "-o", "keep.luau").returncode, 0)
-        self.assertEqual(self.lune("keep").stdout, "1\n")
-
-    def test_a_name_that_windows_shortens_is_refused(self):
-        self.write("input.taro", self.SOURCE)
-        self.write("other.taro", "(print 2)\n")
-        for out in ["other.taro.", "other.TARO. ."]:
-            self.refused("input.taro", out, "would be Taro source")
-
-    def test_a_directory_builds_into_a_name_that_ends_in_taro(self):
-        (self.directory / "src").mkdir()
-        self.write("src/main.taro", self.SOURCE)
-        for out in [".taro", "built.taro"]:
-            with self.subTest(out=out):
-                result = self.taro("build", "src", "-o", out)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue((self.directory / out / "main.luau").is_file())
-
-    def test_a_copy_with_other_times_is_replaced(self):
-        # The same text, with times that differ by less than a millisecond.
-        self.write("input.taro", self.SOURCE)
-        self.write("out.luau", self.SOURCE)
-        for name, nanoseconds in [("input.taro", 100_000), ("out.luau", 900_000)]:
-            stamp = 1_600_000_000_000_000_000 + nanoseconds
-            os.utime(self.directory / name, ns=(stamp, stamp))
-        if (self.directory / "input.taro").stat().st_mtime_ns == (self.directory / "out.luau").stat().st_mtime_ns:
-            self.skipTest("the file system does not keep times this precisely")
-        result = self.taro("build", "input.taro", "-o", "out.luau")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual((self.directory / "out.luau").read_text(), self.SOURCE)
-
-
-class UncheckedTests(unittest.TestCase):
-    setUp = CliTests.setUp
-    write = CliTests.write
-    lune = CliTests.lune
-    taro = CliTests.taro
-
-    def check(self, *args, input=None):
-        result = self.taro("check", "--json", *args, input=input)
-        return result.returncode, json.loads(result.stdout)
-
-    def test_a_missing_path_leaves_every_given_file_unchecked(self):
-        (self.directory / "src").mkdir()
-        self.write("src/a.taro", "(print 1)\n")
-        self.write("e.taro", "(print (+ 1 :a))\n")
-        failure = "nothing.taro: no such file or directory"
-        self.assertEqual(self.check("e.taro", "nothing.taro"), (1, {
-            "diagnostics": [], "unchecked": ["e.taro", "nothing.taro"], "failure": failure}))
-        self.assertEqual(self.check("nothing.taro", "src", "src/a.taro", "./e.taro"), (1, {
-            "diagnostics": [], "unchecked": ["nothing.taro", "src/a.taro", "e.taro"], "failure": failure}))
-        texts = json.dumps({"new.taro": "1\n"})
-        self.assertEqual(self.check("--unsaved", "new.taro", "nothing.taro", input=texts), (1, {
-            "diagnostics": [], "unchecked": ["new.taro", "nothing.taro"], "failure": failure}))
-        # The text is as it was.
-        result = self.taro("check", "e.taro", "nothing.taro")
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
-
-    def test_a_path_that_cannot_be_listed_keeps_the_first_failure(self):
-        self.write("file", "")
-        self.assertEqual(self.check("nothing.taro", "file/below.taro"), (1, {
-            "diagnostics": [], "unchecked": ["nothing.taro", "file/below.taro"],
-            "failure": "nothing.taro: no such file or directory"}))
-
-    def test_a_path_below_a_file_is_a_path_that_does_not_exist(self):
-        self.write("file", "")
-        self.write("e.taro", "1\n")
-        failure = "file/below.taro: no such file or directory"
-        self.assertEqual(self.check("e.taro", "file/below.taro"), (1, {
-            "diagnostics": [], "unchecked": ["e.taro", "file/below.taro"], "failure": failure}))
-        self.assertEqual(self.check("file/below.taro"), (1, {
-            "diagnostics": [], "unchecked": ["file/below.taro"], "failure": failure}))
-        for command in ["check", "fmt"]:
-            with self.subTest(command=command):
-                result = self.taro(command, "file/below.taro")
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
-
-    def test_other_checks_that_end_early(self):
-        self.write("e.taro", "1\n")
-        code, report = self.check("--unsaved", "e.taro", input="[")
-        self.assertEqual((code, report["unchecked"]), (2, ["e.taro"]))
-        # No file was given that could be checked.
-        (self.directory / "empty").mkdir()
-        self.assertEqual(self.check("empty"), (1, {
-            "diagnostics": [], "unchecked": [], "failure": "empty: no .taro files to check"}))
 
 
 if __name__ == "__main__":

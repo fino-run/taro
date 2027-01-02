@@ -189,13 +189,14 @@ local function luauTypes(nodes: {Node}): ({[string]: boolean}, {[string]: boolea
 	return arrays, colons
 end
 
--- Splits source into tokens. Each token records how many newlines precede it.
-local function tokenize(source: string): {Token}
+-- Splits source into tokens. Each token records how many newlines precede it. `first` is the line
+-- of the file that source starts on.
+local function tokenize(source: string, first: number): {Token}
 	local tokens: {Token} = {}
 	local offset = 1
 	local newlines = 0
 	-- The line being read, and the offset before its first character.
-	local line, before = 1, 0
+	local line, before = first, 0
 	local function add(kind: TokenKind, text: string)
 		table.insert(tokens, { kind = kind, text = text, newlines = newlines, line = line, column = offset - before,
 			beside = kind == "atom" and source:sub(offset - 1, offset - 1) == "]" and text:match("^:.") ~= nil })
@@ -268,11 +269,14 @@ local function format(source: string, filename: string): string
 	source = source:gsub("\r\n", "\n"):gsub("\r", "\n")
 	-- Reject what the compiler cannot read, so formatting never changes its meaning.
 	local nodes = Reader.read(source, filename)
+	-- The byte order mark that the reader skips is left out.
+	source = Reader.unmarked(source)
 	-- A `#!` first line stays as written, above the formatted forms.
 	local shebang = source:match("^#![^\n]*")
+	local header, first = "", 1
 	if shebang then
-		local rest = source:sub(#shebang + 2)
-		return shebang .. "\n" .. (if rest:match("^%s*$") then "" else format(rest, filename))
+		header, first = shebang .. "\n", 2
+		source = source:sub(#shebang + 2)
 	end
 
 	local tokens: {Token} = {}
@@ -280,7 +284,7 @@ local function format(source: string, filename: string): string
 	-- Whether each open bracket is a `{` to replace, and the newlines before a colon left out.
 	local replaced: {boolean} = {}
 	local kept = 0
-	for _, token in tokenize(source) do
+	for _, token in tokenize(source, first) do
 		local at = token.line .. ":" .. token.column
 		token.newlines = math.max(token.newlines, kept)
 		kept = 0
@@ -379,7 +383,7 @@ local function format(source: string, filename: string): string
 	while lines[#lines] == "" do
 		table.remove(lines)
 	end
-	return if #lines == 0 then "" else table.concat(lines, "\n") .. "\n"
+	return header .. (if #lines == 0 then "" else table.concat(lines, "\n") .. "\n")
 end
 
 return { format = format }

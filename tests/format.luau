@@ -119,6 +119,16 @@ local cases: {{string}} = {
 	{ "#!/x\n\n\n(a)\n", "#!/x\n(a)\n" },
 	{ "#!/x  ", "#!/x  \n" },
 	{ "#!/x\r\n(a)", "#!/x\n(a)\n" },
+	-- A byte order mark at the start of the file is left out. One anywhere else stays.
+	{ "\239\187\191( print  1 )", "(print 1)\n" },
+	{ "\239\187\191#!/x\n( a )", "#!/x\n(a)\n" },
+	{ "\239\187\191#!/x", "#!/x\n" },
+	{ "\239\187\191(a)\r\n(b)\r\n", "(a)\n(b)\n" },
+	{ "\239\187\191", "" },
+	{ "\239\187\191(local a: {b} 1)", "(local a: [b] 1)\n" },
+	{ "\239\187\191; \239\187\191\n(print \"\239\187\191\")", "; \239\187\191\n(print \"\239\187\191\")\n" },
+	{ "(a)\n\239\187\191 (b)", "(a)\n\239\187\191 (b)\n" },
+	{ "#!/x\n\239\187\191 (a)", "#!/x\n\239\187\191 (a)\n" },
 }
 
 for _, case in cases do
@@ -140,6 +150,56 @@ for _, case in { { "(fn f [x]", "bad.taro:1:1: unclosed list, expected )" }, { "
 	local ok, message = pcall(Format.format, case[1], "bad.taro")
 	if ok or tostring(message) ~= case[2] then
 		fail(show(case[1]), "gave " .. tostring(message))
+	end
+end
+
+-- Each form as kind, text, line, column and the forms inside.
+local function outline(nodes: {Reader.Node}): string
+	local parts: {string} = {}
+	for _, node in nodes do
+		local inner = if #node.items > 0 then "(" .. outline(node.items) .. ")" else ""
+		table.insert(parts, ("%s %s@%d:%d%s"):format(node.kind, node.value, node.line, node.column, inner))
+	end
+	return table.concat(parts, ", ")
+end
+
+-- The reader skips one byte order mark at the start, and counts lines and columns without it.
+local mark = "\239\187\191"
+local marked: {{string}} = {
+	{ mark .. "(print x) y", "list @1:1(symbol print@1:2, symbol x@1:8), symbol y@1:11" },
+	{ mark .. "#!/x\n(a)", "list @2:1(symbol a@2:2)" },
+	{ mark .. "(a)\r\n(b)\r\n", "list @1:1(symbol a@1:2), list @2:1(symbol b@2:2)" },
+	{ mark, "" },
+	{ mark .. "\"" .. mark .. "\"", "string " .. mark .. "@1:1" },
+	{ "(a)\n" .. mark .. " (b)", "list @1:1(symbol a@1:2), symbol " .. mark .. "@2:1, list @2:5(symbol b@2:6)" },
+	{ "#!/x\n" .. mark .. " (a)", "symbol " .. mark .. "@2:1, list @2:5(symbol a@2:6)" },
+	{ mark .. mark .. " (a)", "symbol " .. mark .. "@1:1, list @1:5(symbol a@1:6)" },
+}
+for _, case in marked do
+	checked += 1
+	local ok, result = pcall(function()
+		return outline(Reader.read(case[1], "case.taro"))
+	end)
+	if not ok or result ~= case[2] then
+		fail(show(case[1]), "read " .. show(tostring(result)) .. ", expected " .. show(case[2]))
+	end
+end
+
+-- An error on the first line of a marked file, raised and given to a report callback.
+do
+	local expected = "bad.taro:1:4: unexpected ); (a) at 1:1 already ended at 1:3"
+	checked += 1
+	local ok, message = pcall(Reader.read, mark .. "(a))", "bad.taro")
+	if ok or tostring(message) ~= expected then
+		fail(show(mark .. "(a))"), "gave " .. tostring(message))
+	end
+	checked += 1
+	local reports: {string} = {}
+	Reader.read(mark .. "(a))", "bad.taro", function(line, column, text)
+		table.insert(reports, ("bad.taro:%d:%d: %s"):format(line, column, text))
+	end)
+	if table.concat(reports, "\n") ~= expected then
+		fail(show(mark .. "(a))"), "reported " .. table.concat(reports, "\n"))
 	end
 end
 

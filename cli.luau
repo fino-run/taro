@@ -1585,13 +1585,13 @@ local isDirectory = fs.isDir(input)
 -- Whether two paths name one file, however they spell it. Lune does not say which file a path
 -- names, so files with the same times and contents are taken for one.
 local function sameFile(first: string, second: string): boolean
-	local function times(path: string): (number?, number?)
+	-- A DateTime is compared at the full precision of the file system.
+	local function times(path: string): (any, any)
 		local metadata = fs.metadata(path)
 		if metadata.kind ~= "file" then
 			return nil, nil
 		end
-		local created, modified = metadata.createdAt, metadata.modifiedAt
-		return if modified then modified.unixTimestampMillis else 0, if created then created.unixTimestampMillis else 0
+		return metadata.modifiedAt or false, metadata.createdAt or false
 	end
 	-- A path below a file is an error, and names no file.
 	local read, same = pcall(function(): boolean
@@ -1607,7 +1607,8 @@ end
 local function refuseSource(out: string)
 	if sameFile(input, out) then
 		exitWith(out .. ": the output is the input file; choose another path", 1)
-	elseif out:lower():match("%.taro$") then
+	-- Windows drops the dots and spaces that end a name.
+	elseif out:lower():gsub("[. ]+$", ""):match("%.taro$") then
 		exitWith(out .. ": an output that ends in .taro would be Taro source; choose another path", 1)
 	end
 end
@@ -1817,13 +1818,16 @@ local function finish(code: number, failure: string?): never
 end
 
 -- The given files, for a check that ends before it reads them: none of them is checked. A path
--- that does not exist stays as it is.
+-- that does not exist, or that cannot be listed, stays as it is.
 local function givenFiles(): {string}
 	local files: {string} = {}
 	for _, root in paths do
 		root = trim(root)
-		local found = if fs.isDir(root) then taroFiles({ root }) else { root }
-		for _, path in found do
+		-- An error here would take the place of the failure that ends the check.
+		local listed, found = pcall(function(): {string}
+			return if fs.isDir(root) then taroFiles({ root }) else { root }
+		end)
+		for _, path in if listed then found else { root } do
 			if not table.find(files, path) then
 				table.insert(files, path)
 			end

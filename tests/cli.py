@@ -326,6 +326,25 @@ class OutputTests(unittest.TestCase):
             self.assertEqual(self.taro(*command, "keep.taro", "-o", "keep.luau").returncode, 0)
         self.assertEqual(self.lune("keep").stdout, "1\n")
 
+    def test_a_name_that_windows_shortens_is_refused(self):
+        self.write("input.taro", self.SOURCE)
+        self.write("other.taro", "(print 2)\n")
+        for out in ["other.taro.", "other.TARO. ."]:
+            self.refused("input.taro", out, "would be Taro source")
+
+    def test_a_copy_with_other_times_is_replaced(self):
+        # The same text, with times that differ by less than a millisecond.
+        self.write("input.taro", self.SOURCE)
+        self.write("out.luau", self.SOURCE)
+        for name, nanoseconds in [("input.taro", 100_000), ("out.luau", 900_000)]:
+            stamp = 1_600_000_000_000_000_000 + nanoseconds
+            os.utime(self.directory / name, ns=(stamp, stamp))
+        if (self.directory / "input.taro").stat().st_mtime_ns == (self.directory / "out.luau").stat().st_mtime_ns:
+            self.skipTest("the file system does not keep times this precisely")
+        result = self.taro("build", "input.taro", "-o", "out.luau")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual((self.directory / "out.luau").read_text(), self.SOURCE)
+
 
 class UncheckedTests(unittest.TestCase):
     setUp = CliTests.setUp
@@ -352,6 +371,12 @@ class UncheckedTests(unittest.TestCase):
         # The text is as it was.
         result = self.taro("check", "e.taro", "nothing.taro")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
+
+    def test_a_path_that_cannot_be_listed_keeps_the_first_failure(self):
+        self.write("file", "")
+        self.assertEqual(self.check("nothing.taro", "file/below.taro"), (1, {
+            "diagnostics": [], "unchecked": ["nothing.taro", "file/below.taro"],
+            "failure": "nothing.taro: no such file or directory"}))
 
     def test_other_checks_that_end_early(self):
         self.write("e.taro", "1\n")

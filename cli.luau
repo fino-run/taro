@@ -58,7 +58,26 @@ local function waitsForLune(thread: thread): boolean
 		level += 1
 	end
 end
--- Lune's task, for this script's programs, with a cancel that the watcher sees.
+-- What each watched call does when the program has cancelled or closed a thread.
+local cancelHooks: {[() -> ()]: boolean} = {}
+-- Set where the program can write a global: getfenv, loadstring and @lune/luau reach the table of
+-- the globals, and reading it here would cost every function Luau's fast calls. Code that they
+-- load also has Lune's own task, coroutine and process, which this script does not see.
+local writesGlobals = false
+-- Whether a collection could keep the process running: the program cancelled a waiting thread, or
+-- can have done so out of sight.
+local function mayNotCollect(): boolean
+	return cancelledWait or writesGlobals
+end
+local function threadCancelled()
+	if mayNotCollect() then
+		for hook in cancelHooks do
+			task.defer(hook)
+		end
+	end
+end
+-- Lune's task and coroutine, for this script's programs, with a cancel and a close that the
+-- watcher sees.
 local programTask: typeof(task) = table.clone(task)
 programTask.cancel = function(thread: thread)
 	local waits = type(thread) == "thread" and waitsForLune(thread)
@@ -68,8 +87,21 @@ programTask.cancel = function(thread: thread)
 		error(problem, 2)
 	end
 	cancelledWait = cancelledWait or waits
+	threadCancelled()
 end :: any
 table.freeze(programTask)
+local programCoroutine = table.clone(coroutine)
+programCoroutine.close = function(thread: thread): ...any
+	local waits = type(thread) == "thread" and waitsForLune(thread)
+	local results = table.pack(pcall(coroutine.close, thread))
+	if not results[1] then
+		error(results[2], 2)
+	end
+	cancelledWait = cancelledWait or waits
+	threadCancelled()
+	return table.unpack(results, 2, results.n)
+end
+table.freeze(programCoroutine)
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.3.0" -- x-release-please-version
@@ -562,9 +594,6 @@ end
 -- thread that is collected goes with it.
 local loading: {[string]: thread} = setmetatable({}, { __mode = "v" }) :: any
 local maps: {[string]: any} = {}
--- Set where the program can write a global: getfenv, loadstring and @lune/luau reach the table of
--- the globals, and reading it here would cost every function Luau's fast calls.
-local writesGlobals = false
 -- The source of each loaded chunk, by its name, for the REPL's ,doc and ,find.
 local loadedSources: {[string]: string} = {}
 local loadFile: (string, boolean?, string?) -> (...any) -> ...any
@@ -828,6 +857,7 @@ end
 -- The names that loaded code has beside Luau's globals, or in place of them, added to `names`.
 local function runtimeNames(names: {[string]: any}, from: string): {[string]: any}
 	names.require = requireFrom(from)
+	names.coroutine = programCoroutine
 	if json then
 		names.print, names.warn = printers.print, printers.warn
 	end
@@ -1114,7 +1144,7 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		release()
 		table.clear(hold)
 		-- And those that a coroutine in it was loading, whose markers go when it is collected.
-		if not cancelledWait then
+		if not mayNotCollect() then
 			collect()
 		end
 		results = if how == "cancelled" then { true, n = 1, abandoned = how }
@@ -1125,6 +1155,19 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		return results
 	end
 	waiter = coroutine.running()
+	-- Where nothing may be collected, nothing watches either, since even that could lead to a
+	-- collection. A thread that the program cancels is then seen at the cancel.
+	local function cancelled()
+		if results or exiting then
+			return
+		end
+		local state = look(watched)
+		if state == "dead" or state == "gone" then
+			abandon("cancelled")
+			task.spawn(waiter :: thread)
+		end
+	end
+	cancelHooks[cancelled] = true
 	-- In short waits, since Lune does not exit before a wait is up.
 	task.spawn(function()
 		local gap = 0.05
@@ -1132,16 +1175,13 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		while true do
 			grip()
 			task.wait(0.01)
-			if results or exiting then
+			-- Without a collection there is no stuck thread to find, and the process ends as under Lune.
+			if results or exiting or mayNotCollect() then
 				return
 			end
 			local now, at = look(watched)
 			place = at or place
 			if now == "yields" and not alone then
-				-- Without a collection there is nothing to watch for, and the process ends as under Lune.
-				if cancelledWait then
-					return
-				end
 				if os.clock() < due then
 					continue
 				end
@@ -1169,14 +1209,7 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 					task.spawn(monitor)
 				end)
 				coroutine.yield()
-				-- A program that can load code can reach Lune's own exit, which this script does not
-				-- see. A thread that is due may call it after the defer too. The wait is in two, since a
-				-- thread that blocks can make the first due in the same turn as the one that exits.
-				if writesGlobals then
-					task.wait(0.01)
-					task.wait(0.01)
-				end
-				if exiting then
+				if exiting or results then
 					return
 				end
 				abandon(if now == "dead" then "cancelled" else "stuck")
@@ -1186,6 +1219,7 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		end
 	end)
 	coroutine.yield()
+	cancelHooks[cancelled] = nil
 	return results
 end
 

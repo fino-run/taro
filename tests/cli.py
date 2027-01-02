@@ -728,6 +728,49 @@ class CliTests(unittest.TestCase):
         result = subprocess.run(["lune", "run", str(CLI), "main.taro"], cwd=self.directory, capture_output=True, text=True, timeout=30)
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("done\n", "", 0))
 
+    def test_program_that_cancelled_or_closed_a_waiting_thread_ends(self):
+        # The thread yields before, so that the watcher has collected, and after, where a collection would
+        # keep the process running for good. Each run has the time limit of self.lune.
+        pause = "(t.spawn (fn [] (for [i 1 6] (t.wait 0.05)) (t.spawn here) nil))\n(coroutine.yield)\n"
+        for stop in ["t.cancel", "coroutine.close"]:
+            program = ("(local t (require :@lune/task))\n(local here (coroutine.running))\n" + pause
+                       + "(local worker (t.spawn (fn [] (t.wait 2) nil)))\n(t.wait 0.1)\n"
+                       + f"({stop} worker)\n" + pause + '(print "done")\n')
+            # The second then yields with nothing to resume it, which is not reported after a cancel.
+            for name, ending in [("ends", ""), ("yields for good", "(coroutine.yield)\n")]:
+                for mode, result in self.modes(program + ending):
+                    with self.subTest(stop=stop, program=name, mode=mode):
+                        self.assertEqual((result.stdout, result.stderr, result.returncode), ("done\n", "", 0))
+        self.write("closes.luau", """local task = require("@lune/task")
+return function()
+\tlocal worker = task.spawn(function() task.wait(2) end)
+\ttask.wait(0.1)
+\tcoroutine.close(worker)
+end
+""")
+        self.write("main.taro", "(local t (require :@lune/task))\n(local close (require :./closes))\n(local here (coroutine.running))\n"
+                   + "(close)\n" + pause + '(print "done")\n')
+        result = self.taro("main.taro")
+        self.assertEqual((result.stdout, result.stderr, result.returncode), ("done\n", "", 0))
+
+    def test_tests_go_on_after_a_test_cancelled_a_waiting_thread(self):
+        self.write("a_test.taro", """(import-macros :@taro/test)
+(local t (require :@lune/task))
+(deftest closes
+  (local worker (t.spawn (fn [] (t.wait 2) nil)))
+  (t.wait 0.1)
+  (coroutine.close worker))
+(deftest cancelled
+  (local me (coroutine.running))
+  (t.spawn (fn [] (t.wait 0.05) (t.cancel me) nil))
+  (t.wait 1))
+(deftest passes (assert-eq 1 1))
+""")
+        result = self.taro("test")
+        self.assertIn("FAIL cancelled\n  cancelled before it ended\n", result.stdout)
+        self.assertIn("3 tests, 2 passed, 1 failed", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
     def test_other_commands_end_at_once(self):
         self.write("a_test.taro", FOREVER + "(print \"loaded\")\n"
                    '(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n')

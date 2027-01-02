@@ -713,6 +713,21 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.stdout.splitlines(), ["woke"])
                 self.assertEqual(result.returncode, 0)
 
+    def test_a_cancelled_wait_does_not_keep_the_program_running(self):
+        # Lune 0.10.4 never ends where such a wait is collected, so the watcher must not collect after a cancel.
+        # The raw yield is resumed after the watcher would have collected, and before the cancelled time is up.
+        self.write("main.taro", """(local task (require :@lune/task))
+(local worker (task.spawn (fn [] (task.wait 5) nil)))
+(task.wait 0.1)
+(task.cancel worker)
+(local here (coroutine.running))
+(task.spawn (fn [] (for [i 1 20] (task.wait 0.05)) (task.spawn here) nil))
+(coroutine.yield)
+(print :done)
+""")
+        result = subprocess.run(["lune", "run", str(CLI), "main.taro"], cwd=self.directory, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.stdout, result.stderr, result.returncode), ("done\n", "", 0))
+
     def test_other_commands_end_at_once(self):
         self.write("a_test.taro", FOREVER + "(print \"loaded\")\n"
                    '(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n')

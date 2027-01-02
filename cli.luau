@@ -36,6 +36,41 @@ end :: any
 -- Read-only as Lune's is: a program cannot replace the exit that this script calls.
 table.freeze(process)
 
+-- Set once the program cancels a thread that waits for Lune. That drops the thread's stack, and in
+-- Lune 0.10.4 a collection that then drops the wait before its time keeps the process running for
+-- good. From then on the watcher collects nothing.
+local cancelledWait = false
+-- Whether a thread waits in a function of Lune's, such as task.wait or a read from a socket.
+local function waitsForLune(thread: thread): boolean
+	if coroutine.status(thread) ~= "suspended" then
+		return false
+	end
+	local level = 0
+	while true do
+		local source = debug.info(thread, level, "s")
+		if not source then
+			return false
+		end
+		-- Lune's functions that wait for its scheduler yield from a chunk of this name.
+		if source == "__mlua_async_poll" then
+			return true
+		end
+		level += 1
+	end
+end
+-- Lune's task, for this script's programs, with a cancel that the watcher sees.
+local programTask: typeof(task) = table.clone(task)
+programTask.cancel = function(thread: thread)
+	local waits = type(thread) == "thread" and waitsForLune(thread)
+	local fine, problem = pcall(task.cancel, thread)
+	-- Only an argument that Lune refuses comes back as an error.
+	if not fine then
+		error(problem, 2)
+	end
+	cancelledWait = cancelledWait or waits
+end :: any
+table.freeze(programTask)
+
 -- The release workflow checks that a v* tag matches this.
 local version = "0.3.0" -- x-release-please-version
 
@@ -581,6 +616,7 @@ end
 local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
 local hostModules: {[string]: any} = {}
 hostModules["@lune/process"] = process
+hostModules["@lune/task"] = programTask
 local printers: {[string]: (...any) -> ()} = {}
 -- Gives `print` and `warn` other places to write to. Macros run with this script's globals, and
 -- loaded code gets the same two functions. The globals are set by code that assigns them, since
@@ -954,25 +990,11 @@ local function canary(): {[any]: boolean}
 	made[{}] = true
 	return made
 end
--- TEMPORARY (#311)
-local tracing = lune.env.TARO_TRACE ~= nil
-local traceStarted = os.clock()
-local function trace(text: string)
-	if tracing then
-		print(("trace %.2f %s"):format(os.clock() - traceStarted, text))
-	end
-end
-
 -- Returns after a whole collection that started after the call.
 local function collect()
-	for pass = 1, 2 do
+	for _ = 1, 2 do
 		local key = canary()
-		local loops = 0
 		while next(key) ~= nil do
-			loops += 1
-			if loops % 5000 == 0 then
-				trace(("collect pass %d still waits, %d loops, %d KB"):format(pass, loops, gcinfo()))
-			end
 			for _ = 1, 1000 do
 				local _ = {}
 			end
@@ -1076,7 +1098,6 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		return results
 	end
 	local state, place = look(watched)
-	trace("watched, first " .. state .. " " .. tostring(place) .. " alone " .. tostring(alone))
 	-- The process is ending: the caller does not go on, and nothing is reported.
 	if exiting then
 		coroutine.yield()
@@ -1093,7 +1114,9 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		release()
 		table.clear(hold)
 		-- And those that a coroutine in it was loading, whose markers go when it is collected.
-		collect()
+		if not cancelledWait then
+			collect()
+		end
 		results = if how == "cancelled" then { true, n = 1, abandoned = how }
 			else { false, (if place then place .. " " else "") .. "nothing can resume this yield", n = 2, abandoned = how }
 	end
@@ -1106,31 +1129,26 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 	task.spawn(function()
 		local gap = 0.05
 		local due = os.clock() + gap
-		local last, beat, turns = "", os.clock(), 0
 		while true do
 			grip()
 			task.wait(0.01)
-			turns += 1
 			if results or exiting then
-				trace("monitor ends, exiting " .. tostring(exiting))
 				return
 			end
 			local now, at = look(watched)
-			if now ~= last or os.clock() - beat > 2 then
-				last, beat = now, os.clock()
-				trace(("monitor sees %s at %s after %d turns, %d KB"):format(now, tostring(at), turns, gcinfo()))
-			end
 			place = at or place
 			if now == "yields" and not alone then
+				-- Without a collection there is nothing to watch for, and the process ends as under Lune.
+				if cancelledWait then
+					return
+				end
 				if os.clock() < due then
 					continue
 				end
 				local started = os.clock()
 				-- Nothing else runs during the collection, so a thread that goes in it was stuck.
 				table.clear(hold)
-				trace("collect starts")
 				collect()
-				trace(("collect took %.2f"):format(os.clock() - started))
 				-- At most a fiftieth of the time goes to collections.
 				gap = math.max(math.min(gap * 2, 2), (os.clock() - started) * 50)
 				due = os.clock() + gap
@@ -1175,10 +1193,8 @@ local function runWatched(body: () -> ())
 		local kept = held
 		held = nil
 		body()
-		trace("the program has run")
 		return kept ~= nil
 	end })
-	trace("watched call returned")
 	if not results[1] then
 		exitWith(context .. locateError(tostring(results[2]), maps), 1)
 	end

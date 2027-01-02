@@ -266,6 +266,52 @@ function deepSimple(node: Node): boolean
 	return true
 end
 
+-- Whether `node`, as the one operand of values, can give other than one value: a call, "...", or
+-- a form that gives several.
+local function givesSeveral(node: Node): boolean
+	if node.kind == "symbol" then
+		return node.value == "..."
+	elseif isForm(node, "->") or isForm(node, "->>") then
+		-- The last step is the outermost form of the expansion.
+		local step = node.items[#node.items]
+		if #node.items < 3 then
+			return step ~= nil and givesSeveral(step)
+		end
+		local head = if step.kind == "list" then step.items[1] else step
+		return head ~= nil and (head.kind ~= "symbol" or head.value == ":" or head.value == "values"
+			or not (special[head.value] or infix[head.value]))
+	elseif isForm(node, "values") then
+		return #node.items ~= 2 or givesSeveral(node.items[2])
+	elseif isForm(node, "pick-values") then
+		return not (node.items[2] and node.items[2].value == "1")
+	elseif isForm(node, "accumulate") or isForm(node, "faccumulate") then
+		local spec = node.items[2]
+		return spec ~= nil and spec.items[1] ~= nil and spec.items[1].kind == "list"
+	end
+	return isCall(node)
+end
+
+-- Whether a branch of `node` gives several values with values or pick-values, so that one Luau
+-- if expression or one temporary would drop all but the first. A call alone in a branch is one
+-- value.
+local function spreads(node: Node): boolean
+	local items = node.items
+	if isForm(node, "values") then
+		return #items ~= 2 or givesSeveral(items[2]) or spreads(items[2])
+	elseif isForm(node, "pick-values") then
+		return givesSeveral(node)
+	elseif isForm(node, "if") then
+		for i = 3, #items do
+			if (i % 2 == 1 or i == #items) and spreads(items[i]) then
+				return true
+			end
+		end
+	elseif isForm(node, "do") and #items > 1 or (isForm(node, "when") or isForm(node, "let")) and #items > 2 then
+		return spreads(items[#items])
+	end
+	return false
+end
+
 local function withPrelude(prelude: {string}, code: string): string
 	if #prelude == 0 then
 		return code
@@ -1737,6 +1783,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local multiValue: (Node, Env) -> string
 	local noValues: (Node, Env) -> string?
+	local boundValues: (Node, Env, number | Node) -> string
 
 	-- The last argument of a call and the last item of an array keep every value of a call, of
 	-- (values ...) or of (pick-values n ...), as in Luau. Elsewhere, and for any other form, an
@@ -2409,7 +2456,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not hoist then
 				return pickCall(node, env)
 			end
-			local value = multiValue(node.items[3], env)
+			local value = boundValues(node.items[3], env, pickCount(node))
 			local names: {string} = {}
 			for i = 1, pickCount(node) do
 				names[i] = temporary()
@@ -2462,6 +2509,42 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return if i == last then noValues(item, env) or rawExpression(item, env) else emit(item, env)
 		end)
 		return table.concat(parts, ", ")
+	end
+
+	-- The values of `node` for `wanted` names or targets: their number, or the (a b ...) that binds
+	-- them. An if or when with values in a branch runs as statements, which assign a temporary for
+	-- each.
+	function boundValues(node: Node, env: Env, wanted: number | Node): string
+		local count = 0
+		if type(wanted) == "number" then
+			count = wanted
+		else
+			local i = 1
+			while i <= #wanted.items do
+				local _, _, nextIndex = bindingEntry(wanted.items, i)
+				count, i = count + 1, nextIndex
+			end
+		end
+		while isForm(node, "values") and #node.items == 2 and spreads(node.items[2]) do
+			node = node.items[2]
+		end
+		local buffer = hoist
+		if not (buffer and count > 1 and (isForm(node, "if") or isForm(node, "when")) and spreads(node)) then
+			return multiValue(node, env)
+		end
+		local names: {string} = {}
+		for i = 1, count do
+			names[i] = temporary()
+		end
+		local targets = table.concat(names, ", ")
+		local scope = table.clone(env)
+		scope[loopKey] = nil -- as for any statement form in an expression
+		local prelude, code = capture(function()
+			return statement(node, scope, targets)
+		end)
+		table.insert(buffer, "local " .. targets)
+		table.insert(buffer, withPrelude(prelude, code))
+		return mark(node) .. targets
 	end
 
 	-- Bind (a b ...) to every value of `value`. Items may be names, `_` or patterns.
@@ -2526,7 +2609,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return fail(node, "let expects a value for each binding")
 			end
 			if pattern.kind == "list" then
-				multiBind(pattern, multiValue(bindings.items[valueAt], scope), scope, false, lines)
+				multiBind(pattern, boundValues(bindings.items[valueAt], scope, pattern), scope, false, lines)
 			else
 				local value = bindings.items[valueAt]
 				local known = annotation ~= "" or settled(value, scope)
@@ -2568,7 +2651,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, "if expects a condition and a value")
 		end
 		-- One return keeps Luau's inferred result type a union such as number?.
-		if tail ~= false and not multiTail(tail) and simple(node) then
+		if tail ~= false and not multiTail(tail) and simple(node) and not (tail == true and spreads(node)) then
 			if tail == true then
 				noteTail(node, env)
 			end
@@ -3029,7 +3112,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for i = 1, count do
 				values[i] = temporary()
 			end
-			local value = if count > 1 then multiValue(subject, env) else emit(subject, env)
+			local value = if count > 1 then boundValues(subject, env, count) else emit(subject, env)
 			table.insert(setup, "local " .. table.concat(values, ", ") .. " = " .. (if value == "" then "nil" else value))
 			if check and doubtful(value) then
 				for _, target in values do
@@ -3477,7 +3560,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 		local prelude, value = capture(function()
-			return if multiple then multiValue(items[3], env) else emit(items[3], env)
+			return if multiple then boundValues(items[3], env, #targetNodes) else emit(items[3], env)
 		end)
 		if multiple and value == "" then
 			fail(items[3], "set expects at least one value")
@@ -3688,7 +3771,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end)
 			end
 			local form = node.items[3]
-			if isForm(form, "values") or isForm(form, "pick-values") or isCall(form) or deepSimple(form) then
+			while isForm(form, "values") and #form.items == 2 and spreads(form.items[2]) do
+				form = form.items[2]
+			end
+			if isForm(form, "values") or isForm(form, "pick-values") or isCall(form)
+				or (deepSimple(form) and not spreads(form)) then
 				return capture(function()
 					local code = multiValue(form, bodyEnv)
 					return if code == "" then "nil" else code
@@ -3740,7 +3827,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not init then
 				fail(spec, op .. " expects an initial value")
 			end
-			local initCode = if several then multiValue(init, env) else emit(init, env)
+			local initCode = if several then boundValues(init, env, #ids) else emit(init, env)
 			if initCode == "" then -- (values)
 				fail(init, op .. " expects an initial value")
 			end
@@ -4020,7 +4107,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local lines: {string} = {}
 			if pattern.kind == "list" then
-				multiBind(pattern, multiValue(node.items[valueAt], env), env, op == "var", lines)
+				multiBind(pattern, boundValues(node.items[valueAt], env, pattern), env, op == "var", lines)
 			else
 				local value = node.items[valueAt]
 				local known = annotation ~= "" or settled(value, env)
@@ -4039,7 +4126,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if #node.items < 2 then
 				fail(node, "when expects a condition")
 			end
-			if tail ~= false and not multiTail(tail) and #node.items == 3 and deepSimple(node.items[3]) then
+			if tail ~= false and not multiTail(tail) and #node.items == 3 and deepSimple(node.items[3])
+				and not (tail == true and spreads(node.items[3])) then
 				if tail == true then
 					noteTail(node.items[3], env)
 				end
@@ -4140,6 +4228,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return statement(pickForm(node, false), env, tail)
 			end
 			return statement(pickForm(node, true), env, tail)
+		elseif (tail == true or multiTail(tail)) and isForm(node, "values") and #node.items == 2
+			and spreads(node.items[2]) then
+			return statement(node.items[2], env, tail)
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
 			return if values == "" then "return" else "return " .. values
@@ -4152,7 +4243,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return "return " .. (if isCall(node) then call(node, env) else emit(node, env))
 		elseif multiTail(tail) and (isForm(node, "values") or isCall(node)) then
 			local values = multiValue(node, env)
-			return if values == "" then assign(tail :: string, "nil") else (tail :: string) .. " = " .. values
+			if values == "" then
+				return assign(tail :: string, "nil")
+			end
+			-- nil for each target that a shorter (values ...) gives no value to.
+			local padding = ""
+			if isForm(node, "values") and not givesSeveral(node.items[#node.items]) then
+				local _, extra = (tail :: string):gsub(",", "")
+				padding = string.rep(", nil", extra + 2 - #node.items)
+			end
+			return (tail :: string) .. " = " .. values .. padding
 		elseif tail then
 			return deliver(tail, emit(node, env))
 		elseif isCall(node) then

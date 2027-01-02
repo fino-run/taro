@@ -152,6 +152,24 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", "--codegen", target).stdout.split(), ["3", "2", "true", "3"])
 
+    def test_values_in_branches(self):
+        target = self.compile("""
+            (fn two [] (values 1 2))
+            (fn pair [x: boolean] (if x (values (two)) (values 0 0)))
+            (fn rest [x: boolean ...: number] -> (values ...number)
+              (if x (values ...) 0))
+            (fn bound [x: boolean]
+              (local (a b) (if x (values (two)) (values 5 6)))
+              (var (c d) (when x (values (two))))
+              (set (c d) (if x (values (two)) (error "no")))
+              (values a b c d))
+            (print (pair true))
+            (print (rest true 3 4))
+            (print (bound true))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", "--codegen", target).stdout.split(), ["1", "2", "3", "4", "1", "2", "1", "2"])
+
     def test_spread_values(self):
         target = self.compile("""
             (fn sum [...: number] -> number

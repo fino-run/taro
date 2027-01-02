@@ -164,10 +164,10 @@
     (assert-eq {:opts {:n "-5"} :args []} (parse-args [:-n :-5]))
     (assert-eq "-o=-x y: write --o=VALUE" (refusal ["-o=-x y"] {})))
   (testing "a value that a shell would not take as it is"
-    (each [_ value (ipairs ["a b" "a\"b" "$x" "a;b" "*" "=3" "~a" "é"])]
+    (each [_ value (ipairs ["a b" "a\"b" "$x" "a;b" "*" "=3" "~a" "é" "%PATH%"])]
       (local arg (.. "-m=" (tostring value)))
       (assert-eq (.. arg ": write -m VALUE or --m=VALUE") (refusal [arg] {})))
-    (local plain "aZ09_./:,+-@%")
+    (local plain "aZ09_./:,+-@")
     (assert-eq (.. "-m=" plain ": write -m " plain " or --m=" plain) (refusal [(.. "-m=" plain)] {})))
   (testing "without a letter first"
     (assert-eq "-=x: a group of short options holds only letters" (refusal [:-=x] {}))

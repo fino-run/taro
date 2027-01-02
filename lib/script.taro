@@ -177,7 +177,7 @@ terminal. Raises an error that holds the exit code if it fails."
   (local name (or (. alias letter) letter))
   (local long (.. "--" name "="))
   ; A shell would not take every value as it is.
-  (local word (if (string.find value "[^%w_./:,+%-@%%]") "VALUE" value))
+  (local word (if (string.find value "[^%w_./:,+%-@]") "VALUE" value))
   (local forms
     (if (and (. flags name) (= nil (. coerce name)))
         ; A flag takes only true or false.

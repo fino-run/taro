@@ -954,11 +954,25 @@ local function canary(): {[any]: boolean}
 	made[{}] = true
 	return made
 end
+-- TEMPORARY (#311)
+local tracing = lune.env.TARO_TRACE ~= nil
+local traceStarted = os.clock()
+local function trace(text: string)
+	if tracing then
+		print(("trace %.2f %s"):format(os.clock() - traceStarted, text))
+	end
+end
+
 -- Returns after a whole collection that started after the call.
 local function collect()
-	for _ = 1, 2 do
+	for pass = 1, 2 do
 		local key = canary()
+		local loops = 0
 		while next(key) ~= nil do
+			loops += 1
+			if loops % 5000 == 0 then
+				trace(("collect pass %d still waits, %d loops, %d KB"):format(pass, loops, gcinfo()))
+			end
 			for _ = 1, 1000 do
 				local _ = {}
 			end
@@ -1062,6 +1076,7 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		return results
 	end
 	local state, place = look(watched)
+	trace("watched, first " .. state .. " " .. tostring(place) .. " alone " .. tostring(alone))
 	-- The process is ending: the caller does not go on, and nothing is reported.
 	if exiting then
 		coroutine.yield()
@@ -1091,13 +1106,20 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 	task.spawn(function()
 		local gap = 0.05
 		local due = os.clock() + gap
+		local last, beat, turns = "", os.clock(), 0
 		while true do
 			grip()
 			task.wait(0.01)
+			turns += 1
 			if results or exiting then
+				trace("monitor ends, exiting " .. tostring(exiting))
 				return
 			end
 			local now, at = look(watched)
+			if now ~= last or os.clock() - beat > 2 then
+				last, beat = now, os.clock()
+				trace(("monitor sees %s at %s after %d turns, %d KB"):format(now, tostring(at), turns, gcinfo()))
+			end
 			place = at or place
 			if now == "yields" and not alone then
 				if os.clock() < due then
@@ -1106,7 +1128,9 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 				local started = os.clock()
 				-- Nothing else runs during the collection, so a thread that goes in it was stuck.
 				table.clear(hold)
+				trace("collect starts")
 				collect()
+				trace(("collect took %.2f"):format(os.clock() - started))
 				-- At most a fiftieth of the time goes to collections.
 				gap = math.max(math.min(gap * 2, 2), (os.clock() - started) * 50)
 				due = os.clock() + gap
@@ -1151,8 +1175,10 @@ local function runWatched(body: () -> ())
 		local kept = held
 		held = nil
 		body()
+		trace("the program has run")
 		return kept ~= nil
 	end })
+	trace("watched call returned")
 	if not results[1] then
 		exitWith(context .. locateError(tostring(results[2]), maps), 1)
 	end

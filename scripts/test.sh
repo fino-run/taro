@@ -2,6 +2,8 @@
 # Run every check that CI runs.
 set -eu
 cd "$(dirname "$0")/.."
+# TEMPORARY (#311): finds what hangs on Windows, then fails.
+case "$(uname -s)" in MINGW* | MSYS*) "${PYTHON:-python3}" tests/windows_probe.py; exit 1 ;; esac
 luau-analyze src/*.luau
 luau tests/unit.luau
 luau tests/programs/run.luau

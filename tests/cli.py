@@ -312,6 +312,9 @@ class CliTests(unittest.TestCase):
         self.put("src/helper.luau", "return 1\n")
         self.put("src/sub/deep.luau", "return 2\n")
         shutil.copytree(self.directory / "src", self.directory / "dist")
+        # The files keep their times. The directories get others, so that none is taken for one of src.
+        for name in ["dist", "dist/sub"]:
+            os.utime(self.directory / name, (1_000_000_000, 1_000_000_000))
         before = self.tree("src")
         for _ in range(2):
             result = self.taro("build", "src", "-o", "dist")

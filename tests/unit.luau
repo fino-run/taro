@@ -623,6 +623,28 @@ for _, source in {
 } do
 	raises(source)
 end
+-- A hidden name rules nil out, also one of a type that allows nil by itself. nil is no name for a type.
+for _, name in { "any", "unknown" } do
+	raises("(type-alias " .. name .. " number) (type-alias Result " .. name .. ") (fn other<" .. name .. "> [x: "
+		.. name .. "] x) (fn f [] -> Result (case 0 1 2)) (f)")
+end
+-- A < in a keyword or in a comment declares nothing
+check("(type-alias Result number?) (local tag :event<Result>) (fn f [] -> Result (case 0 1 2)) (f)", nil)
+check("(type-alias T number?) (comment (fn g<T> [x: T] x)) (fn f [] -> T (case 0 1 2)) (f)", nil)
+-- A chain of aliases is followed to 100, declared in either order, and a longer one compiles
+for _, backward in { false, true } do
+	local function chain(length)
+		local lines = { "(type-alias A0 number?)" }
+		for i = 1, length do
+			local line = "(type-alias A" .. i .. " A" .. i - 1 .. ")"
+			table.insert(lines, if backward then 1 else #lines + 1, line)
+		end
+		return table.concat(lines, "\n")
+	end
+	check(chain(99) .. " (fn f [] -> A99 (case 0 1 2)) (f)", nil)
+	raises(chain(100) .. " (fn f [] -> A100 (case 0 1 2)) (f)")
+	raises(chain(10000) .. " (fn f [] -> A10000 (case 0 1 2)) (f)")
+end
 -- With the check option, a do that ends a function can stay a block of its own.
 local blocked = "(type-alias T number) (fn g [] (fn f [] -> T (case 0 1 2)) (do (type-alias T number?) (print (f)))) (g)"
 assert(taro.compile(blocked, "case.taro", { check = true }):find("no case matched", 1, true), blocked)

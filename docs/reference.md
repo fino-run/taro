@@ -1187,7 +1187,7 @@ Luau refines types through the generated tests, so matching `{:kind :circle}` on
     {:kind :rect : w : h} (* w h)))
 ```
 
-With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out, and the name of a [type alias](#types) of the same file that allows `nil`:
+With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out, and the name of a [type alias](#types-and-native-code) of the same file that allows `nil`:
 
 ```clojure
 (type-alias Found (| number nil))
@@ -1197,7 +1197,7 @@ With an optional result type, such as `-> number?`, or none, a value that no cla
 
 The compiler does not read the types of other modules, so a name such as `geo.Found` rules out `nil` unless it is written `geo.Found?`. A type parameter such as `T` rules it out too, and so does the empty pack `(values)`.
 
-Only an alias at the top level of the file counts, and not a name that the file also declares below the top level, as an alias or as a type parameter of a function; each entry of `taro repl` counts as its own file. A type parameter of a generic alias rules `nil` out whatever is given for it, so `(of Maybe number)` gives `nil` where `Maybe<T>` is `(| T nil)`, and `(of Id number?)` does not where `Id<T>` is `T`.
+Only an alias at the top level of the file counts, and not a name that the file also declares below the top level, as an alias or as a type parameter of a function; each entry of `taro repl` counts as its own file. A type parameter of a generic alias rules `nil` out whatever is given for it, so `(of Maybe number)` gives `nil` where `Maybe<T>` is `(| T nil)`, and `(of Id number?)` does not where `Id<T>` is `T`. A chain of more than 100 aliases rules `nil` out too.
 
 `taro check` compares the tags in the patterns with the type of the value. A tag is a keyword, a string, `true` or `false`, as the pattern itself or as a field of a record pattern. With `:rct` in place of `:rect` above, it reports:
 

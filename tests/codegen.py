@@ -1043,6 +1043,7 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", target).stdout.split(), ["nil", "nil", "nil", "nil", "2"])
 
+    def test_check_accepts_cases(self):
         # Cases that check has no ground to report, for their values or their types.
         program = self.CASE_TYPES + """
 (fn shapes [s: Shape] -> number (case s {:kind :circle : r} r {:kind (or :rect :dot)} 1))

@@ -211,65 +211,6 @@ local function isCall(node: Node): boolean
 	return head.kind ~= "symbol" or head.value == ":" or not (special[head.value] or infix[head.value])
 end
 
-local deepSimple: (Node) -> boolean
-
--- True when a form compiles to a Luau expression without hoisting statements, apart from
--- statements its first operand may hoist.
-local function simple(node: Node): boolean
-	local head = if node.kind == "list" then node.items[1] else nil
-	if not head or head.kind ~= "symbol" then
-		return true
-	end
-	local op = head.value
-	if blockForms[op] or op == "splice" or op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
-		return false
-	elseif op == "values" then
-		return #node.items == 2
-	elseif op == "fn" then
-		local name = node.items[if token(node.items[2], "@native") then 3 else 2]
-		return not (name and name.kind == "symbol")
-	elseif op == "if" then
-		-- Branches and later conditions run conditionally, so they cannot hoist statements.
-		for i = 3, #node.items do
-			if not deepSimple(node.items[i]) then
-				return false
-			end
-		end
-	end
-	return true
-end
-
--- True when a form contains no statement form outside function bodies, so evaluating it
--- never needs statements before it.
-function deepSimple(node: Node): boolean
-	if node.kind == "list" then
-		local head = node.items[1]
-		if head and head.kind == "symbol" then
-			local op = head.value
-			if blockForms[op] or op == "splice" or op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
-				return false
-			elseif op == "fn" then
-				return simple(node)
-			elseif op == "values" and #node.items ~= 2 then
-				return false
-			elseif op == "pick-values" and not (node.items[2] and node.items[2].value == "1") then
-				-- Any other count takes temporaries where several values count.
-				return false
-			elseif op == "quote" or op == "quasiquote" then
-				return true
-			end
-		end
-	elseif node.kind ~= "vector" and node.kind ~= "map" then
-		return true
-	end
-	for _, item in node.items do
-		if not deepSimple(item) then
-			return false
-		end
-	end
-	return true
-end
-
 -- The key of a type name in an environment. No symbol can spell it.
 local function typeKey(name: string): string
 	return "(type) " .. name
@@ -360,6 +301,65 @@ local function allowsNil(node: Node, env: Env, arguments: {[string]: () -> boole
 		return allowsNil(alias.body, alias.env :: any, bound, inner)
 	end
 	return false
+end
+
+local deepSimple: (Node) -> boolean
+
+-- True when a form compiles to a Luau expression without hoisting statements, apart from
+-- statements its first operand may hoist.
+local function simple(node: Node): boolean
+	local head = if node.kind == "list" then node.items[1] else nil
+	if not head or head.kind ~= "symbol" then
+		return true
+	end
+	local op = head.value
+	if blockForms[op] or op == "splice" or op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
+		return false
+	elseif op == "values" then
+		return #node.items == 2
+	elseif op == "fn" then
+		local name = node.items[if token(node.items[2], "@native") then 3 else 2]
+		return not (name and name.kind == "symbol")
+	elseif op == "if" then
+		-- Branches and later conditions run conditionally, so they cannot hoist statements.
+		for i = 3, #node.items do
+			if not deepSimple(node.items[i]) then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- True when a form contains no statement form outside function bodies, so evaluating it
+-- never needs statements before it.
+function deepSimple(node: Node): boolean
+	if node.kind == "list" then
+		local head = node.items[1]
+		if head and head.kind == "symbol" then
+			local op = head.value
+			if blockForms[op] or op == "splice" or op == "local" or op == "var" or op == "type-alias" or op == "export-type" or typeFunctionForms[op] then
+				return false
+			elseif op == "fn" then
+				return simple(node)
+			elseif op == "values" and #node.items ~= 2 then
+				return false
+			elseif op == "pick-values" and not (node.items[2] and node.items[2].value == "1") then
+				-- Any other count takes temporaries where several values count.
+				return false
+			elseif op == "quote" or op == "quasiquote" then
+				return true
+			end
+		end
+	elseif node.kind ~= "vector" and node.kind ~= "map" then
+		return true
+	end
+	for _, item in node.items do
+		if not deepSimple(item) then
+			return false
+		end
+	end
+	return true
 end
 
 local function withPrelude(prelude: {string}, code: string): string

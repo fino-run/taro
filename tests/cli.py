@@ -419,9 +419,11 @@ class CliTests(unittest.TestCase):
 
     def timed_out_mcp_call(self, late):
         """Runs a program whose MCP call times out and that then collects, against a server that holds the
-        answer until the program has finished, and then sends `late`. Gives what the program wrote before
-        and after that, what it wrote to standard error, and its exit code."""
+        answer until the program has finished, and then sends `late`, or, for a stream, sends events until
+        the program has ended. Gives what the program wrote before and after that, what it wrote to
+        standard error, and its exit code."""
         release = threading.Event()
+        called = threading.Event()
         self.addCleanup(release.set)
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -448,6 +450,22 @@ class CliTests(unittest.TestCase):
                     reply["result"] = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {},
                                        "serverInfo": {"name": "slow", "version": "1"}}
                     return handler.answer(200, json.dumps(reply).encode())
+                called.set()
+                if late == "a stream":
+                    handler.close_connection = True
+                    handler.send_response(200)
+                    handler.send_header("Content-Type", "text/event-stream")
+                    handler.send_header("Transfer-Encoding", "chunked")
+                    handler.end_headers()
+                    ends = time.monotonic() + 60
+                    try:
+                        while not release.is_set() and time.monotonic() < ends:
+                            handler.wfile.write(b"3\r\n:\n\n\r\n")
+                            handler.wfile.flush()
+                            release.wait(0.05)
+                    except OSError:
+                        pass
+                    return
                 release.wait(60)
                 handler.close_connection = True
                 try:
@@ -478,8 +496,11 @@ class CliTests(unittest.TestCase):
         watchdog.start()
         self.addCleanup(watchdog.cancel)
         before = [process.stdout.readline(), process.stdout.readline()]
+        if late == "a stream":
+            process.wait()
         release.set()
         after, errors = process.communicate()
+        self.assertTrue(called.is_set(), "the timeout was not of the tool call")
         return "".join(before), after, errors, process.returncode
 
     def test_program_ends_when_the_server_answers_after_the_timeout(self):
@@ -493,6 +514,69 @@ class CliTests(unittest.TestCase):
                 before, after, errors, code = self.timed_out_mcp_call(late)
                 self.assertIn("did not answer in 1 seconds\ndone\n", before)
                 self.assertEqual((after, errors, code), ("", "", 0))
+
+    def test_program_ends_while_a_late_event_stream_goes_on(self):
+        before, after, errors, code = self.timed_out_mcp_call("a stream")
+        self.assertIn("did not answer in 1 seconds\ndone\n", before)
+        self.assertEqual((after, errors, code), ("", "", 0))
+
+    def test_answer_in_several_pieces_is_complete(self):
+        text = "".join(f"line {number} " for number in range(2000))
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(handler, *args):
+                pass
+
+            def pieces(handler, kind, body, chunked):
+                handler.send_response(200)
+                handler.send_header("Content-Type", kind)
+                if chunked:
+                    handler.send_header("Transfer-Encoding", "chunked")
+                else:
+                    handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                for start in range(0, len(body), 1000):
+                    piece = body[start:start + 1000]
+                    handler.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece) if chunked else piece)
+                    handler.wfile.flush()
+                    time.sleep(0.005)
+                if chunked:
+                    handler.wfile.write(b"0\r\n\r\n")
+
+            def do_POST(handler):
+                message = json.loads(handler.rfile.read(int(handler.headers["content-length"])))
+                if "id" not in message:
+                    return handler.pieces("application/json", b"", False)
+                if message["method"] == "server/discover":
+                    handler.send_response(404)
+                    handler.send_header("Content-Length", "0")
+                    return handler.end_headers()
+                if message["method"] == "initialize":
+                    result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {},
+                              "serverInfo": {"name": "pieces", "version": "1"}}
+                else:
+                    result = {"content": [{"type": "text", "text": text}]}
+                body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode()
+                way = message.get("params", {}).get("name")
+                if way == "events":
+                    return handler.pieces("text/event-stream", b": ping\n\n" * 300 + b"data: " + body + b"\n\n", True)
+                handler.pieces("application/json", body, way == "chunks")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.write("main.taro", f"""(local mcp (require :@taro/mcp))
+(mcp.with-client {{:url "http://127.0.0.1:{server.server_port}/mcp" :timeout 30}}
+  (fn [client]
+    (each [_ way (ipairs ["events" "chunks" "length"])]
+      (print (. (client.call-tool way) :text)))))
+""")
+        result = self.taro("main.taro")
+        self.assertEqual((result.stdout.split("\n"), result.stderr), ([text] * 3 + [""], ""))
 
     def test_server_answers(self):
         self.write("server.taro", """(var server nil)

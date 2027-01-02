@@ -257,6 +257,16 @@ local function walk(root: string, skip: string?): {string}
 	return found
 end
 
+-- What `test` says of a path, such as fs.isDir. Below a file, where there is nothing, Lune raises an
+-- error in place of saying so.
+local function holds(test: (string) -> boolean, path: string): boolean
+	local read, found = pcall(test, path)
+	if not read and not tostring(found):find("os error 20)", 1, true) then
+		error(found, 0)
+	end
+	return read and found
+end
+
 -- The files that fmt and check work on: each file named, and the .taro files under each
 -- directory named, in order, each once. A path that does not exist ends the command, with `stop` if
 -- it is given.
@@ -272,13 +282,13 @@ local function taroFiles(roots: {string}, stop: ((message: string) -> ())?): {st
 	end
 	for _, root in roots do
 		root = trim(root)
-		if fs.isDir(root) then
+		if holds(fs.isDir, root) then
 			for _, relative in walk(root) do
 				if relative:match("%.taro$") then
 					add(join(root, relative))
 				end
 			end
-		elseif isFile(root) then
+		elseif holds(isFile, root) then
 			add(root)
 		else
 			local message = root .. ": no such file or directory"
@@ -1580,7 +1590,7 @@ if command == "task" or command == "tasks" then
 end
 
 local input = trim(given :: string)
-local isDirectory = fs.isDir(input)
+local isDirectory = holds(fs.isDir, input)
 
 -- Whether two paths name one file, however they spell it. Lune does not say which file a path
 -- names, so files with the same times and contents are taken for one.
@@ -1603,12 +1613,13 @@ local function sameFile(first: string, second: string): boolean
 	return read and same
 end
 
--- Ends the command, before it writes, where the output would replace Taro source.
+-- Ends the command, before it writes, where the output would replace Taro source. A directory that
+-- is built writes into its output, whatever the name of that is.
 local function refuseSource(out: string)
 	if sameFile(input, out) then
 		exitWith(out .. ": the output is the input file; choose another path", 1)
 	-- Windows drops the dots and spaces that end a name.
-	elseif out:lower():gsub("[. ]+$", ""):match("%.taro$") then
+	elseif not isDirectory and out:lower():gsub("[. ]+$", ""):match("%.taro$") then
 		exitWith(out .. ": an output that ends in .taro would be Taro source; choose another path", 1)
 	end
 end

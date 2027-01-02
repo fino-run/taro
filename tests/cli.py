@@ -317,8 +317,6 @@ class OutputTests(unittest.TestCase):
         self.write("other.taro", "(print 2)\n")
         for out in ["other.taro", "new.taro", "new.TARO"]:
             self.refused("keep.taro", out, "ends in .taro")
-        self.assertEqual(self.taro("build", ".", "-o", "built.taro").returncode, 1)
-        self.assertFalse((self.directory / "built.taro").exists())
 
     def test_another_output_is_written(self):
         self.write("keep.taro", self.SOURCE)
@@ -331,6 +329,15 @@ class OutputTests(unittest.TestCase):
         self.write("other.taro", "(print 2)\n")
         for out in ["other.taro.", "other.TARO. ."]:
             self.refused("input.taro", out, "would be Taro source")
+
+    def test_a_directory_builds_into_a_name_that_ends_in_taro(self):
+        (self.directory / "src").mkdir()
+        self.write("src/main.taro", self.SOURCE)
+        for out in [".taro", "built.taro"]:
+            with self.subTest(out=out):
+                result = self.taro("build", "src", "-o", out)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.directory / out / "main.luau").is_file())
 
     def test_a_copy_with_other_times_is_replaced(self):
         # The same text, with times that differ by less than a millisecond.
@@ -377,6 +384,19 @@ class UncheckedTests(unittest.TestCase):
         self.assertEqual(self.check("nothing.taro", "file/below.taro"), (1, {
             "diagnostics": [], "unchecked": ["nothing.taro", "file/below.taro"],
             "failure": "nothing.taro: no such file or directory"}))
+
+    def test_a_path_below_a_file_is_a_path_that_does_not_exist(self):
+        self.write("file", "")
+        self.write("e.taro", "1\n")
+        failure = "file/below.taro: no such file or directory"
+        self.assertEqual(self.check("e.taro", "file/below.taro"), (1, {
+            "diagnostics": [], "unchecked": ["e.taro", "file/below.taro"], "failure": failure}))
+        self.assertEqual(self.check("file/below.taro"), (1, {
+            "diagnostics": [], "unchecked": ["file/below.taro"], "failure": failure}))
+        for command in ["check", "fmt"]:
+            with self.subTest(command=command):
+                result = self.taro(command, "file/below.taro")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
 
     def test_other_checks_that_end_early(self):
         self.write("e.taro", "1\n")

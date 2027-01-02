@@ -1130,6 +1130,9 @@ class CodegenTests(unittest.TestCase):
   (print (pcall h "j"))
   (error "k" 0))
 (fn generic<T...> [...: T...] -> (values T...) (error "l" 0))
+(fn bare<T...> [...: T...] -> T... (error "m" 0))
+(fn maybe<T...> [x: boolean ...: T...] -> T... (when x (error "n" 0)))
+(fn counted<T...> [...: T...] -> T... (while false (print "o")))
 (fn quit [] -> (values) (process.exit 4))
 (fn stop [x: number] -> (values number number) (if (> x 0) (values x x) (process.exit 3)))
 (print (pcall none))
@@ -1143,6 +1146,9 @@ class CodegenTests(unittest.TestCase):
 (print (pcall spread 0))
 (print (pcall nested))
 (print (pcall generic 1))
+(print (pcall bare 1))
+(print (pcall maybe true 1))
+(print (select :# (maybe false 1)) (select :# (counted 1)))
 (print quit)
 (print (stop 1))
 (stop 0)
@@ -1154,7 +1160,9 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         words = result.stdout.split()
         self.assertEqual(words[-2:], ["1", "1"])
-        for message in ["none", "two", "a", "d", "f", "h", "i", "j", "k", "l", "m"]:
+        # Neither gives a nil where it has nothing to give.
+        self.assertIn(["0", "0"], [line.split() for line in result.stdout.splitlines()])
+        for message in ["none", "two", "a", "d", "f", "h", "i", "j", "k", "l", "m", "n"]:
             self.assertIn(message, words)
 
     def test_case_with_an_optional_declared_pack(self):

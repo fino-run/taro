@@ -1802,7 +1802,7 @@ local exiting = {
 }
 for _, result in {
 	"-> (values)", "-> (values number number)", "-> (values number? string?)",
-	"-> (values number number ...number)", "-> (values T...)", "-> (values number T...)",
+	"-> (values number number ...number)", "-> (values T...)", "-> (values number T...)", "-> T...",
 } do
 	for _, form in exiting do
 		local code = ending(result, form)
@@ -1815,6 +1815,16 @@ for _, result in {
 } do
 	assert(ending(result, '(error "x")'):find('return error("x")', 1, true), result)
 	assert(ending(result, '(if x (error "a") (error "b"))'):find("return (if x", 1, true), result)
+end
+-- A result written T... is (values T...), also where the function yields nothing
+for _, form in {
+	'(error "x")', '(when x (error "a"))', "(when x (print x))", "(when x (print x) (print x))", "(if x (print x))",
+	"(var v 0) (set v x)", "(each [_ a (ipairs [])] (print a))", "(-?> x print)", "(comment)", "",
+} do
+	-- The two differ only in how the signature writes the pack.
+	local bare = ending("-> T...", form)
+	local packed = ending("-> (values T...)", form):gsub("%(T%.%.%.%)", "T...")
+	assert(bare == packed, form .. ":\n" .. bare .. "\n" .. packed)
 end
 -- A local or a parameter with one of the names is a function like any other
 for _, source in {

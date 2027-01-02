@@ -5,6 +5,7 @@ import http.server
 import os
 import json
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -244,30 +245,97 @@ class CliTests(unittest.TestCase):
                 self.assertFalse((self.directory / out).is_symlink())
                 self.assertEqual(self.lune(out.removesuffix(".luau")).stdout, "5\n")
 
-    def test_build_loses_nothing_through_a_linked_directory(self):
-        # The copy of sub/helper.luau would go where it is, and the module is new there.
-        self.put("source/sub/main.taro", "(print 5)\n")
-        self.put("source/sub/helper.luau", "return 1\n")
-        before = self.bytes_of("source/sub/main.taro", "source/sub/helper.luau")
-        self.link(os.symlink, "../source/sub", "dist/sub", directory=True)
-        self.assertEqual(self.taro("build", "source", "-o", "dist").returncode, 0)
-        self.assertEqual(self.bytes_of("source/sub/main.taro", "source/sub/helper.luau"), before)
-        # Here the module would go where another source file is.
+    def test_build_refuses_a_linked_directory_of_the_source(self):
+        mark = "-- Written by taro build. It is replaced or removed on the next build.\n"
+        cases = [
+            # The files of the source directory that the output links to.
+            ("where its own copy would go", "sub", {"main.taro": "(print 5)\n", "helper.luau": "return 1\n"}),
+            ("another directory", "other", {"main.luau": "return 2\n"}),
+            ("a hidden one", ".private", {"main.luau": "return 2\n"}),
+            ("with a file to remove", "sub", {".luaurc": mark + '{"aliases": {}}\n', "main.taro": "(print 5)\n"}),
+        ]
+        for number, (label, linked, files) in enumerate(cases):
+            with self.subTest(label):
+                source, out = f"source{number}", f"dist{number}"
+                self.put(f"{source}/sub/main.taro", "(print 5)\n")
+                names = [f"{source}/{linked}/{name}" for name in files]
+                for name, text in zip(names, files.values()):
+                    self.put(name, text)
+                before = self.bytes_of(*names)
+                listed = sorted(os.listdir(self.directory / source / linked))
+                self.link(os.symlink, f"../{source}/{linked}", f"{out}/sub", directory=True)
+                result = self.taro("build", source, "-o", out)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{out}/sub: this directory of the output is {source}/{linked} of the source", result.stderr)
+                self.assertEqual(self.bytes_of(*names), before)
+                self.assertEqual(sorted(os.listdir(self.directory / source / linked)), listed)
+                self.assertEqual(os.listdir(self.directory / out), ["sub"])
+
+    def test_build_takes_an_output_with_directories_of_its_own(self):
+        self.put("sub/main.taro", "(print 5)\n")
+        # Inside the source, however its path is spelled, and a link that leads to no source.
+        for out in ["dist", "dist", str(self.directory / "dist")]:
+            self.assertEqual(self.taro("build", ".", "-o", out).returncode, 0)
         self.put("src/sub/main.taro", "(print 5)\n")
-        self.put("src/other/main.luau", "return 2\n")
-        self.link(os.symlink, "../src/other", "out/sub", directory=True)
-        result = self.taro("build", "src", "-o", "out")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("out/sub/main.luau: the output is the source file src/other/main.luau", result.stderr)
-        self.assertEqual(self.bytes_of("src/other/main.luau"), [b"return 2\n"])
-        self.assertFalse((self.directory / "out/other").exists())
+        (self.directory / "elsewhere").mkdir()
+        self.link(os.symlink, "../elsewhere", "out/sub", directory=True)
+        self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+        self.assertEqual(self.lune("out/sub/main").stdout, "5\n")
 
     def test_build_into_the_input_keeps_its_luau_files(self):
+        self.put("shared.luau", "return 1\n")
         self.put("src/main.taro", "(print (require :./helper))\n")
         self.put("src/helper.luau", "return 1\n")
         self.assertEqual(self.taro("build", "src", "-o", "src").returncode, 0)
         self.assertEqual(self.bytes_of("src/helper.luau"), [b"return 1\n"])
         self.assertEqual(self.lune("src/main").stdout, "1\n")
+        # A source that is a link stays one.
+        (self.directory / "src/main.luau").unlink()
+        self.link(os.symlink, "../shared.luau", "src/linked.luau")
+        self.assertEqual(self.taro("build", "src", "-o", "src").returncode, 0)
+        self.assertTrue((self.directory / "src/linked.luau").is_symlink())
+
+    def test_build_and_print_write_to_a_device_and_a_pipe(self):
+        if os.name != "nt" and os.geteuid() == 0:
+            self.skipTest("root could replace a device")
+        self.write("a.taro", "(print 5)\n")
+        commands = [["-c", "a.taro", "-o"], ["build", "a.taro", "-o"]]
+        for command in commands:
+            for out in [os.devnull] + ([] if os.name == "nt" else ["/dev/stdout"]):
+                with self.subTest(command=command[0], out=out):
+                    result = self.taro(*command, out)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("panic", result.stderr)
+                    if out == "/dev/stdout":
+                        self.assertIn("return print(5)", result.stdout)
+        if os.name == "nt":
+            return
+        # A directory build cannot go there, and says so without more.
+        self.put("src/main.taro", "(print 5)\n")
+        self.assertNotIn("panic", self.taro("build", "src", "-o", os.devnull).stderr)
+        # Standard output that goes to a file is a link to one, and stays.
+        with (self.directory / "out.txt").open("wb") as out:
+            subprocess.run(["lune", "run", str(CLI), "-c", "a.taro", "-o", "/dev/stdout"], cwd=self.directory, stdout=out, timeout=120, check=True)
+        self.assertIn(b"return print(5)", (self.directory / "out.txt").read_bytes())
+        for number, command in enumerate(commands):
+            for linked in [False, True]:
+                with self.subTest(command=command[0], linked=linked):
+                    pipe = self.directory / f"pipe{number}{linked}"
+                    os.mkfifo(pipe)
+                    out = pipe
+                    if linked:
+                        out = self.directory / f"link{number}"
+                        os.symlink(pipe, out)
+                    read = []
+                    reader = threading.Thread(target=lambda: read.append(pipe.read_bytes()), daemon=True)
+                    reader.start()
+                    result = self.taro(*command, str(out))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("panic", result.stderr)
+                    reader.join(30)
+                    self.assertIn(b"return print(5)", read[0])
+                    self.assertTrue(stat.S_ISFIFO(os.stat(out).st_mode))
+                    self.assertEqual(out.is_symlink(), linked)
 
     def test_pending_work_of_the_tasks_file_and_of_a_dependency(self):
         self.write("tasks.taro", """; tasks.taro

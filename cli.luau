@@ -267,13 +267,21 @@ local function holds(test: (string) -> boolean, path: string): boolean
 	return read and found
 end
 
--- Writes a file of a build. The entry that is there goes first, so that a link, symbolic or hard,
--- is replaced by a file and what it names keeps its bytes.
+-- Writes a file of a build. A file, or a link to one or to nothing, goes first, so that a link,
+-- symbolic or hard, is replaced by a file and what it names keeps its bytes. Anything else, such
+-- as a device or a pipe, is written to.
 local function replaceFile(path: string, text: string)
-	local removed, problem = pcall(fs.removeFile, path)
-	-- Where there is nothing to remove, or a directory, writing says what is wrong, if anything.
-	if not removed and not tostring(problem):find("os error [23]%)") and not holds(fs.isDir, path) then
-		error(problem, 0)
+	-- A link to nothing is neither a file nor a directory, and listing it finds nothing.
+	local listed, problem = pcall(fs.readDir, path)
+	local nothing = not listed and tostring(problem):find("os error [23]%)") ~= nil
+	-- Devices stay, such as /dev/stdout where the output goes to a file, and NUL on Windows.
+	local device = path:find("^/dev/") or path:find("^/proc/")
+		or (process.os == "windows" and (path:lower():match("[^/\\]*$") :: string) == "nul")
+	if not device and (nothing or holds(fs.isFile, path)) then
+		local removed, failure = pcall(fs.removeFile, path)
+		if not removed and not tostring(failure):find("os error [23]%)") then
+			error(failure, 0)
+		end
 	end
 	fs.writeFile(path, text)
 end
@@ -1608,10 +1616,11 @@ local isDirectory = holds(fs.isDir, input)
 local function sameFile(first: string, second: string): boolean
 	-- A DateTime is compared at the full precision of the file system.
 	local function times(path: string): (any, any)
-		local metadata = fs.metadata(path)
-		if metadata.kind ~= "file" then
+		-- Lune writes a panic to standard error where metadata meets a device or a pipe.
+		if not fs.isFile(path) then
 			return nil, nil
 		end
+		local metadata = fs.metadata(path)
 		return metadata.modifiedAt or false, metadata.createdAt or false
 	end
 	-- A path below a file is an error, and names no file.
@@ -1624,34 +1633,70 @@ local function sameFile(first: string, second: string): boolean
 	return read and same
 end
 
--- Whether two paths name one directory, by the same test as for a file: its times and what is in it.
-local function sameDirectory(first: string, second: string): boolean
-	local function state(path: string): (any, any, string)
+-- Notes a directory in `set` by what is the same however its path is spelled, its times and what is
+-- in it, and gives the path under which it was noted before. `path` is noted where `note` is true.
+local function noted(set: {[string]: {{any}}}, path: string, note: boolean?): string?
+	-- fs.metadata of a device writes a panic to standard error.
+	if not holds(fs.isDir, path) then
+		return nil
+	end
+	local read, names, modified, created = pcall(function(): (string, any, any)
 		local metadata = fs.metadata(path)
 		local names = fs.readDir(path)
 		table.sort(names)
-		return metadata.modifiedAt or false, metadata.createdAt or false, table.concat(names, "/")
-	end
-	if first == second then
-		return true
-	end
-	local read, same = pcall(function(): boolean
-		local modified, created, names = state(first)
-		local otherModified, otherCreated, otherNames = state(second)
-		return modified == otherModified and created == otherCreated and names == otherNames
+		return table.concat(names, "/"), metadata.modifiedAt or false, metadata.createdAt or false
 	end)
-	return read and same
-end
-
--- The one of `sources`, listed by name in lower case, that is the entry at `path`, if any: removing
--- or writing `path` would then change it, as where a directory of the output is a link to it.
-local function sourceAt(sources: {[string]: {string}}, path: string): string?
-	for _, source in sources[(path:match("[^/]*$") :: string):lower()] or {} do
-		if holds(isFile, path) and sameDirectory(parent(path), parent(source)) then
-			return source
+	if not read then
+		return nil
+	end
+	local bucket = set[names] or {}
+	for _, entry in bucket do
+		if entry[1] == modified and entry[2] == created then
+			return entry[3]
 		end
 	end
+	if note then
+		table.insert(bucket, { modified, created, path })
+		set[names] = bucket
+	end
 	return nil
+end
+
+-- The first of `outputs` that is a directory of the source, and that directory: hidden ones count,
+-- and none of the output does.
+local function linkedSource(source: string, out: string, outputs: {string}): (string?, string?)
+	local own: {[string]: {{any}}} = {}
+	noted(own, out, true)
+	local targets: {[string]: {{any}}} = {}
+	for _, directory in outputs do
+		noted(targets, directory, true)
+	end
+	-- A link can lead back up.
+	local visited: {[string]: {{any}}} = {}
+	local found: string?, at: string? = nil, nil
+	local function visit(directory: string)
+		if found or noted(own, directory) or noted(visited, directory) then
+			return
+		end
+		noted(visited, directory, true)
+		found = noted(targets, directory)
+		if found then
+			at = directory
+			return
+		end
+		local listed, names = pcall(fs.readDir, directory)
+		if listed then
+			table.sort(names)
+			for _, name in names do
+				local below = join(directory, name)
+				if below ~= out and holds(fs.isDir, below) then
+					visit(below)
+				end
+			end
+		end
+	end
+	visit(source)
+	return found, at
 end
 
 -- Ends the command, before it writes, where the output would replace Taro source. A directory that
@@ -1731,6 +1776,8 @@ if command == "build" then
 		local count = 0
 		-- Where each module goes, relative to out, by its path.
 		local placed: {[string]: string} = {}
+		-- The Luau files of the directory, each of which goes where it is in the output.
+		local copied: {[string]: boolean} = {}
 		local function add(source: string, target: string, code: string)
 			if origins[target] then
 				error(("%s: %s would also be written by %s"):format(source, join(out, target), origins[target]), 0)
@@ -1746,6 +1793,7 @@ if command == "build" then
 				count += 1
 			elseif relative:match("%.luau?$") then
 				placed[source] = relative
+				copied[relative] = true
 				add(source, relative, fs.readFile(source))
 			end
 		end
@@ -1793,15 +1841,6 @@ if command == "build" then
 		for _, copy in copies do
 			add(copy.path, placed[copy.path], copy.code)
 		end
-		-- The files that the build has read, before Taro's own configuration files join them.
-		local sources: {[string]: {string}} = {}
-		for _, file in files do
-			if not isLibrary(file.path) then
-				local name = (file.path:match("[^/]*$") :: string):lower()
-				sources[name] = sources[name] or {}
-				table.insert(sources[name], file.path)
-			end
-		end
 		for _, file in files do
 			if file.target == "init.luau" then
 				file.code = selfRequires(file.path, file.code, placed)
@@ -1837,26 +1876,35 @@ if command == "build" then
 				table.insert(stale, path)
 			end
 		end
-		-- A source that is where its own copy would go stays as it is. Any other source that the
-		-- output would change ends the build, before anything is written or removed.
-		local kept: {[string]: boolean} = {}
-		for _, file in files do
-			local target = join(out, file.target)
-			local source = sourceAt(sources, target)
-			if source then
-				if fs.readFile(source) ~= file.code then
-					error(("%s: the output is the source file %s; choose another output directory"):format(target, source), 0)
-				end
-				kept[file.target] = true
+		-- A directory of the output that is a link into the source would have the build write and
+		-- remove there. An output that is the input directory is written to as it is.
+		local own: {[string]: {{any}}} = {}
+		noted(own, input, true)
+		local inPlace = noted(own, out) ~= nil
+		local outputs: {string} = {}
+		for directory in directories do
+			if not inPlace and directory ~= "." and holds(fs.isDir, join(out, directory)) then
+				table.insert(outputs, join(out, directory))
+			end
+		end
+		table.sort(outputs)
+		if #outputs > 0 then
+			local linked, source = linkedSource(input, out, outputs)
+			if linked then
+				error(("%s: this directory of the output is %s of the source; choose another output directory")
+					:format(linked, source :: string), 0)
 			end
 		end
 		for _, path in stale do
 			fs.removeFile(path)
 		end
 		for _, file in files do
-			if not kept[file.target] then
-				fs.writeDir(parent(join(out, file.target)))
-				replaceFile(join(out, file.target), file.code)
+			local target = join(out, file.target)
+			fs.writeDir(parent(target))
+			if inPlace and copied[file.target] then
+				fs.writeFile(target, file.code)
+			else
+				replaceFile(target, file.code)
 			end
 		end
 		return count

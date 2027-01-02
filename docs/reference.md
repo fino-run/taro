@@ -66,6 +66,8 @@ A file can start with a `#!` line, which the compiler and the formatter skip, so
 
 After `chmod +x hello`, `./hello a b` prints `hello a b`. Script arguments arrive in `...`, and [`(script-args)`](#scripts) gives them as an array; Lune's `process.args` holds `taro`'s own arguments, starting with the script's path. In a file that `taro build` made, `...` is empty, so a script that is also built reads `(script-args)`. `build` warns about each module that uses `...` outside a function. To include `@taro/script`, build the script's directory, not the file alone.
 
+A UTF-8 byte order mark at the start of a file is skipped, also before a `#!` line. Positions do not count it, and `taro fmt` leaves it out.
+
 Running a file loads the program with Lune's `@lune/luau`. A relative `require` loads a `.taro` module, compiled on first use, or a `.luau` or `.lua` module, resolved as `check` resolves them. Each module loads once. Other requires, such as `@lune/fs`, go to Lune. Taro code runs as native code where Lune supports it. A `.luau` or `.lua` module does not, and neither does a module that names `getfenv` or `setfenv`: these get an environment of their own, which keeps the globals they assign to themselves and makes Luau run them several times slower. A runtime error reports the `.taro` line of the statement that raised it, and the exit code is 1. An error message that the program catches with `pcall` or `xpcall` names that line too, such as `main.taro:4:14: attempt to concatenate string with nil`, under `taro file.taro`, `-e`, `test` and `task`; an error value that is not a string is passed on unchanged. Code that `build` writes runs without the `.taro` positions, so there its messages hold lines of the generated Luau.
 
 Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime` need no `require`. A module that uses one of these names without binding it starts with the require, such as `local fs = require("@lune/fs")`, in every command, so `check` types the calls and `build` output runs in Lune. A local or parameter of the same name takes precedence:
@@ -130,6 +132,10 @@ An error that would only follow from another is left out, so a mistake can show 
 - **Macros.** Where a macro has an error, its calls are not checked.
 
 The search stops at 1,000 errors. A terminal shows the first 50 of a file and how many more were found, and [`--json`](#check-results-as-json) gives all of them. Errors that a program raises while it runs still come one at a time.
+
+`check` and `build` report a `require` of a module that does not exist as `file:line:column: cannot find module name`, at the name. `build` also reports a relative path that leaves the directory it builds, and then writes nothing; a build of one file also takes a module that is beside the output. Neither looks at `(pcall require path)`, so that is how to require a module that may be missing, and neither gives these reports for a module that binds the name `require`. A name that is not written out, as in `(require name)`, is for `check` to report. `build` does not check the requires of Luau modules.
+
+A build of one file does not compile the modules that it requires. Where such a module is a `.taro` file, build the directory, or put the Luau module beside the output.
 
 ### Check results as JSON
 
@@ -356,6 +362,8 @@ Turn a call that it reports into a test, or make the types say what the function
 - **Skipped:** functions with a parameter that has no type or is `any`, that take a table holding functions, or whose types a type function works out.
 - **Nothing outside is touched:** the code runs without `@lune/fs`, `@lune/process`, `@lune/net` and every other module but `@lune/serde`, `@lune/regex` and `@lune/datetime`, and without `getfenv`. This holds for the modules it requires too, and for the code that runs when a module loads. A function that asks for more is skipped, and `print` prints nothing.
 - **Does not end** means more than 5,000,000 turns of loops and calls of functions, counted in Taro code. A loop in a `.luau` module is not counted.
+
+A value that no clause of a `case` or `match` matches is such an error, where the function's result type makes it one.
 
 The arguments are the same in each run. `--seed 2` gives others, and `--match` takes functions whose names contain a text. The exit code is 1 if a call failed, a file did not load or no function was called.
 

@@ -197,19 +197,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.check("empty"), (1, {
             "diagnostics": [], "unchecked": [], "failure": "empty: no .taro files to check"}))
 
-    def link(self, make, target, link, directory=False):
-        path = self.directory / link
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if directory:
-                os.symlink(target, path, target_is_directory=True)
-            elif make is os.link:
-                os.link(self.directory / target, path)
-            else:
-                os.symlink(target, path)
-        except OSError as problem:
-            self.skipTest(f"the system refuses to make a link: {problem}")
-
     def put(self, name, text):
         (self.directory / name).parent.mkdir(parents=True, exist_ok=True)
         self.write(name, text)
@@ -232,6 +219,8 @@ class CliTests(unittest.TestCase):
                     os.symlink(os.path.relpath(target, path.parent), path, target_is_directory=target.is_dir())
             except OSError as problem:
                 self.skipTest(f"the system refuses to make a link: {problem}")
+            # Windows makes a link whose target it cannot follow without an error.
+            self.assertTrue(os.path.samefile(path, target), f"{name} does not lead to its target")
 
     def tree(self, root):
         found = {}
@@ -338,6 +327,9 @@ class CliTests(unittest.TestCase):
                 os.symlink(os.path.normpath(target), self.directory / name, target_is_directory=True)
             except OSError as problem:
                 self.skipTest(f"the system refuses to make a link: {problem}")
+        # The first leads to itself on purpose.
+        for name, reached in [("src/.up", self.directory), ("src/.root", self.directory)]:
+            self.assertTrue(os.path.samefile(self.directory / name, reached), f"{name} does not lead to its target")
         locked = self.directory / "src/.locked"
         locked.mkdir()
         locked.chmod(0)
@@ -357,8 +349,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.lune("src/main").stdout, "1\n")
         # A source that is a link stays one.
         (self.directory / "src/main.luau").unlink()
-        self.link(os.symlink, "../shared.luau", "src/linked.luau")
-        self.assertEqual(self.taro("build", "src", "-o", "src").returncode, 0)
+        self.layout(".", {}, [("soft", "shared.luau", "src/linked.luau")])
+        result = self.taro("build", "src", "-o", "src")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.directory / "src/linked.luau").is_symlink())
 
     def test_build_and_print_write_to_a_device_and_a_pipe(self):

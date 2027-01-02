@@ -560,6 +560,38 @@ local function requirePlace(path: string, source: string, code: string, map: any
 	return line or 1, column or 1
 end
 
+-- Whether each part of a path is spelled as an entry of its directory is.
+local function spelledAsEntries(path: string): boolean
+	local directory = if path:sub(1, 1) == "/" then "/" else "."
+	for _, part in path:split("/") do
+		if part == "" then
+			continue
+		elseif part:match("^%a:$") then
+			directory = part .. "/"
+			continue
+		elseif part ~= ".." and not table.find(fs.readDir(directory), part) then
+			return false
+		end
+		directory = if directory == "." then part elseif directory:sub(-1) == "/" then directory .. part else directory .. "/" .. part
+	end
+	return true
+end
+
+-- The path under which `placed` has the module that a require reaches at `path`, or nil if the
+-- output does not have it. A file system that ignores case reaches a file by another spelling too.
+local function placedAs(placed: {[string]: string}, path: string): string?
+	if placed[path] then
+		return path
+	elseif not isLibrary(path) and not spelledAsEntries(path) then
+		for known in placed do
+			if known:lower() == path:lower() then
+				return known
+			end
+		end
+	end
+	return nil
+end
+
 -- The code of the init module at the top of an output, which finds the output's modules with
 -- @self/. `placed` gives where each module is. Moves the columns of the source map along.
 local function selfRequires(from: string, code: string, placed: {[string]: string}, map: any): string
@@ -567,7 +599,7 @@ local function selfRequires(from: string, code: string, placed: {[string]: strin
 	for at = #found, 1, -1 do
 		local entry = found[at]
 		local path = modulePath(from, entry.name)
-		local target = if not path then nil elseif isLibrary(path) then ".taro/" .. path:sub(7) .. ".luau" else placed[path]
+		local target = if not path then nil elseif isLibrary(path) then ".taro/" .. path:sub(7) .. ".luau" else placed[placedAs(placed, path) or ""]
 		if target then
 			local literal = ("%q"):format(Aliases.selfName(target))
 			if map then
@@ -1701,8 +1733,8 @@ if command == "build" then
 			refuseLost()
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
-				local _, alias = modulePath(input, required)
-				if alias or isLibrary(required) then
+				local path, alias = modulePath(input, required)
+				if path and (alias or isLibrary(required)) then
 					error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
 				end
 			end
@@ -1741,14 +1773,8 @@ if command == "build" then
 		local reached: {[string]: boolean} = {}
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
-		-- The path under which a module is placed, by its path in small letters: a file system that
-		-- ignores case finds it by another spelling too.
-		local spellings: {[string]: string} = {}
-		for path in placed do
-			spellings[path:lower()] = path
-		end
 		local function follow(from: string, code: string, copied: boolean)
-			-- A module that binds require may call what it bound, so it is left as it is.
+			-- A module that binds require may call what it bound: nothing that it names is missing.
 			local imports = compiled[from] ~= nil and not Aliases.bindsRequire(code)
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
@@ -1761,7 +1787,7 @@ if command == "build" then
 					elseif path and not copied and not alias and not isLibrary(path) then
 						-- A relative path has to name the same module from where this one goes.
 						local leaves = ("the path %s leaves %s"):format(required, input)
-						if not (placed[path] or placed[spellings[path:lower()] or ""]) then
+						if not placedAs(placed, path) then
 							why = if Paths.below(Paths.absolute(path, workingDirectory), Paths.absolute(input, workingDirectory))
 								then required .. " is not among the files that build compiles"
 								else leaves
@@ -1783,10 +1809,7 @@ if command == "build" then
 					end
 				elseif alias or (copied and path ~= false) then
 					if not path then
-						if isTaro(from) then
-							error(("%s: cannot find module %s"):format(from, required), 0)
-						end
-						continue
+						continue -- From Luau code, or a module that binds require.
 					end
 					table.insert(edges, { from = from, required = required, to = path, alias = alias })
 					if not placed[path] and not reached[path] then

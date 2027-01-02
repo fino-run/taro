@@ -437,6 +437,44 @@ class MissingModuleTests(unittest.TestCase):
                    "main.taro:1:26: cannot find module ./gone",
                    "main.taro:1:8: TypeError: Unknown require: unsupported path")
 
+    def test_a_field_named_require_is_not_a_binding(self):
+        self.files({"src/main.taro": "(fn _f [cfg: {:label string :require string}] cfg)\n(require :./gone)\n"})
+        line = "src/main.taro:2:10: cannot find module ./gone"
+        self.fails(["build", "src", "-o", "out"], line)
+        self.fails(["check", "src"], line)
+
+    def test_a_bound_require_of_an_alias_is_not_an_import(self):
+        self.files({
+            ".luaurc": '{"aliases": {"lib": "./vendor"}}',
+            "vendor/there.taro": '"there"\n',
+            "src/main.taro": '(local require (fn [p: string] p))\n(print (require "@lib/miss\\"ing"))\n',
+        })
+        self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+        self.assertEqual(self.lune("out/main").stdout, '@lib/miss"ing\n')
+        self.assertEqual(self.taro("build", "src/main.taro", "-o", "one.luau").returncode, 0)
+        # An import beside a binding of require is still copied.
+        self.files({"src/main.taro": "(fn f [require: number] require)\n(print (require :@lib/there) (f 1))\n"})
+        self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+        self.assertEqual(self.lune("out/main").stdout, "there 1\n")
+
+    def ignores_case(self):
+        self.files({"probe": ""})
+        return (self.directory / "PROBE").exists()
+
+    def test_build_keeps_files_that_differ_in_case_apart(self):
+        if self.ignores_case():
+            self.skipTest("the file system ignores case")
+        self.files({"src/out/dep.taro": "1\n", "src/OUT/dep.taro": "2\n", "src/main.taro": "(print (require :./out/dep))\n"})
+        self.fails(["build", "src", "-o", "src/out"], "src/main.taro:1:17: ./out/dep is not among the files that build compiles")
+
+    def test_an_init_module_at_the_top_reaches_a_file_by_another_case(self):
+        self.files({"src/Foo.taro": "42\n", "src/init.taro": "(print (require :./src/foo))\n"})
+        if self.ignores_case():
+            self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+            self.assertEqual(self.lune("out/init").stdout, "42\n")
+        else:
+            self.fails(["build", "src", "-o", "out"], "src/init.taro:1:17: cannot find module ./src/foo")
+
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})
         result = self.taro("check", "--unsaved", "main.taro", input=json.dumps({"new.taro": "1\n"}))

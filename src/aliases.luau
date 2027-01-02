@@ -335,7 +335,9 @@ local function bindsRequire(code: string): boolean
 		end
 	end
 	for parameters in bare:gmatch("%f[%w_]function[%w_%.:<>,%s]-(%b())") do
-		if parameters:find("[%(,]%s*require%s*[:,%)]") then
+		-- Without the types, which may name a field require.
+		local names = parameters:sub(2, -2):gsub("%b{}", ""):gsub("%b()", ""):gsub("%b<>", "")
+		if ("," .. names .. ","):find(",%s*require%s*[:,]") then
 			return true
 		end
 	end

@@ -584,6 +584,31 @@ check("#!/x", nil)
 rejects("#!/x\n(+ 1", "case.taro:2:1: unclosed list")
 rejects("(+ 1 2)\n#!/x", "case.taro:2:2: invalid or unbound symbol !/x")
 rejects(" #!/x\n1", "case.taro:1:3: invalid or unbound symbol !/x")
+-- A case that no clause matches gives nil where every type of a declared pack allows it (#298)
+local function unmatched(declared, x)
+	return "(type-alias Found number?) (fn f [x: number] -> " .. declared .. " (case x 1 (values 1 2))) (f " .. x .. ")"
+end
+for _, declared in { "(values number? string?)", "(values number?)", "(values ...number)", "(values number? ...string)",
+	"(values any unknown nil)", "(values (| number nil) (| nil string))", "(values Found? number?)" } do
+	check(unmatched(declared, 0), nil)
+end
+for _, declared in { "(values number number?)", "(values number? number)", "(values number (| string nil))",
+	"(values (| nil string) number)", '(values :ready? number?)', '(values "a?")', "(values Found number?)", "Found",
+	":ready?", '"a?"' } do
+	check(unmatched(declared, 1), 1)
+	local ok, err = pcall(evaluate, unmatched(declared, 0))
+	assert(not ok and tostring(err):find("no case matched", 1, true), declared .. ": " .. tostring(err))
+end
+rejects(unmatched("(values ...number string?)", 0), "only the last type can be variadic")
+-- The case gives one nil for each fixed type of the pack, so nothing for (values)
+for declared, expected in {
+	["(values)"] = 0, ["(values ...number)"] = 0, ["(values number?)"] = 1, ["(values number? ...string)"] = 1,
+	["(values number? string?)"] = 2,
+} do
+	local got = select("#", evaluate(unmatched(declared, 0)))
+	assert(got == expected, ("%s: expected %d values, got %d"):format(declared, expected, got))
+end
+
 -- pick-values (#75)
 local three = "(fn f [] (values 1 2 3)) "
 check(three .. "(local (a b c) (pick-values 2 (f))) (.. a b (tostring c))", "12nil")
@@ -632,6 +657,151 @@ rejects("(pick-values n (f))", "pick-values expects a non-negative integer liter
 rejects("(pick-values 1.5 (f))", "pick-values expects a non-negative integer literal and an expression")
 rejects("(pick-values 1)", "pick-values expects a non-negative integer literal and an expression")
 rejects("(local pick-values 1)", "cannot bind reserved form pick-values")
+-- values in a branch of if or when gives every value (#297)
+local two = "(fn two [] (values 1 2)) "
+count(two .. "(fn g [x] (if x (values (two)) :no)) (g true)", 2)
+count(two .. "(fn g [x] (if x (do (values (two))) :no)) (g true)", 2)
+count(two .. "(fn g [x] (when x (values (two)))) (g true)", 2)
+count(two .. "(fn g [x] (when x (values (two)))) (g false)", 1)
+count(two .. "(fn g [x y] (if x :first y (values (two)) :no)) (g false true)", 2)
+count(two .. "(fn g [x] (if x (if x (values (two)) :inner) :outer)) (g true)", 2)
+count(two .. "(fn g [x] (if x :first (if x :inner (values (two))))) (g false)", 2)
+count(two .. "(fn g [x] (values (if x (values (two)) :no))) (g true)", 2)
+count(two .. "(fn g [x] (if x (values (-> (two))) :no)) (g true)", 2)
+count(two .. "(macro m [] `(values (two))) (fn g [x] (if x (m) :no)) (g true)", 2)
+count(two .. "(if true (values (two)) :no)", 2)
+count("(fn g [x ...] (if x (values ...) nil)) (g true 1 2 3)", 3)
+count("(#(if true (values $...) nil) 1 2 3)", 3)
+count(two .. "(fn g [x] (if x (values (pick-values 1 (two))) :no)) (g true)", 1)
+count(two .. "(fn g [x] (if x (two) :no)) (g true)", 1)
+check(two .. "(local (a b) (if true (values (two)) nil)) (+ a b)", 3)
+check(two .. "(local (a b) (if true (do (values (two))) nil)) (+ a b)", 3)
+check(two .. "(local (a b) (when true (values (two)))) (+ a b)", 3)
+check(two .. "(local (a b) (values (if true (values (two)) nil))) (+ a b)", 3)
+check("(local (a b) (if false nil (values 5 6))) (+ a b)", 11)
+check("(local (a b) (if true (values 5) (values 6 7))) (.. a (tostring b))", "5nil")
+check(two .. "(let [(a b) (if true (values (two)) nil)] (+ a b))", 3)
+check(two .. "(var (a b) (if true (values (two)) nil)) (+ a b)", 3)
+check(two .. "(var (a b) (values 0 0)) (set (a b) (if true (values (two)) nil)) (+ a b)", 3)
+check(two .. "(local (a b) (pick-values 2 (if true (values (two)) nil))) (+ a b)", 3)
+check(two .. "(case (if true (values (two)) nil) (a b) (+ a b))", 3)
+count(two .. "(accumulate [(a b) (if true (values (two)) (values 0 0)) _ _v (ipairs [])] (values a b))", 2)
+check(two .. "(. (collect [_ _v (ipairs [0])] (if true (values (two)) nil)) 1)", 2)
+-- A dotted target of set is read before a value that runs statements
+local logged = [[(var log "") (local t (setmetatable {} {:__index (fn [_ _] (set log (.. log "L")) {})}))
+	(var b 0) (fn pair [] (set log (.. log "R")) (values 1 2)) ]]
+check(logged .. "(set (t.child.x b) (if true (values (pair)) nil)) (.. log b)", "LR2")
+check(logged .. "(set (t.child.x b) (do (local q 1) (pair))) log", "LR")
+check(logged .. "(set t.child.x (do (set log (.. log :R)) 1)) log", "LR")
+-- Threading forms and macros that stand for if or when (#297)
+for _, value in { "(-> true (if (values (two)) nil))", "(->> (values (two)) (if true))", "(-> true (when (values (two))))",
+	"(-?> true (if (values (two)) nil))", "(-?>> true (if true (values (two))))", "(if true (-> true (if (values (two)) nil)) nil)",
+	"(if true (-?> true (if (values (two)) nil)) nil)", "(values (-> true (if (values (two)) nil)))", "(m)" } do
+	local before = two .. "(macro m [] `(when true (values (two)))) "
+	check(before .. "(local (a b) " .. value .. ") (+ a b)", 3)
+	check(before .. "(let [(a b) " .. value .. "] (+ a b))", 3)
+	check(before .. "(var (a b) " .. value .. ") (+ a b)", 3)
+	check(before .. "(var (a b) (values 0 0)) (set (a b) " .. value .. ") (+ a b)", 3)
+	check(before .. "(case " .. value .. " (a b) (+ a b))", 3)
+end
+count(two .. "(fn g [x] (if x (-> x (if (values (two)) nil)) nil)) (g true)", 2)
+check(two .. "(local (a b) (-?> nil (if (values (two)) nil))) (.. (tostring a) (tostring b))", "nilnil")
+-- A threading form is judged by the form that it stands for, however its steps nest
+local paired = "(fn pair [x] (values x 2)) (macro via [f] `(,f)) (macro nest [f] `(-> ,f)) (macro chain [x f] `(-> ,x (-> ,f))) "
+for _, value in { "(-> 1 (-> pair))", "(->> pair (->> 1))", "(-> 1 (->> pair))", "(-> 1 (via pair))", "(-> 1 (nest pair))",
+	"(-?> 1 pair)", "(-?> 1 (-> pair))", "(-> 1 (-?> pair))", "(->> pair (-?>> 1))", "(chain 1 pair)" } do
+	count(paired .. "(fn g [c] (if c (values " .. value .. ") nil)) (g true)", 2)
+	check(paired .. "(local (a b) (if true (values " .. value .. ") nil)) (+ a b)", 3)
+end
+-- A nil-safe thread after other operands of values gives every result of its last step, and one
+-- nil where a step stops it. The operands before it are evaluated first, each once.
+local function gives(source, expected)
+	local values = table.pack(evaluate(paired .. source))
+	for i = 1, values.n do
+		values[i] = tostring(values[i])
+	end
+	local got = table.concat(values, " ", 1, values.n)
+	assert(got == expected, ("%s: expected %s, got %s"):format(source, expected, got))
+end
+for _, case in {
+	{ "(-?> 1 pair)", "0 1 2", "0 nil nil" },
+	{ "(-?>> 1 (math.max 0) pair)", "0 1 2", "0 nil nil" },
+	{ "(-> 1 (-?> pair))", "0 1 2", "0 nil nil" },
+	{ "(-?> 1 (-?> pair))", "0 1 2", "0 nil nil" },
+} do
+	for i, value in { case[1], (case[1]:gsub("1", "nil", 1)) } do
+		local expected = case[i + 1]
+		local values = "(values 0 " .. value .. ")"
+		local arity = if i == 1 then expected else "0 nil"
+		gives("(fn g [] " .. values .. ") (g)", arity)
+		gives("(fn g [c] (if c " .. values .. " nil)) (g true)", arity)
+		gives("(local (a b c) " .. values .. ") (values a b c)", expected)
+		gives("(local (a b c) (if true " .. values .. " nil)) (values a b c)", expected)
+		gives("(var (a b c) (values 7 8 9)) (set (a b c) " .. values .. ") (values a b c)", expected)
+		gives("(local (a b c) (pick-values 3 " .. values .. ")) (values a b c)", expected)
+		gives("(local (a b c) (-> 0 (values " .. value .. "))) (values a b c)", expected)
+		if i == 1 then
+			gives("(case " .. values .. " (a b c) (values a b c))", expected)
+		end
+	end
+end
+gives('(var seen "") (fn note [tag: string v: any] (set seen (.. seen tag)) v) '
+	.. '(local (a b c d) (values (note :p :p) (note :q :q) (-?> (note :s 1) pair))) (values a b c d seen)', "p q 1 2 pqs")
+gives('(var seen "") (fn note [tag: string v: any] (set seen (.. seen tag)) v) '
+	.. '(local (a b c) (values (note :p :p) (-?> (note :s nil) pair))) (values a b c seen)', "p nil nil ps")
+gives("(var n 1) (fn bump [x] (set n 9) (values x n)) (local (a b c) (values n (-?> 5 bump))) (values a b c)", "1 5 9")
+gives("(local t {:x 1}) (fn change [x] (set t.x 9) (values x t.x)) (local (a b c) (values t.x (-?> 5 change))) (values a b c)",
+	"1 5 9")
+gives("(local (a b) (accumulate [(a b) (values 1 2) _ v (ipairs [1 2])] (values a (-?> (if (= v 2) nil v) pair)))) (values a b)",
+	"1 nil")
+gives("(local (a b c) (accumulate [(a b c) (values 1 2 3) _ _v (ipairs [1 2])] (values b (-?> a pair)))) (values a b c)",
+	"1 2 2")
+
+-- A set of several targets that takes temporaries keeps them in a do block, so that they do not
+-- add up to Luau's limit of 200 locals
+local many: {string} = {}
+for i = 1, 12 do
+	many[i] = "x" .. i
+end
+local twelve = "(" .. table.concat(many, " ") .. ")"
+for _, case in {
+	{ "(if false (values (pair 1)) 1)", "1 nil nil" },
+	{ "(if true (values (pair 1)) 1)", "1 2 nil" },
+	{ "(when true (values (pair 1)))", "1 2 nil" },
+	{ "(-> true (if (values (pair 1)) 1))", "1 2 nil" },
+	{ "(values 0 (-?> 1 pair))", "0 1 2" },
+	{ "(pick-values 2 (if true (values (pair 1)) 1))", "1 2 nil" },
+	{ "(values 0 (pick-values 2 (if true (values (pair 1)) 1)))", "0 1 2" },
+} do
+	local sets = string.rep("(set " .. twelve .. " " .. case[1] .. ") ", 20)
+	gives("(fn f [] (var " .. twelve .. " (values 0 0)) " .. sets .. "(values x1 x2 x3)) (f)", case[2])
+end
+-- Dotted and indexed targets are read first and once, then the value, then all are assigned
+local targeted = '(var seen "") (fn note [tag: string v: any] (set seen (.. seen tag)) v) (fn four [] (values 1 2 3 4)) '
+	.. "(local t {:a 0 :b {:c 0}}) (local u [0 0]) (fn f [] "
+	.. string.rep("(set (t.a t.b.c (. u (note :i 1)) (. u (note :j 2))) (if (note :v true) (values (four)) 0)) ", 40)
+	.. "(values t.a t.b.c (. u 1) (. u 2) seen)) (f)"
+gives(targeted, "1 2 3 4 " .. string.rep("ijv", 40))
+-- As the last form of a function, the set gives what it gave before
+local last = "(var (a b) (values 0 0)) (fn g [] (set (a b) (if true (values (pair 1)) 0))) "
+gives(last .. "(local n (select :# (g))) (values n a b)", "1 1 2")
+gives((last:gsub("%(fn g %[%]", "(fn g [] -> (values)")) .. "(local n (select :# (g))) (values n a b)", "0 1 2")
+-- A set that takes no temporary of this kind has no block of its own
+assert(not taro.compile("(var (a b) (values 0 0)) (set (a b) (if true 1 2)) a", "set"):find("\ndo\n", 1, true))
+assert(not taro.compile(paired .. "(var (a b) (values 0 0)) (set (a b) (pair 1)) a", "set"):find("\ndo\n", 1, true))
+
+-- One name takes no temporary, so the numbers of the ones that follow do not move
+emits(paired .. "(local (a) (values 0 (-?> 1 pair))) a", "local __taro_tmp1\nlocal __taro_tmp2 = 1\n")
+-- The stop path of a declared result is a plain nil, for Luau to judge
+emits(paired .. "(fn g [n] -> (values number number) (values 0 (-?> n pair))) g", "return 0, nil\n")
+emits(paired .. "(fn g [n] (values 0 (-?> n pair))) g", "return 0, (nil :: any)\n")
+emits(paired .. "(fn g [n] -> (values number number) ((fn [] (values 0 (-?> n pair))))) g", "return 0, (nil :: any)\n")
+
+-- Where one value is wanted, a branch gives the first
+check(two .. "(+ 10 (if true (values (two)) 0))", 11)
+count(two .. "(local a (if true (values (two)) nil)) a", 1)
+emits("(fn g [c x] (if c (values x) nil))", "return (if c then x else nil)")
+emits(two .. "(+ 10 (if true (values (two)) 0))", "(10 + (if true then (two()) else 0))")
 -- Parenthesized loop bindings (#76)
 check("(var s \"\") (each [(i v) (ipairs [:a :b])] (set s (.. s i v))) s", "1a2b")
 check("(var s 0) (each [(i v) (ipairs [1 2 3]) &until (> i 2)] (set s (+ s v))) s", 3)
@@ -685,6 +855,19 @@ do
 		local arity = if body:find("pick-values", 1, true) then 2 else 1
 		local called = if body == "(if x (comment :c) (read))" then "(f false)" else "(f true 3 4)"
 		count(read .. "(fn f [x ...] -> (values ...number) " .. body .. ") " .. called, arity)
+	end
+	-- Where a branch spreads, the form is no one expression, so a bare call beside it keeps every
+	-- result, however the spreading branch is written.
+	local spread = "(fn pair [] -> (values number number) (values 1 2)) (fn f [x y] -> (values ...number) "
+	for _, first in { "(values (pair))", "(values 1 2)", "(-> (pair) values)" } do
+		for _, case in {
+			{ "(if x A y (pair))", "(f false true)" }, { "(if x A y (pair) 0)", "(f false true)" },
+			{ "(if x (if y A) (pair))", "(f false)" }, { "(if x (pair) (when y A))", "(f true)" },
+			{ "(if x (pair) y A)", "(f true)" }, { "(when x (if y A (pair)))", "(f true false)" },
+			{ "(when x A)", "(f true)" }, { "(if x (when y A) y (pair))", "(f false true)" },
+		} do
+			count(spread .. (case[1]:gsub("A", first)) .. ") " .. case[2], 2)
+		end
 	end
 	-- A threading form that is a branch counts as what it expands to, so the code is the same.
 	local define = "(fn pair [] -> (values number number) (values 1 2)) (fn add [a b] (values a b)) "

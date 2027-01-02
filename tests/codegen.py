@@ -152,6 +152,46 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", "--codegen", target).stdout.split(), ["3", "2", "true", "3"])
 
+    def test_values_in_branches(self):
+        target = self.compile("""
+            (fn two [] (values 1 2))
+            (fn pair [x: boolean] (if x (values (two)) (values 0 0)))
+            (fn rest [x: boolean ...: number] -> (values ...number)
+              (if x (values ...) 0))
+            (fn bound [x: boolean]
+              (local (a b) (if x (values (two)) (values 5 6)))
+              (var (c d) (when x (values (two))))
+              (set (c d) (if x (values (two)) (error "no")))
+              (values a b c d))
+            (print (pair true))
+            (print (rest true 3 4))
+            (print (bound true))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", "--codegen", target).stdout.split(), ["1", "2", "3", "4", "1", "2", "1", "2"])
+
+    def test_values_before_a_nil_safe_thread(self):
+        target = self.compile("""
+            (fn pair [x: number] (values x 2))
+            (fn returned [k: number?] (values 0 (-?> k (pair))))
+            (fn bound [k: number?]
+              (local (a b c) (if true (values 0 (-?> k (pair))) nil))
+              (values a b c))
+            (print (returned 1))
+            (print (bound 1))
+            (print (bound nil))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["0", "1", "2"] * 2 + ["0", "nil", "nil"])
+
+    def test_a_stopped_thread_keeps_the_declared_result_checked(self):
+        target = self.compile("""
+            (fn f [n: number?] -> (values number number) (if true (values 0 (-?> n math.abs)) (values 0 0)))
+            (print (f 1))
+        """)
+        result = run("luau-analyze", target, check=False)
+        self.assertIn("Expected this to be 'number', but got 'nil'", result.stdout + result.stderr)
+
     def test_spread_values(self):
         target = self.compile("""
             (fn sum [...: number] -> number
@@ -1070,6 +1110,19 @@ class CodegenTests(unittest.TestCase):
                 expected = [f"{int(line) + lines}:{rest}" for line, rest in (r.split(":", 1) for r in reports)]
                 use = "\n(print f)\n" if "(fn f" in program else ""
                 self.assertEqual(self.check_lines(self.CASE_TYPES + program + use), (1, expected))
+
+    def test_case_with_an_optional_declared_pack(self):
+        target = self.compile("""
+            (fn one [x: number] -> (values number?) (case x 1 2))
+            (fn either [x: number] -> (values (| nil number)) (case x 1 2))
+            (fn both [x: number] -> (values number? string?) (case x 1 (values 1 "a")))
+            (fn rest [x: number] -> (values ...number) (case x 1 2))
+            (fn nothing [x: number] -> (values) (case x 1 (print x)))
+            (print (one 0) (either 0) (one 1))
+            (print (select :# (both 0)) (select :# (rest 0)) (select :# (nothing 0)))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["nil", "nil", "2", "2", "0", "0"])
 
     def test_check_accepts_cases(self):
         # Cases that check has no ground to report, for their values or their types.

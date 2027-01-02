@@ -46,10 +46,16 @@ local function define(text: string, names: {[string]: boolean}, macro: boolean?)
 	end
 end
 
+-- Without the byte order mark that some editors write at the start of a file. Only one, and only
+-- there: anywhere else its bytes are part of the source.
+local function unmarked(source: string): string
+	return if source:sub(1, 3) == "\239\187\191" then source:sub(4) else source
+end
+
 -- With `report`, goes on after an error: a form whose brackets do not match becomes a hole, and the
 -- next form that starts in column 1 is read as usual.
 local function read(source: string, filename: string, report: Report?): {Node}
-	source = source:gsub("\r\n", "\n"):gsub("\r", "\n")
+	source = unmarked(source):gsub("\r\n", "\n"):gsub("\r", "\n")
 	local root: Node = { kind = "list", items = {}, value = "", line = 1, column = 1 }
 	local stack: {Node} = { root }
 	-- Lists opened by a prefix character, closed after their one form.
@@ -492,4 +498,4 @@ local function read(source: string, filename: string, report: Report?): {Node}
 	return root.items
 end
 
-return { read = read, define = define }
+return { read = read, define = define, unmarked = unmarked }

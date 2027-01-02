@@ -40,16 +40,22 @@
   (each [key (pairs t)]
     (table.insert keys key))
   (table.sort keys (fn [a: any b: any] -> boolean
-                     (if (= (type a) (type b))
-                         (< (tostring a) (tostring b))
-                         (< (type a) (type b)))))
+                     (if (~= (type a) (type b)) (< (type a) (type b))
+                         (= (type a) "number") (< (:: a number) (:: b number))
+                         (< (tostring a) (tostring b)))))
   keys)
 
 (fn array? [t: {[any] any}] -> boolean
+  "Whether the keys of t are the whole numbers from 1 to the number of its entries."
   (var count 0)
   (each [_ (pairs t)]
     (set count (+ count 1)))
-  (= count (# t)))
+  ; (# t) is not enough: it can be the number of entries of a table with a gap.
+  (var whole true)
+  (for [i 1 count]
+    (when (= nil (rawget t i))
+      (set whole false)))
+  whole)
 
 (fn view [value: any] -> string
   "Text for a value, in Taro's syntax: strings quoted, tables written out with sorted keys."

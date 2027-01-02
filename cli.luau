@@ -1697,10 +1697,9 @@ if command == "build" then
 			local code = compileScript(input)
 			for _, entry in if Aliases.bindsRequire(code) then {} else Aliases.requires(code) do
 				local required = entry.name
-				-- A relative path may name a module that is beside the output and not yet beside the source.
-				if isMissing((modulePath(input, required)), required)
-					and not ((required:match("^%.%.?/") or required:match("^@self/")) and resolve(out, required))
-				then
+				-- A require may name a module that the output reaches and the source does not, such as one
+				-- beside the output or in its .luaurc.
+				if isMissing((modulePath(input, required)), required) and isMissing((modulePath(out, required)), required) then
 					lose(input, code, entry, "cannot find module " .. required)
 				end
 			end

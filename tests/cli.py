@@ -496,6 +496,13 @@ class MissingModuleTests(unittest.TestCase):
         self.files({"use.luau": 'require("./out")\n'})
         self.assertEqual(self.lune("use").stdout, "42\n")
 
+    def test_build_of_a_file_takes_an_alias_of_the_output(self):
+        self.files({"src/main.taro": "(print (require :@settings))\n",
+                    "dist/.luaurc": '{"aliases":{"settings":"./config"}}\n',
+                    "dist/config.luau": "return 42\n"})
+        self.assertEqual(self.taro("build", "src/main.taro", "-o", "dist/main.luau").returncode, 0)
+        self.assertEqual(self.lune("dist/main").stdout, "42\n")
+
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})
         result = self.taro("check", "--unsaved", "main.taro", input=json.dumps({"new.taro": "1\n"}))

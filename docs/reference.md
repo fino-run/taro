@@ -1138,6 +1138,8 @@ Anywhere else, `(values x)` with one value is just `x`, and `(values a b)` is a 
 
 Declare several results with a type pack: `(fn divmod [a: number b: number] -> (values number number) ...)` gives `: (number, number)`. The last type in a pack or in a function type's arguments can be variadic: `(-> [number ...string] (values ...number))` gives `((number, ...string) -> (...number))`. The empty pack `(values)` is the result of a function that returns nothing: `(-> [number] (values))` gives `((number) -> ())`.
 
+Where a function with a declared pack yields no value, such as one that ends in `each`, `while`, `set` or an `if` without `else`, the compiler returns a `nil` for each type of the pack, not counting a variadic one, and nothing for `(values)`. With two or more types, a call in a branch of such a `when` or `if` keeps every result. A `case` or `match` that no clause matches in a function declared `-> (values)` gives nothing too, and does not raise.
+
 ## Pattern matching
 
 <!-- doctest: (local shape {:kind :circle :r 1}) -->
@@ -1187,9 +1189,9 @@ Luau refines types through the generated tests, so matching `{:kind :circle}` on
     {:kind :rect : w : h} (* w h)))
 ```
 
-With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out. The empty pack `(values)` rules `nil` out.
+With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out.
 
-The name of a type alias rules `nil` out unless it is written with `?`, such as `Found?`.
+The name of a type alias rules `nil` out unless it is written with `?`, such as `Found?`. In a union, `nil` has to come first or last, or the last type end in `?`: `(| number nil string)` still raises.
 
 `taro check` compares the tags in the patterns with the type of the value. A tag is a keyword, a string, `true` or `false`, as the pattern itself or as a field of a record pattern. With `:rct` in place of `:rect` above, it reports:
 
@@ -1233,7 +1235,7 @@ An `or` whose alternatives bind no names compiles to one test, `(x == "a" or x =
   (catch (false err) (print err)))
 ```
 
-The first value that fails to match is matched against the clauses of `(catch pattern body ...)`, which comes last; with no catch clause matching, the result is `nil`. Without `catch`, the result is the value that failed to match, as many values as the failed pattern looks at: one for `x`, two for `(true v)`. Fennel gives back all of them. `match-try` is `case-try` with `match` patterns, which compare against existing locals.
+The first value that fails to match is matched against the clauses of `(catch pattern body ...)`, which comes last; with no catch clause matching, the result is `nil`. Without `catch`, the result is the value that failed to match, as many values as the failed pattern looks at: one for `x`, two for `(true v)`. Fennel gives back all of them. A function declared `-> (values)` gives none of them. `match-try` is `case-try` with `match` patterns, which compare against existing locals.
 
 `case-try` expands to nested `case` forms, each holding a copy of the catch clauses. In a function that returns several values, end the catch clauses with one that always matches, such as `_ (values nil nil)`, so that every branch gives the same number of values under strict `luau-analyze`. `catch` is not reserved outside `case-try`.
 
@@ -1366,7 +1368,7 @@ Some programs that run correctly fail `taro check` because of how Luau infers ty
 | Diagnostic | Source | Fix |
 | --- | --- | --- |
 | `Expected this to be 'string', but got 'nil'` | A function that gives a string in one branch and `nil` in another, such as `(case x :a "one" _ nil)` or a `when` whose body has several forms. Luau takes the first `return` as the result type | Declare the result: `(fn f [x: string] -> string? ...)` |
-| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case`, `match`, `if` or `when` whose branches end in calls of your own functions that return nothing, such as `(case x 1 (say "one") 2 (say "two"))` after `(fn say [x: string] (print x))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return say(...)`. Branches that end in `print`, `warn`, `table.insert`, `table.sort`, `table.clear`, `stdio.write` or an `fs` function that gives nothing pass, unless another branch gives a value. Branches that end in `process.exit` or `error` pass beside any other | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (say "one") 2 (say "two")) nil)`. Where the result is `(values)`, end it with `(values)` instead ([#106](https://github.com/fino-run/taro/issues/106)) |
+| `Expected this to be '()', but got 'nil'` | A function with no declared result type that ends in a `case`, `match`, `if` or `when` whose branches end in calls of your own functions that return nothing, such as `(case x 1 (say "one") 2 (say "two"))` after `(fn say [x: string] (print x))`. Where no branch may run, the function also gets `return nil`, and Luau does not accept that next to the empty result of `return say(...)`. Branches that end in `print`, `warn`, `table.insert`, `table.sort`, `table.clear`, `stdio.write` or an `fs` function that gives nothing pass, unless another branch gives a value. Branches that end in `process.exit` or `error` pass beside any other | End the function with `nil` after the form, so that its branches run as statements: `(fn f [x: number] (case x 1 (say "one") 2 (say "two")) nil)`. Where a function type gives the result `(values)`, as in `(local f: (-> [string] (values)) ...)`, declare it on the function too: `(fn [x: string] -> (values) ...)` ([#106](https://github.com/fino-run/taro/issues/106)) |
 | `Expected this to be 'string', but got 'string?'` | A capture passed to a `string` parameter: one of `string.match` or `string.find`, or the second or a later one of `string.gmatch`, such as `text` in `(each [op text (string.gmatch s "([+-])(%w*)")] (add op text))`. Luau types it as possibly `nil`, whatever the pattern | Where the pattern always gives it, `(or text "")`. Otherwise test the capture itself, `(when text (add op text))`: a test of the position that `string.find` gives first says nothing about it |
 | `Expected this to be 'nil', but got '()'` | A result declared as `nil` for a function that ends in a call that returns nothing, such as `(local push: (-> [number] nil) (fn [x: number] (table.insert items x)))` or `(fn f [x: number] -> nil (print x))` | Declare the empty pack: `(-> [number] (values))`, `(fn f [x: number] -> (values) (print x))`. Or keep `nil` and end the function with `nil` |
 | `Expected the indexer result to be exactly { kind: string, value: number }` | `(table.insert toks {:kind :num :value 1})`, where `toks` is `[Token]` and `Token` is a union of tables with a singleton `kind`. Luau infers `kind: string` for the literal | Give the literal a typed place first: `(local t: Token {:kind :num :value 1})`, or pass it to `(fn push [t: Token] (table.insert toks t))` |

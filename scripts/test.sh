@@ -7,6 +7,7 @@ luau tests/unit.luau
 luau tests/programs/run.luau
 luau tests/programs/mistakes.luau
 "${PYTHON:-python3}" tests/codegen.py
+"${PYTHON:-python3}" tests/cli.py
 lune run cli.luau check tests/lib tasks.taro
 lune run cli.luau test tests/lib
 lune run tests/docs.luau

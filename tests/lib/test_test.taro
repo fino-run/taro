@@ -1,0 +1,43 @@
+; Tests of lib/test.taro, run by `taro test tests/lib`.
+(import-macros {: deftest : testing : assert-eq : assert-is} :@taro/test)
+(local t (require :@taro/test))
+
+(deftest view-gap-at-the-start
+  (assert-eq "{2 \"x\" :a 2}" (t.view {1 nil 2 "x" :a 2})))
+
+(deftest view-number-keys-with-another-key
+  (assert-eq "{2 1 10 2 :a 3}" (t.view {2 1 10 2 :a 3})))
+
+(deftest view-gap-without-other-keys
+  (assert-eq "{2 \"x\"}" (t.view {1 nil 2 "x"}))
+  (assert-eq "{2 1 10 2}" (t.view {2 1 10 2})))
+
+(deftest view-gap-in-the-middle
+  (assert-eq "{1 1 3 3}" (t.view [1 nil 3]))
+  (assert-eq "{1 1 2 2 4 4 :a 0}" (t.view {1 1 2 2 3 nil 4 4 :a 0})))
+
+(deftest view-nested-gaps
+  (assert-eq "[{2 \"x\" :a 2} {:b {2 1 10 2}}]" (t.view [{1 nil 2 "x" :a 2} {:b {2 1 10 2}}]))
+  (assert-eq "{2 {2 {2 true :a 1}}}" (t.view {1 nil 2 {1 nil 2 {1 nil 2 true :a 1}}})))
+
+(deftest view-arrays-and-empty-tables
+  (assert-eq "[1 2 3]" (t.view [1 2 3]))
+  (assert-eq "[\"a\" [] [1]]" (t.view ["a" {} [1]]))
+  (assert-eq "[]" (t.view {}))
+  (local built: [number] [])
+  (for [i 12 1 -1]
+    (tset built i i))
+  (assert-eq "[1 2 3 4 5 6 7 8 9 10 11 12]" (t.view built)))
+
+(deftest view-key-order
+  (testing "numbers by value"
+    (assert-eq "{-.inf 1 -10 2 -2 3 -0.5 4 0 5 0.25 6 2 7 10 8 .inf 9}"
+               (t.view {(- .inf) 1 -10 2 -2 3 -0.5 4 0 5 0.25 6 2 7 10 8 .inf 9})))
+  (testing "other types by name, then by text"
+    (assert-eq "{false 0 true 1 2 2 10 3 :B 4 :a 5 :b 6}"
+               (t.view {:b 6 :a 5 :B 4 10 3 2 2 true 1 false 0}))))
+
+(deftest failure-message-shows-a-gap
+  (local (ok err) (pcall (fn [] (assert-eq [] (:: {1 nil 2 "x" :a 2} any) "rows"))))
+  (assert-is (not ok))
+  (assert-is (string.find (tostring err) "rows: expected [], got {2 \"x\" :a 2}" 1 true) err))

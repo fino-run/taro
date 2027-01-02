@@ -24,6 +24,7 @@ git config core.hooksPath .githooks
 | Path | Contents |
 | --- | --- |
 | `src/reader.luau` | Reader: source text to nodes with line and column |
+| `src/recover.luau` | What the compiler needs to go on after an error, and the errors as one text |
 | `src/types.luau` | Type syntax to [Luau](https://luau.org) type annotations |
 | `src/mcp.luau` | The module that `taro add mcp` writes |
 | `src/openapi.luau` | The modules that `taro add api` writes |
@@ -69,6 +70,7 @@ git config core.hooksPath .githooks
 - Document new forms, options and commands in `docs/reference.md`, and new forms in `docs/fennel.md` when Fennel has a counterpart. `docs/guide.md` is one page for agents and has only what most scripts use: a form goes in when many programs need it, and then something else can go. `tests/docs.luau` checks that each ` ```taro ` or ` ```clojure ` block compiles, that a ` ```luau ` block after one appears in its output, and that each row of a table headed `Taro | Luau` compiles to output containing its Luau, where ` ... ` matches any text. A `<!-- doctest: forms -->` line before a table adds `forms` before each row, and before a code block adds them before the block, for names they need. A name that is not bound is a compile error, so examples bind the names they use.
 - `tests/format.luau` fails on an unformatted file under `examples/`, `bench/`, `lib/` or `tests/lib/`, or an unformatted `tasks.taro`.
 - Generated code must pass `luau-analyze` in `--!strict` mode.
+- An error in `src/taro.luau` raised with `fail` leaves the form that has it out, and the names that the form binds then stand for anything. Use `mistake` where the code around it can still be compiled. `rejects` in `tests/unit.luau` fails when a source with one mistake gives two errors.
 - CI runs on Linux, macOS and Windows.
 
 ## Generated programs
@@ -80,6 +82,7 @@ git config core.hooksPath .githooks
 | `generate.luau` | A program with types for a seed. Names hide each other, and some are names that generated code uses |
 | `interpret.luau` | What a program should give, written from `docs/reference.md` and not from the compiler |
 | `shrink.luau` | Makes a failing program smaller |
+| `mistakes.luau` | Plants mistakes in programs, and checks that the compiler reports each and nothing that only follows from one |
 | `run.luau` | Runs each program as a module and as REPL entries, formats it and reads it again, and checks the lines that errors name |
 
 | Command | Runs |
@@ -87,6 +90,7 @@ git config core.hooksPath .githooks
 | `luau tests/programs/run.luau` | Seeds 1 to 400, as `./scripts/test.sh` does. It takes about 12 seconds and starts no program after 30 |
 | `luau tests/programs/run.luau -a 5000 20000` | 20,000 programs from seed 5000, without a limit |
 | `luau tests/programs/run.luau -a 5123 1` | One program again |
+| `luau tests/programs/mistakes.luau` | Seeds 1 to 150 with mistakes, as `./scripts/test.sh` does, in about 5 seconds. It takes `-a` too |
 | `luau tests/programs/run.luau -a print 1 100` | Nothing. It prints small programs, such as the 400 that `tests/codegen.py` checks with `taro check` |
 
 A failure prints the seed and the smallest program found that fails in the same way. File it with that program, since a change to `generate.luau` changes what a seed gives. A new form goes in `generate.luau` and `interpret.luau`.

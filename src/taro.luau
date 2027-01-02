@@ -4,6 +4,7 @@ local Types = require("./types")
 local Macros = require("./macros")
 local Tags = require("./tags")
 local Signatures = require("./signatures")
+local Recover = require("./recover")
 type Node = Reader.Node
 -- `used` is set when code refers to the name, so case can skip binding unused pattern names.
 -- `signature` is the declared type of a function, and `module` those of a table's functions,
@@ -128,6 +129,8 @@ end
 -- Statement forms that need a function body when they appear inside an expression.
 local blockForms: {[string]: boolean} = {}
 local typeFunctionForms: {[string]: boolean} = { ["type-fn"] = true, ["export-type-fn"] = true }
+-- Forms that also have a meaning in a type.
+local typeForms: {[string]: boolean} = { ["->"] = true, values = true, unquote = true }
 -- Types whose Taro and Luau spellings are the same.
 local plainTypes: {[string]: boolean} = {
 	string = true, number = true, boolean = true, any = true, unknown = true, thread = true, buffer = true,
@@ -143,6 +146,8 @@ local loopKey = "(loop)"
 local inLoop: Binding = { target = "", mutable = false }
 -- Present while compiling a macro body, where quasiquote is available.
 local macroKey = "(macro)"
+-- Present after a definition with an error that does not say what name it is for.
+local anyKey = "(any)"
 -- Present while compiling the body of a function whose declared result type does not allow nil.
 local strictResultKey = "(strict result)"
 -- Present while compiling the body of a function, unless its declared result type is nil or empty.
@@ -363,10 +368,54 @@ local function locate(map: SourceMap, line: number, column: number): (number?, n
 	return nil, nil
 end
 
+-- Stands in Luau for what a form with an error gives, and for a name that it would have bound.
+local holeName = "__taro_hole"
+-- Stands for a name that may also be a macro's.
+local lostName = "__taro_lost"
+local function isFormName(name: string): boolean
+	return special[name] or infix[name] ~= nil
+end
+
+-- Compile a source, and raise its first error. With `recovery`, every error goes there, and what is
+-- returned is not a program.
 local function compileRaw(source: string, filename: string?, options: Options?,
-	session: Macros.Session?, exports: {[string]: Macro}?): (string, Node?)
+	session: Macros.Session?, exports: {[string]: Macro}?, recovery: Recover.Recovery?): (string, Node?)
 	local path = filename or "<input>"
-	local forms = Reader.read(source, path)
+	-- With `recovery`: the unknown names that were reported, the macros that did not compile, and whether
+	-- the macros of a module that did not are missing.
+	local unknown: {[string]: boolean}, lost: {[string]: boolean} = {}, {}
+	local lostModule = false
+	-- The macro called at each position, and what was reported for it.
+	local calls: {[string]: string}, callsReported: {[string]: boolean} = {}, {}
+	local function reportIn(file: string, line: number, column: number, message: string, name: string?)
+		local problems = (recovery :: Recover.Recovery).problems
+		-- A second error at a position is most likely about the same mistake.
+		for _, problem in problems do
+			if problem.line == line and problem.column == column and problem.path == file then
+				return
+			end
+		end
+		if #problems < Recover.most then
+			table.insert(problems, { path = file, line = line, column = column, message = message, name = name })
+		end
+		-- Not every error leaves the form that it is in, so the search ends here and not in `recovering`.
+		if #problems >= Recover.most then
+			error(Recover.reported, 0)
+		end
+	end
+	local function report(at: Node, message: string, name: string?)
+		-- A mistake in a macro shows at each of its calls.
+		local call = calls[at.line .. ":" .. at.column]
+		if call and callsReported[call .. " " .. message] then
+			return
+		elseif call then
+			callsReported[call .. " " .. message] = true
+		end
+		reportIn(path, at.line, at.column, message, name)
+	end
+	local forms = Reader.read(source, path, if recovery then function(line, column, message)
+		reportIn(path, line, column, message)
+	end else nil)
 	-- The REPL session is the entry's; a macro module that it imports has its own names.
 	local entry = if session then nil else options and options.repl
 	local state = session or (entry and entry.session) or Macros.newSession()
@@ -402,7 +451,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- The names of `requires` that the module uses without binding them.
 	local required: {[string]: boolean} = {}
 	-- Macros visible in this file: defined here or imported.
-	local macros: {[string]: Macro} = if not entry then {} elseif preview then table.clone(entry.macros) else entry.macros
+	local macros: {[string]: Macro} = if not entry then {} elseif preview or recovery then table.clone(entry.macros) else entry.macros
 	-- The file's top-level scope. Its `...` has a binding of its own, to tell it from the `...`
 	-- of a function, and `arguments` is the first symbol that uses it.
 	local moduleVarargs: Binding = { target = "...", mutable = false }
@@ -422,12 +471,44 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local bareCall: Node? = nil
 	local statement: (Node, Env, Tail) -> string
 	local comprehension: (Node, Env) -> (string, string)
+	local symbol: (Node, Env) -> string
 	-- Readable Luau names for names that are not Luau identifiers, such as make_xs for
 	-- make-xs. Filled from the whole module before it compiles; see `readableNames`.
 	local readable: {[string]: string} = {}
 
+	-- With `recovery`: how many errors there were when the compiler came to a form.
+	local started: {[Node]: number} = {}
 	local function fail(node: Node, message: string): never
+		if recovery then
+			-- An error in the form that was found before this one may be the reason for it.
+			if not Recover.damaged(node) and #recovery.problems <= (started[node] or math.huge) then
+				report(node, message)
+			end
+			error(Recover.reported, 0)
+		end
 		error(("%s:%d:%d: %s"):format(path, node.line, node.column, message), 0)
+	end
+
+	-- An error that says nothing of the code around it, which is compiled with a name in this place.
+	local function mistake(node: Node, message: string, name: string?): string
+		if not recovery then
+			return fail(node, message)
+		elseif not node.hole then
+			report(node, message, name)
+		end
+		return holeName
+	end
+	local function mistakenName(name: string, node: Node, env: Env, message: string): string
+		if unknown[name] or env[anyKey] then
+			return holeName
+		end
+		unknown[name] = true
+		return mistake(node, message, name)
+	end
+	local function mistakeInType(node: Node, message: string)
+		if not Recover.damaged(node) then
+			report(node, message)
+		end
 	end
 
 	-- A body that first runs the host's step, except in a macro or a type function.
@@ -501,6 +582,127 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- The names that `inferLiterals` has added to the function being compiled. Luau allows a
 	-- function 200 locals, so past a limit the literals stay without types.
 	local inferenceNames = 0
+
+	-- Run `f`. With `recovery`, where it raises an error, report that, and give `otherwise()`.
+	local nested = 0
+	local function recovering<T>(f: () -> T, otherwise: () -> T): T
+		-- Luau allows 200 calls of pcall inside each other.
+		if not recovery or nested >= 100 then
+			return f()
+		end
+		local savedHoist, savedBareCall, savedNames = hoist, bareCall, inferenceNames
+		nested += 1
+		local done, result: any = pcall(f)
+		nested -= 1
+		if done then
+			return result
+		end
+		hoist, bareCall, inferenceNames = savedHoist, savedBareCall, savedNames
+		if result ~= Recover.reported then
+			-- The error of an assert-compile or of a type. Anything else is a fault in going on.
+			local text = tostring(if type(result) == "table" then result.taro else result)
+			local file, line, column, message = text:match("^([^\n]-):(%d+):(%d+): (.*)$")
+			if file and line and column and message then
+				reportIn(file, tonumber(line) :: number, tonumber(column) :: number, message)
+			end
+		end
+		if #recovery.problems >= Recover.most then
+			error(Recover.reported, 0)
+		end
+		return otherwise()
+	end
+
+	-- Run `f`, and keep only the first error in it.
+	local function firstError<T>(f: () -> T): T
+		local problems = (recovery :: Recover.Recovery).problems
+		local before, known = #problems, table.clone(unknown)
+		local value = f()
+		for i = #problems, before + 2, -1 do
+			problems[i] = nil
+		end
+		local first = problems[before + 1]
+		unknown = known
+		if first and first.name then
+			unknown[first.name] = true
+		end
+		return value
+	end
+
+	-- Let `names` stand for anything. Calls of one that may be a macro's are not checked. With `unsure`,
+	-- each may be one, and a name that is bound already stays as it is.
+	local function assume(names: {[string]: boolean}, env: Env, unsure: boolean?)
+		for name, macro in names do
+			if env == top and (globals[name] or requires[name]) then
+				-- Most likely not a name of the code's own, which only setting it would tell.
+				unknown[name] = true
+			elseif not unsure or not env[name] then
+				env[name] = { target = if macro or unsure then lostName else holeName, mutable = true }
+			end
+		end
+	end
+
+	-- Whether a form calls an unknown name, which is then reported. The name may be a form of another
+	-- language, such as (defn f [x] x), so what follows it says nothing.
+	local function unknownCall(node: Node, env: Env): boolean
+		local head = if node.kind == "list" then node.items[1] else nil
+		local name = if head and head.kind == "symbol" and not isFormName(head.value) then head.value:match("^[^.:]+") else nil
+		if not head or not name then
+			return false
+		elseif env[name] and env[name].target == lostName then
+			return true
+		elseif env[head.value] or env[name] or globals[name] or requires[name] then
+			return false
+		end
+		symbol(if head.value:match("^[^:]+:[^:]+$") then rename(head, name) else head, env)
+		return true
+	end
+
+	-- Whether a definition with an error does not say what name it is for, as where the name is missing.
+	local function nameless(node: Node): boolean
+		if not (isForm(node, "local") or isForm(node, "var")) then
+			return false
+		elseif #node.items < 3 then
+			return true
+		end
+		local pattern = node.items[2]
+		local first = if pattern.kind == "list" then pattern.items[1] else pattern
+		return first == nil or first.kind == "string" or first.kind == "number"
+			or (first.kind == "symbol" and (isFormName(first.value) or globals[first.value:match("^[^.:]*") :: string] == true))
+	end
+
+	-- Compile the statement `node` with `f`. With `recovery`, where it has an error, the names it would
+	-- have bound stand for anything in the statements after it.
+	local function recoverStatement(node: Node, env: Env, f: () -> ())
+		if not recovery then
+			f()
+		elseif node.hole then
+			assume(node.hole, env)
+		elseif unknownCall(node, env) then
+			assume(Recover.namesOf(node), env, true)
+		else
+			started[node] = #recovery.problems
+			recovering(function(): any
+				if not Recover.misshapen(node, isFormName) then
+					f()
+					return nil
+				end
+				firstError(function(): any
+					f()
+					return nil
+				end)
+				if #(recovery :: Recover.Recovery).problems > started[node] then
+					assume(Recover.namesOf(node), env, true)
+				end
+				return nil
+			end, function(): any
+				assume(Recover.namesBound(node), env)
+				if nameless(node) then
+					env[anyKey] = inLoop
+				end
+				return nil
+			end)
+		end
+	end
 
 	-- The items of a body, with the forms of each (splice form ...) from items[start] on in its
 	-- place.
@@ -581,7 +783,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		items = spliced(items, start)
 		local lines: {string} = {}
 		local outer = someExit
-		for i = start, #items do
+		local function add(i: number)
 			if open ~= nil and i == #items then
 				someExit = open and not alwaysExits(items[i], env)
 			end
@@ -617,6 +819,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if code ~= "" then
 				table.insert(lines, mark(items[i]) .. code)
 			end
+		end
+		for i = start, #items do
+			recoverStatement(items[i], env, function()
+				add(i)
+			end)
 		end
 		someExit = outer
 		if #lines == 0 and tail == true then
@@ -656,11 +863,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, "expected a binding name")
 		end
 		if special[name] or infix[name] then
-			fail(node, "cannot bind reserved form " .. name)
+			mistake(node, "cannot bind reserved form " .. name)
 		elseif macros[name] then
-			fail(node, "cannot bind " .. name .. "; it is a macro")
+			mistake(node, "cannot bind " .. name .. "; it is a macro")
 		elseif node.quoted and not node.gensym then
-			fail(node, "a macro template binds " .. name .. "; write " .. name
+			mistake(node, "a macro template binds " .. name .. "; write " .. name
 				.. "# for a fresh name, or (sym :" .. name .. ") to bind it on purpose")
 		end
 		-- Reserve this namespace for encoded identifiers and discarded values.
@@ -717,27 +924,33 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- What to write for an unknown name that @taro/core has. The names come from the library's
-	-- source, where the host can read it. Macros and type functions cannot use the library.
+	-- source, read once, where the host can read it. Macros and type functions cannot use the library.
+	local coreNames: {[string]: any}? = nil
 	local function coreHint(name: string, env: Env): string?
 		local readModule = options and options.readModule
 		if not readModule or env[macroKey] or env.types == typeFunctions.types then
 			return nil
 		end
-		local read, names = pcall(function()
-			return Signatures.ofModule(Reader.read(readModule("@taro/core", path)))
-		end)
-		return if read and names[name]
+		local names = coreNames
+		if not names then
+			local read, found = pcall(function()
+				return Signatures.ofModule(Reader.read(readModule("@taro/core", path)))
+			end)
+			names = if read then found else {}
+			coreNames = names
+		end
+		return if names and names[name]
 			then ("it is in @taro/core: (local {: %s} (require :@taro/core))"):format(name)
 			else nil
 	end
 
-	local function symbol(node: Node, env: Env): string
+	function symbol(node: Node, env: Env): string
 		local name = node.value
 		if name:sub(1, 1) == ":" and #name > 1 then
 			return quote(name:sub(2))
 		end
 		if literals[name] then
-			return name
+			return if node.hole then holeName else name
 		end
 		if env[name] then
 			env[name].used = true
@@ -747,19 +960,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return env[name].target
 		end
 		if name == "..." then
-			return fail(node, "... is only available in a function that takes ...")
+			return mistake(node, "... is only available in a function that takes ...")
 		end
 		if name:match("^[^:]+:[^:]+$") then
-			return fail(node, "method reference " .. name .. " must be called")
+			return mistake(node, "method reference " .. name .. " must be called")
 		end
 		local first, rest = name:match("^([^.]+)(.*)$")
 		local free = first ~= nil and not env[first] and requires[first] ~= nil
 		if not first or not rest or not (env[first] or free or globals[first]) then
 			if first and first:match("^[A-Za-z_\128-\255][A-Za-z_0-9?!%-\128-\255]*$") then
 				local hint = unknownHints[first] or coreHint(first, env)
-				return fail(node, "unknown name " .. first .. (if hint then "; " .. hint else ""))
+				return mistakenName(first, node, env, "unknown name " .. first .. (if hint then "; " .. hint else ""))
 			end
-			return fail(node, "invalid or unbound symbol " .. name)
+			return mistake(node, "invalid or unbound symbol " .. name)
 		end
 		if env[first] then
 			env[first].used = true
@@ -771,7 +984,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		while rest ~= "" do
 			local field, tail = rest:match("^%.([A-Za-z_][A-Za-z_0-9%-?!]*)(.*)$")
 			if not field or not tail then
-				return fail(node, "invalid field in " .. name)
+				return mistake(node, "invalid field in " .. name)
 			end
 			result ..= if isIdentifier(field) then "." .. field else "[" .. quote(field) .. "]"
 			rest = tail
@@ -827,7 +1040,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(op, "a function type is written (-> [" .. table.concat(parts, " ") .. "] "
 				.. Types.spell(items[index + 2]) .. ")")
 		end
-		local text = Types.emit(at, path, results)
+		if recovery and (if at.kind == "list" then at.items[1] and special[at.items[1].value] and not typeForms[at.items[1].value]
+			else at.kind == "symbol" and (at.value:match("^[%a_:]") == nil or at.value:sub(-1) == ":")) then
+			-- The type is missing, and this is what comes after it.
+			Types.emit(at, path, results)
+		end
+		local text = Types.emit(at, path, results, if recovery then mistakeInType else nil)
 		if op and not rest and op.kind == "symbol" and (op.value == "|" or op.value == "&") and items[index + 2] then
 			local form = if op.value == "|" then "a union" else "an intersection"
 			fail(op, form .. " is written (" .. op.value .. " " .. Types.spell(at) .. " "
@@ -1591,7 +1809,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local signature = signatureOf(node.items[1], env)
 		local binding = if initial.kind == "symbol" then env[initial.value] else nil
 		if signature and signature.result and not next(signature.generics) and binding and binding.declared then
-			local ok, text = pcall(Types.emit, signature.result, path, true)
+			local ok, text = pcall(Types.emit, signature.result, path, true, nil)
 			return ok and text == binding.declared
 		end
 		return false
@@ -1736,7 +1954,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for at, parameter in given.parameters do
 				local item = wanted.items[at]
 				if item and parameter.type and generics[item.value] and not found[item.value] then
-					local ok, text = pcall(Types.emit, parameter.type, path, false)
+					local ok, text = pcall(Types.emit, parameter.type, path, false, nil)
 					found[item.value] = if ok then { text = text } else nil
 				elseif item and not parameter.type and not parameter.rest then
 					local vector = part.items[if token(part.items[2], "@native") then 3 else 2]
@@ -1792,7 +2010,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for at, item in if form and given and not next(given.generics) then form.items[2].items else {} do
 				local parameter = (given :: Signatures.Signature).parameters[at]
 				if parameter and parameter.type and generics[item.value] and not plainTypes[parameter.type.value] then
-					local ok, text = pcall(Types.emit, parameter.type, path, false)
+					local ok, text = pcall(Types.emit, parameter.type, path, false, nil)
 					fromFunctions[item.value] = if ok then { text = text } else nil
 				end
 			end
@@ -2029,7 +2247,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if not found then
 			return nil, false
 		end
-		local read, forms = pcall(Reader.read, source, file)
+		local read, forms = pcall(Reader.read, source, file, nil)
 		return if read then Signatures.ofModule(forms) else nil, required:sub(1, 6) == "@taro/"
 	end
 
@@ -2057,7 +2275,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- A call without the surrounding parentheses, so it can be a statement or keep every result.
+	local callForm: (Node, Env) -> string
 	local function call(node: Node, env: Env): string
+		if recovery and unknownCall(node, env) then
+			return holeName
+		elseif recovery and Recover.misshapen(node, isFormName) then
+			return firstError(function(): string
+				return callForm(node, env)
+			end)
+		end
+		return callForm(node, env)
+	end
+
+	function callForm(node: Node, env: Env): string
 		local items = node.items
 		local head = items[1]
 		-- The callee, or the object of a method call, then the arguments, in evaluation order.
@@ -3199,9 +3429,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		elseif target.kind == "symbol" and not target.value:find(".", 1, true) then
 			local binding = env[target.value]
 			if not binding then
-				return fail(target, "cannot set unbound name " .. target.value)
+				return mistakenName(target.value, target, env, "cannot set unbound name " .. target.value)
 			elseif not binding.mutable then
-				return fail(target, "cannot set " .. target.value .. "; declare it with var")
+				return mistake(target, "cannot set " .. target.value .. "; declare it with var")
 			end
 			return binding.target
 		elseif target.kind == "symbol" then
@@ -3972,7 +4202,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return if quasi then "__taro_m_qq(" .. tree .. ")" else tree
 	end
 
+	local emitForm: (Node, Env) -> string
 	emit = function(node: Node, env: Env): string
+		if not recovery or #node.items == 0 then
+			return emitForm(node, env)
+		elseif unknownCall(node, env) then
+			return holeName
+		end
+		started[node] = #recovery.problems
+		return recovering(function(): string
+			return if Recover.misshapen(node, isFormName) then firstError(function(): string
+				return emitForm(node, env)
+			end) else emitForm(node, env)
+		end, function(): string
+			return holeName
+		end)
+	end
+
+	function emitForm(node: Node, env: Env): string
 		local items = node.items
 		local bare = bareCall == node
 		bareCall = nil
@@ -4150,7 +4397,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		for user, target in Macros.userNames do
 			env[user] = { target = target, mutable = false }
 		end
-		local code = strip("local " .. table.concat(Macros.order, ", ") .. " = ...\nreturn " .. emit(fnNode, env))
+		local before = if recovery then #recovery.problems else 0
+		local body = emit(fnNode, env)
+		if recovery and (#recovery.problems > before or Recover.damaged(fnNode)) then
+			error(Recover.reported, 0)
+		end
+		-- What macros print was printed by the compile that found the first error.
+		local code = strip("local " .. table.concat(Macros.order, ", ") .. " = ...\n"
+			.. (if recovery then "local print = function(...) end\n" else "") .. "return " .. body)
 		local load = (loadstring :: any) :: ((string, string) -> (((...any) -> ...any)?, string?))?
 		if not load then
 			fail(node, "macros need loadstring, which this Luau host does not provide")
@@ -4236,6 +4490,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			local err: any = result
 			if type(err) == "table" and type(err.taro) == "string" then
 				error(err.taro, 0)
+			elseif err == Recover.reported then
+				error(err, 0)
 			end
 			fail(node, "macros failed: " .. (tostring(err):gsub("^taro%-macro:%d+: ", "")))
 		end
@@ -4260,6 +4516,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 	end
 
+	-- Files of macro modules with errors, which were reported.
+	local brokenModules: {[string]: boolean} = {}
+
 	-- The macros a module path names, compiling the module once per compile.
 	local function macroModule(target: Node): {[string]: Macro}
 		if target.kind ~= "string" and not (target.kind == "symbol" and target.value:match("^:.")) then
@@ -4282,11 +4541,18 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if not imported then
 			imported = {}
 			state.importing[file] = true
-			compileRaw(source, file, options, state, imported)
+			local before = if recovery then #recovery.problems else 0
+			compileRaw(source, file, options, state, imported, recovery)
 			state.importing[file] = nil
 			state.modules[file] = imported
+			if recovery and #recovery.problems > before then
+				brokenModules[file] = true
+			end
 		end
 		assert(imported)
+		if brokenModules[file] then
+			error(Recover.reported, 0)
+		end
 		return imported
 	end
 
@@ -4386,7 +4652,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					text = toNode(text).value
 					state.site = previousSite
 				end
-				local ok, parsed = pcall(Reader.read, if type(text) == "string" then text else "", path)
+				local ok, parsed = pcall(Reader.read, if type(text) == "string" then text else "", path, nil)
 				if not ok or #parsed ~= 1 or parsed[1].kind ~= "number" or parsed[1].value ~= text then
 					fail(node, subject .. " a number form whose value is "
 						.. (if type(text) == "string" then quote(text) else typeof(text)) .. "; expected a number")
@@ -4462,17 +4728,26 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		state.site, state.file = node, path
 		state.expand = function(form: any): Node
 			local ok, result = pcall(completed, form, node, "macro " .. name .. " gave macroexpand")
-			if not ok then
+			if result == Recover.reported then
+				error(result, 0)
+			elseif not ok then
 				-- The macro runs in a pcall that would add its own position to a plain message.
 				local raised: Macros.CompileError = { taro = tostring(result) }
 				error(raised, 0)
 			end
 			return expandForm(result, depth + 1)
 		end
+		local before = if recovery then #recovery.problems else 0
+		if recovery then
+			calls[node.line .. ":" .. node.column] = calls[node.line .. ":" .. node.column] or name
+		end
 		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
 		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
 		if not result[1] then
 			local err: any = result[2]
+			if recovery and (err == Recover.reported or #recovery.problems > before or Recover.damaged(node)) then
+				error(Recover.reported, 0)
+			end
 			if type(err) == "table" and type(err.taro) == "string" then
 				error(err.taro, 0)
 			end
@@ -4500,13 +4775,46 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return scope and scope[head.value] or macros[head.value]
 	end
 
+	-- What is left of a form that has an error: a name for its value, and the names it may define.
+	local function hole(node: Node): Node
+		return { kind = "symbol", value = "nil", items = {}, line = node.line, column = node.column, hole = Recover.namesOf(node) }
+	end
+
+	-- Names that the file has in another place than the head of a form. With an unknown macro module,
+	-- a head that is not one of them may be a macro's.
+	local mentioned: {[string]: boolean} = {}
+	local function mention(node: Node)
+		for i, item in node.items do
+			if i > 1 or node.kind ~= "list" or item.kind ~= "symbol" then
+				Recover.namesOf(item, mentioned)
+			end
+		end
+	end
+
+	-- Whether a form may be a call of a macro that did not compile.
+	local function lostCall(node: Node): boolean
+		local head = if node.kind == "list" then node.items[1] else nil
+		if not head or head.kind ~= "symbol" then
+			return false
+		end
+		local name = head.value
+		local owner = name:match("^([^.]+)%.")
+		return lost[name] or (owner ~= nil and lost[owner])
+			or (lostModule and not (special[name] or infix[name] or mentioned[name:match("^[^.:]+") or name] or mentioned[name]
+				or globals[owner or name] or requires[owner or name] ~= nil))
+	end
+
 	-- Expand macro calls at the head of `node` until it is not one.
 	local function expandHead(node: Node, depth: number): Node
 		local steps = 0
 		local macro = macroFor(node)
 		while macro do
+			if lost[node.items[1].value] then
+				return hole(node)
+			end
 			steps += 1
 			if steps > 1000 or depth > 200 then
+				lost[node.items[1].value] = true
 				fail(node, "macro expansion of " .. node.items[1].value .. " does not terminate")
 			end
 			node = invoke(node, macro, depth)
@@ -4668,9 +4976,23 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return build(2, steps[1])
 	end
 
+	local expandItems: (Node, number) -> Node
 	function expandForm(node: Node, depth: number): Node
+		if not recovery then
+			return expandItems(node, depth)
+		end
+		return recovering(function(): Node
+			return expandItems(node, depth)
+		end, function(): Node
+			return hole(node)
+		end)
+	end
+
+	function expandItems(node: Node, depth: number): Node
 		node = expandHead(node, depth)
-		if isForm(node, "case-try") or isForm(node, "match-try") then
+		if node.hole or lostCall(node) then
+			return hole(node)
+		elseif isForm(node, "case-try") or isForm(node, "match-try") then
 			return expandForm(tryForm(node), depth + 1)
 		elseif isForm(node, "macrodebug") then
 			-- The expansion as source text, for printing or for the REPL to show.
@@ -4735,7 +5057,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local definition: Node? = nil
 	local function expandTop(form: Node, depth: number)
 		local node = expandHead(form, depth)
-		if isForm(node, "splice") then
+		if node.hole or lostCall(node) then
+			table.insert(expanded, hole(node))
+			definition, first = nil, false
+			return
+		elseif isForm(node, "splice") then
 			-- One at a time, so that a macro defined in a splice expands in the forms after it.
 			for i = 2, #node.items do
 				expandTop(node.items[i], depth + 1)
@@ -4764,8 +5090,36 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	for _, form in forms do
 		skipWritten(form)
 	end
+	-- Note the macros that a top-level form with an error would have defined.
+	local function lose(form: Node)
+		if isForm(form, "macro") and form.items[2] then
+			lost[form.items[2].value] = true
+		end
+		for name, macro in Recover.namesOf(form) do
+			lost[name] = lost[name] or ((macro or isForm(form, "macros")) and not isFormName(name))
+		end
+		lostModule = lostModule or isForm(form, "import-macros") or (form.hole ~= nil and form.hole["import-macros"] ~= nil)
+	end
+	for _, form in if recovery then forms else {} do
+		if form.hole then
+			lose(form)
+		elseif not isForm(form, "import-macros") and not isForm(form, "macros") then
+			mention(form)
+		end
+	end
 	for _, form in forms do
-		expandTop(form, 0)
+		recovering(function(): any
+			expandTop(form, 0)
+			return nil
+		end, function(): any
+			definition, first = nil, false
+			if isForm(form, "macro") or isForm(form, "macros") or isForm(form, "import-macros") then
+				lose(form)
+			else
+				table.insert(expanded, hole(form))
+			end
+			return nil
+		end)
 	end
 	if definition and #expanded > 0 then
 		table.insert(expanded, rename(definition.items[1], "nil"))
@@ -4814,6 +5168,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 	end
 	for _, node in expanded do
+		if node.hole then
+			assume(node.hole, typeFunctions)
+		end
 		if (isForm(node, "type-fn") or isForm(node, "export-type-fn")) and node.items[2] then
 			typeFunctions[node.items[2].value] = {
 				target = node.items[2].value, mutable = false, signature = (Signatures.ofFn(node)),
@@ -4830,7 +5187,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 	end
 	local code = body(expanded, 1, top, true, check)
-	if repl then
+	if repl and not recovery then
 		for name, binding in top do
 			if isField(binding.target) then
 				repl.bindings[name] = binding
@@ -4856,25 +5213,38 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	return header .. (if #names > 0 then code else opening(code)) .. "\n", arguments
 end
 
+-- Every error of a source whose compile raised `first`.
+local function everyError(first: string, source: string, filename: string?, options: Options?): string
+	local recovery: Recover.Recovery = { problems = {} }
+	-- Going on after an error can fail in turn, and then the errors up to there are what there is.
+	pcall(function()
+		compileRaw(source, filename, options, nil, nil, recovery)
+	end)
+	return Recover.text(recovery, first) or first
+end
+
 -- Compile Taro source to a Luau module and a map from generated positions to source positions.
+-- Raises every error, each from "file:line:column: " on, separated by line breaks.
 local function compileWithMap(source: string, filename: string?, options: Options?): (string, SourceMap)
 	local repl = options and options.repl
-	if not repl or repl.preview then
-		return strip(compileRaw(source, filename, options))
-	end
-	-- An entry that fails to compile leaves the session's macros as they were.
-	local macros = table.clone(repl.macros)
-	local compiled, code = pcall(function(): string
-		return (compileRaw(source, filename, options))
+	local macros = if repl and not repl.preview then table.clone(repl.macros) else nil
+	local arguments: Node? = nil
+	local compiled, result: any = pcall(function(): string
+		local code
+		code, arguments = compileRaw(source, filename, options)
+		return code
 	end)
-	if not compiled then
+	if compiled then
+		return strip(result, if macros then nil else arguments)
+	end
+	if repl and macros then
+		-- An entry that fails to compile leaves the session's macros as they were.
 		table.clear(repl.macros)
 		for name, macro in macros do
 			repl.macros[name] = macro
 		end
-		error(code, 0)
 	end
-	return strip(code)
+	error(if type(result) == "string" then everyError(result, source, filename, options) else result, 0)
 end
 
 local function compile(source: string, filename: string?, options: Options?): string

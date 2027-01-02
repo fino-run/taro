@@ -1120,7 +1120,10 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 			if now ~= "waits" then
 				-- A thread that is due now may call process.exit first. Lune checks for an exit
 				-- before it runs what task.defer queued.
-				task.defer(coroutine.running())
+				local monitor = coroutine.running()
+				task.defer(function()
+					task.spawn(monitor)
+				end)
 				coroutine.yield()
 				if exiting then
 					return

@@ -19,8 +19,6 @@ type Binding = {
 	signature: Signatures.Signature?, module: {[string]: Signatures.Signature}?,
 	library: boolean?, external: boolean?, settled: ("typed" | "open")?, types: string?,
 	declared: string?, loose: boolean?,
-	-- A type name, which is kept beside the values; see declareTypes.
-	alias: { body: any, parameters: {[string]: boolean}, generic: boolean, allows: boolean? }?,
 }
 type Env = {[string]: Binding}
 -- `readModule` finds the file an `(import-macros :path)` names, relative to the importing file,
@@ -209,132 +207,29 @@ local function isCall(node: Node): boolean
 	return head.kind ~= "symbol" or head.value == ":" or not (special[head.value] or infix[head.value])
 end
 
--- The key of a type name in an environment. No symbol can spell it.
-local function typeKey(name: string): string
-	return "(type) " .. name
+-- Whether the Luau spelling of a result type says that it allows nil.
+local function nilableText(text: string): boolean
+	return text:match("%?$") ~= nil or text == "any" or text == "unknown" or text == "nil"
+		or text:match("|%s*nil%)?$") ~= nil or text:match("^%(?nil%s*|") ~= nil
 end
 
--- Whether a value of the result type `node` can be nil, as far as the file tells for sure. `env`
--- has the aliases that count, with what is known about them so far, and `parameters` those of the
--- alias that `node` is the body of. A type parameter rules nil out whatever is given for it.
-local function allowsNil(node: Node, env: Env, parameters: {[string]: boolean}): boolean
-	local items = node.items
-	if node.kind == "symbol" then
-		local name = node.value
-		if name:match("^:.") then
-			-- A keyword is the type of that string.
-			return false
-		elseif name:sub(-1) == "?" then
-			return true
-		elseif parameters[name] then
-			return false
-		end
-		local binding = env[typeKey(name)]
-		if not binding then
-			return name == "nil" or name == "any" or name == "unknown"
-		end
-		local alias = binding.alias
-		return alias ~= nil and not alias.generic and alias.allows == true
-	elseif node.kind ~= "list" or not items[1] then
-		return false
+-- Whether the declared result `node`, spelled `text` in Luau, allows nil. A pack does where each of
+-- its types does. A variadic type may stand for no value, so it rules nothing out. The empty pack
+-- rules nil out: the nil that a case would give does not check against () (#294). So does a type
+-- parameter T..., which may stand for any values.
+local function allowsNil(node: Node, text: string, path: string): boolean
+	if not isForm(node, "values") then
+		return nilableText(text)
 	end
-	local head = items[1].value
-	if head == "|" or head == "&" then
-		-- A union needs one member that allows nil, an intersection all of them.
-		for i = 2, #items do
-			if allowsNil(items[i], env, parameters) == (head == "|") then
-				return head == "|"
-			end
-		end
-		return head == "&"
-	elseif head == "values" then
-		-- A pack, which rules nil out where one of its types does. A variadic type may stand for
-		-- no value. The empty pack keeps the error: the nil that a case would give does not check
-		-- against () (#294).
-		if #items == 1 then
+	for i = 2, #node.items do
+		local item = node.items[i]
+		if item.kind == "symbol" and item.value:sub(1, 3) == "..." then
+			continue
+		elseif Types.packName(item) or not nilableText(Types.emit(item, path, false, function() end)) then
 			return false
 		end
-		for i = 2, #items do
-			local item = items[i]
-			if not (item.kind == "symbol" and item.value:sub(1, 3) == "...") and not allowsNil(item, env, parameters) then
-				return false
-			end
-		end
-		return true
-	elseif head == "path" and #items == 2 then
-		return allowsNil(items[2], env, parameters)
-	elseif head == "of" and items[2] then
-		local binding = env[typeKey(items[2].value)]
-		local alias = if binding then binding.alias else nil
-		return alias ~= nil and alias.allows == true
 	end
-	return false
-end
-
--- Records the type aliases that a declared result may be judged by: those of the top level, also
--- through a splice there, and whether each allows nil. A name that the file declares again below
--- the top level, as an alias or as a type parameter of a function, rules nil out: which of the
--- two a use stands for is left to Luau. `forms` are the expanded forms of the file.
-local function declareTypes(forms: {Node}, env: Env)
-	local hidden: {[string]: boolean} = {}
-	local function visit(node: Node, top: boolean)
-		local items = node.items
-		local first = 1
-		if (isForm(node, "type-alias") or isForm(node, "export-type")) and #items == 3 then
-			local written = items[2].value
-			local name, list = written:match("^([^<>]+)<([^<>]*)>$")
-			if top then
-				local parameters: {[string]: boolean} = {}
-				for parameter in (list or ""):gmatch("[^,%s%.]+") do
-					parameters[parameter] = true
-				end
-				env[typeKey(name or written)] = {
-					target = "", mutable = false,
-					alias = { body = items[3], parameters = parameters, generic = list ~= nil },
-				}
-			else
-				hidden[name or written] = true
-			end
-			first = 3
-		elseif isForm(node, "fn") then
-			-- The type parameters of a function are written after its name.
-			local named = items[if token(items[2], "@native") then 3 else 2]
-			local list = if named and named.kind == "symbol" then named.value:match("<([^<>]*)>$") else nil
-			for parameter in (list or ""):gmatch("[^,%s%.]+") do
-				hidden[parameter] = true
-			end
-		elseif isForm(node, "comment") then
-			return
-		end
-		local spliced = top and isForm(node, "splice")
-		for i = first, #items do
-			visit(items[i], spliced)
-		end
-	end
-	for _, node in forms do
-		visit(node, true)
-	end
-	for name in hidden do
-		env[typeKey(name)] = { target = "", mutable = false }
-	end
-	-- An alias allows nil where its body does, by the answers of the round before, so the order of
-	-- the aliases changes no answer. A round follows one more alias, and there are no more than
-	-- 100, so a longer chain rules nil out.
-	for _ = 1, 100 do
-		local found: {any} = {}
-		for _, binding in env do
-			local alias = binding.alias
-			if alias and not alias.allows and allowsNil(alias.body, env, alias.parameters) then
-				table.insert(found, alias)
-			end
-		end
-		if #found == 0 then
-			break
-		end
-		for _, alias in found do
-			alias.allows = true
-		end
-	end
+	return #node.items > 1
 end
 
 local deepSimple: (Node) -> boolean
@@ -1657,7 +1552,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			local text = typed(items, start + 1, true)
 			resultType = ": " .. text
 			-- A case that matches nothing returns nil, unless the declared type rules nil out.
-			if not allowsNil(items[start + 1], scope, {}) then
+			if not allowsNil(items[start + 1], text, path) then
 				scope[strictResultKey] = inLoop
 			end
 			if text == "nil" or text == "()" then
@@ -5314,7 +5209,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 	end
-	declareTypes(expanded, top)
 	local code = body(expanded, 1, top, true, check)
 	if repl and not recovery then
 		for name, binding in top do

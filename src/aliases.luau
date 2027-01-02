@@ -4,6 +4,7 @@
 -- copies of the library's modules so that they still find each other in the output of build and
 -- in the files that check analyzes.
 local Paths = require("./paths")
+local Reader = require("./reader")
 
 export type Host = {
 	-- The directory that relative paths start from, itself from the root.
@@ -145,6 +146,7 @@ end
 -- The stem that a relative require names, from the module at `from`.
 local function relativeStem(from: string, required: string): string
 	local directory = Paths.parent(from)
+	required = required:gsub("\\", "/")
 	if required:sub(1, 6) == "@self/" then
 		required = "./" .. required:sub(7)
 	elseif isInit(from) then
@@ -281,6 +283,87 @@ local function selfName(target: string): string
 	return "@self/" .. stem(target)
 end
 
+-- What a quoted literal of Luau holds, without its quotes.
+local function unquoted(text: string): string
+	local escapes: {[string]: string} = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v" }
+	local parts: {string} = {}
+	local at = 1
+	while at <= #text do
+		local ch = text:sub(at, at)
+		if ch ~= "\\" then
+			table.insert(parts, ch)
+			at += 1
+			continue
+		end
+		local digits = text:match("^%d%d?%d?", at + 1)
+		local hex = text:match("^x(%x%x)", at + 1)
+		local code = text:match("^u{(%x+)}", at + 1)
+		local space = text:match("^z%s*", at + 1)
+		if digits then
+			table.insert(parts, string.char(math.min(tonumber(digits) :: number, 255)))
+			at += 1 + #digits
+		elseif hex then
+			table.insert(parts, string.char(tonumber(hex, 16) :: number))
+			at += 4
+		elseif code then
+			table.insert(parts, utf8.char(tonumber(code, 16) :: number))
+			at += 4 + #code
+		elseif space then
+			at += 1 + #space
+		else
+			local after = text:sub(at + 1, at + 1)
+			table.insert(parts, escapes[after] or after)
+			at += 2
+		end
+	end
+	return table.concat(parts)
+end
+
+-- The forms in whose clauses a list such as (require e) can be a pattern that binds both names.
+local patternForms: {[string]: boolean} = {
+	case = true, match = true, ["case-try"] = true, ["match-try"] = true, catch = true, where = true, ["or"] = true,
+}
+
+-- Whether Taro source uses the name require for more than calls: as a local, a parameter, a loop
+-- variable or a pattern, after which a call of it may be no require. Read from the source, not the
+-- Luau: a binding writes the name somewhere other than at the head of a call. Any other use of the
+-- name counts too, so that a module is reported on only where every require is a call.
+local function bindsRequire(source: string, filename: string): boolean
+	local function used(node: any, pattern: boolean): boolean
+		if node.kind == "symbol" then
+			-- A parameter with a type is read with its colon.
+			return node.value == "require" or node.value == "require:"
+		end
+		local items = node.items
+		local first = 1
+		local head: string? = if node.kind == "list" and items[1] and items[1].kind == "symbol" then items[1].value else nil
+		if head == "require" then
+			local argument = items[2]
+			if #items ~= 2 or (pattern and argument.kind == "symbol" and argument.value:sub(1, 1) ~= ":") then
+				return true
+			end
+			first = 2
+		elseif (head == "pcall" or head == "xpcall") and items[2] and items[2].kind == "symbol"
+			and items[2].value == "require" then
+			first = 3
+		end
+		for at = first, #items do
+			local binds = node.kind ~= "list" or patternForms[head or ""] == true
+				or ((head == "local" or head == "var") and at == 2)
+			if used(items[at], binds) then
+				return true
+			end
+		end
+		return false
+	end
+	for _, form in Reader.read(source, filename) do
+		if used(form, false) then
+			return true
+		end
+	end
+	return false
+end
+
 export type Require = { name: string, first: number, last: number }
 
 -- The module names that Luau code requires, as literals: require("x"), with either quote,
@@ -327,12 +410,14 @@ local function requires(code: string): {Require}
 			at += #word
 			if word == "require" and before ~= "." and before ~= ":" then
 				-- The whole argument, as opposed to ("a" .. b).
-				local argument = code:match("^%s*%(%s*%b\"\"%s*%)", at) or code:match("^%s*%(%s*%b''%s*%)", at)
-					or code:match('^%s*%b""', at) or code:match("^%s*%b''", at)
-				if argument and not argument:find("\\", 1, true) then
-					local first = at + #(argument:match("^[^\"']*") :: string)
-					local name = argument:match("[\"'](.*)[\"']") :: string
-					table.insert(found, { name = name, first = first, last = first + #name + 1 })
+				local opening = code:match("^%s*%(%s*", at)
+				local first = at + #(opening or code:match("^%s*", at) :: string)
+				local quote = code:sub(first, first)
+				if quote == '"' or quote == "'" then
+					local last = quotedEnd(first)
+					if last <= #code and (not opening or code:match("^%s*%)", last + 1)) then
+						table.insert(found, { name = unquoted(code:sub(first + 1, last - 1)), first = first, last = last })
+					end
 				end
 			end
 		elseif ch == "." then
@@ -347,4 +432,4 @@ local function requires(code: string): {Require}
 	return found
 end
 
-return { finder = finder, place = place, requires = requires, selfName = selfName, isInit = isInit }
+return { finder = finder, place = place, requires = requires, bindsRequire = bindsRequire, selfName = selfName, isInit = isInit, relativeStem = relativeStem }

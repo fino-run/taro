@@ -686,6 +686,37 @@ do
 		local called = if body == "(if x (comment :c) (read))" then "(f false)" else "(f true 3 4)"
 		count(read .. "(fn f [x ...] -> (values ...number) " .. body .. ") " .. called, arity)
 	end
+	-- A threading form that is a branch counts as what it expands to, so the code is the same.
+	local define = "(fn pair [] -> (values number number) (values 1 2)) (fn add [a b] (values a b)) "
+	count(define .. "(fn f [x y] -> (values ...number?) (when x (-> y (if 42)))) (f true false)", 0)
+	count(define .. "(fn f [x] -> (values ...number) (when x (-> (pair) values))) (f true)", 2)
+	count(define .. "(fn f [x ...] -> (values ...number) (when x (-> ...))) (f true 1 2)", 1)
+	count(define .. "(fn f [x ...] -> (values ...number) (when x (->> ...))) (f true)", 1)
+	local spellings = {
+		{ "(-> y (if 42))", "(if y 42)" }, { "(->> 42 (if y))", "(if y 42)" }, { "(-> y)", "y" },
+		{ "(-> (pair) values)", "(values (pair))" }, { "(-> (pair) (values))", "(values (pair))" },
+		{ "(-> (pair) (-> values))", "(values (pair))" }, { "(-> (-> (pair) values))", "(values (pair))" },
+		{ "(-> 1 (values 2))", "(values 1 2)" }, { "(-> ...)", "..." }, { "(->> ...)", "..." },
+		{ "(-> (pair))", "(pair)" }, { "(->> 2 (add 1))", "(add 1 2)" }, { "(-> :c (comment))", "(comment :c)" },
+		{ "(-> y (when (pair)))", "(when y (pair))" }, { "(-> (if y 1))", "(if y 1)" },
+		{ "(-> y (if (-> (pair) values)))", "(if y (values (pair)))" },
+		{ "(-> y (if (-> ...) (-> (pair))))", "(if y ... (pair))" },
+		{ "(-> 2 (pick-values (pair)))", "(pick-values 2 (pair))" },
+	}
+	for _, pack in { "(values)", "(values number? number?)", "(values ...number?)" } do
+		for _, wrapper in { "(when x %s)", "(if x %s)", "(if x %s 0)", "(if (not x) 0 %s)", "(if x (if y %s) 0)",
+			"(if x (if y %s 0))", "(if x (when y %s))", "(if x %s (pair))", "(when x (do %s))",
+			"(if x (let [z 1] %s))", "(case x true %s _ 0)" } do
+			for _, spelled in spellings do
+				local function compiled(form)
+					local source = define .. "(fn f [x y ...] -> " .. pack .. " " .. wrapper:format(form) .. ") f"
+					return taro.compile(source, "case.taro")
+				end
+				assert(compiled(spelled[1]) == compiled(spelled[2]),
+					pack .. " " .. wrapper:format(spelled[1]) .. " is not compiled as " .. spelled[2])
+			end
+		end
+	end
 	-- A variadic type is not counted, and what case-try gives back is a value of it.
 	count("(fn f [x: number] -> (values ...number) (when (> x 9) x)) (f 1)", 0)
 	count("(fn f [x: number] -> (values number? ...string) (when (> x 9) x)) (f 1)", 1)

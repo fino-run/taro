@@ -327,6 +327,35 @@ local function addedReturn(declared: Node?): string?
 	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
 end
 
+-- A when or an if, with each threading form that is the value of a branch replaced by what it
+-- expands to, at every level and also in a nested when or if, so that it is judged and compiled
+-- as the expansion is. `node` itself where no branch has one.
+local function unthreaded(node: Node, expand: (Node) -> Node): Node
+	while isForm(node, "->") or isForm(node, "->>") do
+		node = expand(node)
+	end
+	local isWhen = isForm(node, "when")
+	if not isWhen and not isForm(node, "if") then
+		return node
+	end
+	local items: {Node}? = nil
+	for i = 3, #node.items do
+		if i == #node.items or (not isWhen and i % 2 == 1) then
+			local branch = unthreaded(node.items[i], expand)
+			if branch ~= node.items[i] then
+				items = items or table.clone(node.items)
+				assert(items)[i] = branch
+			end
+		end
+	end
+	if not items then
+		return node
+	end
+	local copy = table.clone(node)
+	copy.items = items
+	return copy
+end
+
 -- Whether a form can yield no value as a Luau expression: a comment, a when, or an if without
 -- else or with such a form in a branch.
 local function lacksValue(node: Node): boolean
@@ -346,8 +375,8 @@ local function lacksValue(node: Node): boolean
 	return false
 end
 
--- `node` kept to one value where it can give more as a statement: a call, a threading form or
--- "...". Any other form is given back.
+-- `node` kept to one value where it can give more as a statement: a call or "...". Any other
+-- form is given back.
 local function oneValue(node: Node): Node
 	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
 		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
@@ -356,7 +385,7 @@ local function oneValue(node: Node): Node
 	if node.kind == "symbol" and node.value == "..." then
 		-- pick-values keeps a call to one value as it is, but not "...".
 		kept = made("list", "", { made("symbol", "values", {}), node })
-	elseif not (isCall(node) or isForm(node, "->") or isForm(node, "->>")) then
+	elseif not isCall(node) then
 		return node
 	end
 	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), kept })
@@ -4076,6 +4105,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- runs as statements, so that the compiler writes the result that it adds (#294, #299). With
 		-- (values), every tail if does, since a Luau if expression has a value.
 		local added = if tail == true then env[addedKey] else nil
+		if added and (op == "if" or op == "when") then
+			-- A branch that is a threading form counts as what it expands to.
+			node = unthreaded(node, threaded)
+		end
 		if added and (op == "when" and #node.items == 3 or op == "if" and #node.items >= 3)
 			and (added.declared == "()" or lacksValue(node)) then
 			local copy = table.clone(node)

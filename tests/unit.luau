@@ -732,6 +732,39 @@ gives("(local (a b) (accumulate [(a b) (values 1 2) _ v (ipairs [1 2])] (values 
 gives("(local (a b c) (accumulate [(a b c) (values 1 2 3) _ _v (ipairs [1 2])] (values b (-?> a pair)))) (values a b c)",
 	"1 2 2")
 
+-- A set of several targets that takes temporaries keeps them in a do block, so that they do not
+-- add up to Luau's limit of 200 locals
+local many: {string} = {}
+for i = 1, 12 do
+	many[i] = "x" .. i
+end
+local twelve = "(" .. table.concat(many, " ") .. ")"
+for _, case in {
+	{ "(if false (values (pair 1)) 1)", "1 nil nil" },
+	{ "(if true (values (pair 1)) 1)", "1 2 nil" },
+	{ "(when true (values (pair 1)))", "1 2 nil" },
+	{ "(-> true (if (values (pair 1)) 1))", "1 2 nil" },
+	{ "(values 0 (-?> 1 pair))", "0 1 2" },
+	{ "(pick-values 2 (if true (values (pair 1)) 1))", "1 2 nil" },
+	{ "(values 0 (pick-values 2 (if true (values (pair 1)) 1)))", "0 1 2" },
+} do
+	local sets = string.rep("(set " .. twelve .. " " .. case[1] .. ") ", 20)
+	gives("(fn f [] (var " .. twelve .. " (values 0 0)) " .. sets .. "(values x1 x2 x3)) (f)", case[2])
+end
+-- Dotted and indexed targets are read first and once, then the value, then all are assigned
+local targeted = '(var seen "") (fn note [tag: string v: any] (set seen (.. seen tag)) v) (fn four [] (values 1 2 3 4)) '
+	.. "(local t {:a 0 :b {:c 0}}) (local u [0 0]) (fn f [] "
+	.. string.rep("(set (t.a t.b.c (. u (note :i 1)) (. u (note :j 2))) (if (note :v true) (values (four)) 0)) ", 40)
+	.. "(values t.a t.b.c (. u 1) (. u 2) seen)) (f)"
+gives(targeted, "1 2 3 4 " .. string.rep("ijv", 40))
+-- As the last form of a function, the set gives what it gave before
+local last = "(var (a b) (values 0 0)) (fn g [] (set (a b) (if true (values (pair 1)) 0))) "
+gives(last .. "(local n (select :# (g))) (values n a b)", "1 1 2")
+gives((last:gsub("%(fn g %[%]", "(fn g [] -> (values)")) .. "(local n (select :# (g))) (values n a b)", "0 1 2")
+-- A set that takes no temporary of this kind has no block of its own
+assert(not taro.compile("(var (a b) (values 0 0)) (set (a b) (if true 1 2)) a", "set"):find("\ndo\n", 1, true))
+assert(not taro.compile(paired .. "(var (a b) (values 0 0)) (set (a b) (pair 1)) a", "set"):find("\ndo\n", 1, true))
+
 -- One name takes no temporary, so the numbers of the ones that follow do not move
 emits(paired .. "(local (a) (values 0 (-?> 1 pair))) a", "local __taro_tmp1\nlocal __taro_tmp2 = 1\n")
 -- The stop path of a declared result is a plain nil, for Luau to judge

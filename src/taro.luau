@@ -335,6 +335,33 @@ local function lastNilSafe(node: Node, expand: (Node) -> Node): Node?
 	return nil
 end
 
+-- The form that several values of `node` come through, where only statements that assign a
+-- temporary for each keep them all: an if, a when or a thread that spreads, or values with a
+-- nil-safe thread after other operands. Nil for any other node.
+local function throughTemporaries(node: Node, expand: (Node) -> Node): Node?
+	while isForm(node, "values") and #node.items == 2 or isForm(node, "->") or isForm(node, "->>") do
+		node = if isForm(node, "values") then node.items[2] else expand(node)
+	end
+	if (isForm(node, "if") or isForm(node, "when") or isThreading(node)) and spreads(node, expand)
+		or lastNilSafe(node, expand) then
+		return node
+	end
+	return nil
+end
+
+-- Whether the value of several targets is compiled through such temporaries. pick-values passes
+-- the number of values on to its operand, also where it is the last operand of values.
+local function takesTemporaries(node: Node, expand: (Node) -> Node): boolean
+	if throughTemporaries(node, expand) then
+		return true
+	end
+	while isForm(node, "->") or isForm(node, "->>") or isForm(node, "values") and #node.items > 1 do
+		node = if isForm(node, "values") then node.items[#node.items] else expand(node)
+	end
+	return isForm(node, "pick-values") and #node.items == 3 and (tonumber(node.items[2].value) or 0) > 1
+		and takesTemporaries(node.items[3], expand)
+end
+
 local function withPrelude(prelude: {string}, code: string): string
 	if #prelude == 0 then
 		return code
@@ -2631,13 +2658,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- them. With it, an if or when with values in a branch runs as statements, which assign a
 	-- temporary for each.
 	function multiValue(node: Node, env: Env, wanted: (number | Node)?): string
-		local inner = node
-		while wanted and (isForm(inner, "values") and #inner.items == 2 or isForm(inner, "->") or isForm(inner, "->>")) do
-			inner = if isForm(inner, "values") then inner.items[2] else threaded(inner)
-		end
+		local inner = if wanted then throughTemporaries(node, threaded) else nil
 		local buffer = hoist
-		if wanted and buffer and ((isForm(inner, "if") or isForm(inner, "when") or isThreading(inner))
-			and spreads(inner, threaded) or lastNilSafe(inner, threaded)) then
+		if wanted and buffer and inner then
 			local count = 0
 			if type(wanted) == "number" then
 				count = wanted
@@ -3725,7 +3748,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(codes, target.code)
 		end
 		table.move(prelude, 1, #prelude, #saves + 1, saves)
-		return withPrelude(saves, statementText(table.concat(codes, ", ") .. " = " .. value))
+		local code = withPrelude(saves, statementText(table.concat(codes, ", ") .. " = " .. value))
+		-- A set binds no name, so the temporaries for several targets can end with it (#306).
+		return if #targetNodes > 1 and takesTemporaries(items[3], threaded) then block("do", code) else code
 	end
 
 	-- The binding vector without a trailing `&until condition`, and that condition.

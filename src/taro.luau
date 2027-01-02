@@ -319,6 +319,10 @@ local function givesSeveral(node: Node, expand: (Node) -> Node): boolean
 	return isCall(node)
 end
 
+-- A step of -?> or -?>> that calls a macro is expanded before the value that it gets exists, and is
+-- then (__taro_threaded name expansion), where name stands for that value.
+local expandedStep = "__taro_threaded"
+
 local function isThreading(node: Node): boolean
 	return isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>")
 end
@@ -1943,6 +1947,32 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	-- The call `step` with `value` inserted as its first argument, or its last when `last`.
 	local function threadStep(step: Node, value: Node, last: boolean): Node
+		if isForm(step, expandedStep) then
+			local name = step.items[2].value
+		-- `node` with `value` in place of `name`, also where a field or method of it is named.
+		local function standIn(node: Node): Node
+			if node.kind == "symbol" then
+				local rest = node.value:sub(#name + 1)
+				if node.value:sub(1, #name) ~= name or (rest ~= "" and not rest:match("^[.:]")) then
+					return node
+				elseif rest == "" then
+					return value
+				end
+				local member = table.clone(value)
+				member.value ..= rest
+				return member
+			elseif #node.items == 0 then
+				return node
+			end
+			local copy = table.clone(node)
+			copy.items = {}
+			for i, item in node.items do
+				copy.items[i] = standIn(item)
+			end
+			return copy
+		end
+			return standIn(step.items[3])
+		end
 		local head = if step.kind == "list" then step.items[1] else step
 		if not head then
 			return fail(step, "empty threading step")
@@ -1971,7 +2001,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local value: Node = items[2]
 		for i = 3, #items do
-			value = threadStep(items[i], value, op == "->>" or op == "-?>>")
+			if i == #items and (op == "-?>" or op == "-?>>") and isForm(items[i], expandedStep) then
+				-- The last step gets one value, held by a name, also where that is all it gives.
+				value = items[i].items[3]
+			else
+				value = threadStep(items[i], value, op == "->>" or op == "-?>>")
+			end
 		end
 		return value
 	end
@@ -5222,14 +5257,60 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local name = head.value
 		local owner = name:match("^([^.]+)%.")
 		return lost[name] or (owner ~= nil and lost[owner])
-			or (lostModule and not (special[name] or infix[name] or mentioned[name:match("^[^.:]+") or name] or mentioned[name]
+			or (lostModule and name ~= expandedStep and not (special[name] or infix[name] or mentioned[name:match("^[^.:]+") or name] or mentioned[name]
 				or globals[owner or name] or requires[owner or name] ~= nil))
 	end
 
-	-- Expand macro calls at the head of `node` until it is not one.
+	-- Whether a step of a threading form calls a macro, as a list or as the name alone.
+	local threadMacros = {}
+	function threadMacros.step(step: Node): boolean
+		local head = if step.kind == "list" then step.items[1] else step
+		if not head or head.kind ~= "symbol" then
+			return false
+		end
+		return (head.scope and head.scope[head.value] or macros[head.value]) ~= nil
+	end
+
+	-- The place of the last step that calls a macro.
+	function threadMacros.last(node: Node): number?
+		for i = #node.items, 3, -1 do
+			if threadMacros.step(node.items[i]) then
+				return i
+			end
+		end
+		return nil
+	end
+
+	-- A -> or ->> with the steps up to `last` written as the nested calls that they stand for.
+	-- The steps after it are left as they are.
+	function threadMacros.nested(node: Node, last: number): Node
+		local first = table.clone(node)
+		first.items = table.move(node.items, 1, last, 1, {})
+		local value = threaded(first)
+		if last == #node.items then
+			return value
+		end
+		local rest = table.clone(node)
+		rest.items = { node.items[1], value }
+		table.move(node.items, last + 1, #node.items, 3, rest.items)
+		return rest
+	end
+
+	-- Expand macro calls at the head of `node` until it is not one. Where a step of a -> or ->>
+	-- calls a macro, the nested calls come first, so that the macro gets the value.
 	local function expandHead(node: Node, depth: number): Node
 		local steps = 0
-		local macro = macroFor(node)
+		local function head(): Macro?
+			while isForm(node, "->") or isForm(node, "->>") do
+				local last = threadMacros.last(node)
+				if not last then
+					break
+				end
+				node = threadMacros.nested(node, last)
+			end
+			return macroFor(node)
+		end
+		local macro = head()
 		while macro do
 			if lost[node.items[1].value] then
 				return hole(node)
@@ -5240,7 +5321,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(node, "macro expansion of " .. node.items[1].value .. " does not terminate")
 			end
 			node = invoke(node, macro, depth)
-			macro = macroFor(node)
+			macro = head()
 		end
 		return node
 	end
@@ -5398,6 +5479,28 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return build(2, steps[1])
 	end
 
+	-- A -?> or -?>> step that calls a macro is expanded with a fresh name for the value it will get.
+	function threadMacros.nilSafe(node: Node, depth: number): Node
+		local last = node.items[1].value == "-?>>"
+		local copy = table.clone(node)
+		copy.items = {}
+		for i, item in node.items do
+			if i < 3 or not threadMacros.step(item) then
+				copy.items[i] = expandForm(item, depth + 1)
+				continue
+			end
+			local function made(kind: "list" | "symbol", value: string, parts: {Node}): Node
+				return { kind = kind, value = value, items = parts, line = item.line, column = item.column }
+			end
+			state.gensyms += 1
+			local name = made("symbol", "__taro_g" .. state.gensyms .. "_step", {})
+			name.gensym = true
+			local expansion = expandForm(threadStep(item, name, last), depth + 1)
+			copy.items[i] = made("list", "", { made("symbol", expandedStep, {}), name, expansion })
+		end
+		return copy
+	end
+
 	local expandItems: (Node, number) -> Node
 	function expandForm(node: Node, depth: number): Node
 		if not recovery then
@@ -5450,6 +5553,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return node
 		elseif isForm(node, "quasiquote") then
 			return expandTemplate(node, depth)
+		elseif (isForm(node, "-?>") or isForm(node, "-?>>")) and threadMacros.last(node) then
+			return threadMacros.nilSafe(node, depth)
 		elseif #node.items > 0 then
 			local copy = table.clone(node)
 			copy.items = {}

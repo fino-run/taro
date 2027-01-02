@@ -450,6 +450,20 @@ class CodegenTests(unittest.TestCase):
         run("luau-analyze", target)
         self.assertEqual(run("luau", "--codegen", target).stdout.split(),
                          ["7", "nil", "nil", "#007", "x,y", "8", "nil"])
+        # A macro step gets a value that is narrowed as for any other step (#340).
+        target = self.compile("""
+            (type-alias Inner {:b number})
+            (type-alias Outer {:a (| Inner nil)})
+            (macro field [t k] `(. ,t ,k))
+            (macro double [x] `(+ ,x ,x))
+            (fn find [x: (| Outer nil)] -> number?
+              (-?> x (field :a) (field :b) double))
+            (fn size [n: number?] -> number
+              (if (-?>> n (math.max 1) double) 1 (-> 2 double (+ 1))))
+            (print (find {:a {:b 7}}) (find nil) (size nil) (size 3))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", "--codegen", target.name, cwd=target.parent).stdout, "14\tnil\t5\t1\n")
 
     def test_hash_functions(self):
         # A typed slot gives a hash function's arguments their types (#38).

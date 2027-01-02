@@ -1527,6 +1527,15 @@ return print((make_Point(1, 2)).x)
 
 At the top level its forms can be anything that the file can hold there, including `macro`, `import-macros` and another `splice`, and a macro that one form defines expands in the forms after it. In the body of `fn`, `let`, `do`, `when`, `while`, `for` or `each`, names bound in the `splice` stay bound for the rest of the body, unlike those in a `do`. In both, the last form gives the value when the `splice` comes last, and `(splice)` stands for nothing. Where one form is expected, such as an argument, the value of a `local`, an `if` branch or a `case` clause, `splice` is a compile error; write `do` there. `splice` is a reserved form, so a function or local of that name needs another, such as `splice-items`.
 
+**In a threading form.** A macro as a step of `->`, `->>`, `-?>` or `-?>>` gets the threaded value as an argument, as in a direct call, and is then expanded:
+
+```clojure
+(macro minus [x y] `(- ,x ,y))
+(print (-> 5 (minus 3)) (->> 5 (minus 3)))
+```
+
+This prints `2` and `-2`. In `->` and `->>` the argument is the form that the steps before it make: in `(-> x (f a) (m b))`, `m` gets `(f x a)`, and a macro that uses its argument twice evaluates it twice. In `-?>` and `-?>>` it is a name for the value of the step before, which is evaluated once. `macrodebug` shows such a step as `(__taro_threaded name expansion)`, where `name` stands for that value.
+
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 
 **Positions.** Forms built by a macro, with a template, a helper or as a table, carry the position of the macro call, and arguments keep their own, so compile errors and `check` diagnostics point at the call or at the argument.

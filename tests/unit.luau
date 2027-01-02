@@ -669,6 +669,23 @@ do
 	assert(not ok and tostring(err):find("no case matched", 1, true), tostring(err))
 	count("(fn f [] -> number (fn g [] " .. none .. " (case 0 1 nil)) (g) 1) (f)", 1)
 	count("(fn f [] " .. two .. " (fn g [] (when false 1)) (g)) (local a (f)) a", 1)
+	-- A comment yields no value, also as a branch.
+	for _, body in { "(if x (comment :c) (error :e))", "(if (not x) (error :e) (comment :c))", "(when x (comment :c))",
+		"(if x (comment :c))", "(if x (if x (comment :c)) (error :e))", "(when x (if x (comment :c) (error :e)))",
+		"(if x (do (comment :c)) (error :e))" } do
+		count("(fn f [x] " .. none .. " " .. body .. ") (f true)", 0)
+		count("(fn f [x] " .. two .. " " .. body .. ") (f true)", 2)
+		count("(fn f [x] -> (values ...number) " .. body .. ") (f true)", 0)
+	end
+	-- Where a branch can lack a value, a variadic pack still takes one value from each other branch.
+	local read = "(fn read [] -> (values number number) (values 1 2)) (local t {:read read}) "
+	for _, body in { "(if x (read) 0)", "(if x (read))", "(when x (read))", "(if x (if x (read)) (read))",
+		"(if x (comment :c) (read))", "(if (not x) (comment :c) (t.read))", "(if x (pick-values 2 (read)) 0)",
+		"(if x ...)", "(when x ...)" } do
+		local arity = if body:find("pick-values", 1, true) then 2 else 1
+		local called = if body == "(if x (comment :c) (read))" then "(f false)" else "(f true 3 4)"
+		count(read .. "(fn f [x ...] -> (values ...number) " .. body .. ") " .. called, arity)
+	end
 	-- A variadic type is not counted, and what case-try gives back is a value of it.
 	count("(fn f [x: number] -> (values ...number) (when (> x 9) x)) (f 1)", 0)
 	count("(fn f [x: number] -> (values number? ...string) (when (> x 9) x)) (f 1)", 1)

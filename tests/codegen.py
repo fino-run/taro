@@ -828,6 +828,11 @@ class CodegenTests(unittest.TestCase):
             (fn thread [x: number?] -> (values number? string?) (-?> x (outer)))
             (fn many [x: number] -> (values ...number) (when (> x 1) (values x x)))
             (fn mixed [x: number] -> (values number? ...string) (when (> x 1) (values 1 "a")))
+            (fn pair [] -> (values number number) (values 1 2))
+            (fn one-each [x: boolean] -> (values ...number) (if x (pair) 0))
+            (fn one-or-none [x: boolean] -> (values ...number) (when x (pair)))
+            (fn quiet [x: boolean] -> (values number? string?) (if x (comment :quiet) (values 1 "a")))
+            (print (select :# (one-each true)) (select :# (one-or-none true)) (select :# (quiet true)))
             (local t {})
             (fn t:method [x: number] -> (values) (when (> x 1) (print x)))
             (local anon (fn [x: number] -> (values) (for [i 1 x] (table.insert seen i))))
@@ -839,7 +844,8 @@ class CodegenTests(unittest.TestCase):
         """)
         run("luau-analyze", target)
         self.assertEqual(
-            run("luau", target).stdout.split(), ["0", "0", "0", "0", "b", "0", "0", "0", "2", "2", "2", "2", "0", "1"])
+            run("luau", target).stdout.split(),
+            ["1", "1", "2", "0", "0", "0", "0", "b", "0", "0", "0", "2", "2", "2", "2", "0", "1"])
         # Only mixed, whose pack has one fixed type, takes one nil.
         self.assertEqual(target.read_text().count("return nil\n"), 1)
 

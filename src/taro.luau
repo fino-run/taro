@@ -327,10 +327,11 @@ local function addedReturn(declared: Node?): string?
 	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
 end
 
--- Whether a form is a when, or an if without else in any of its branches.
-local function lacksElse(node: Node): boolean
+-- Whether a form can yield no value as a Luau expression: a comment, a when, or an if without
+-- else or with such a form in a branch.
+local function lacksValue(node: Node): boolean
 	local items = node.items
-	if isForm(node, "when") then
+	if isForm(node, "when") or isForm(node, "comment") then
 		return true
 	elseif not isForm(node, "if") then
 		return false
@@ -338,11 +339,27 @@ local function lacksElse(node: Node): boolean
 		return true
 	end
 	for i = 3, #items do
-		if (i % 2 == 1 or i == #items) and lacksElse(items[i]) then
+		if (i % 2 == 1 or i == #items) and lacksValue(items[i]) then
 			return true
 		end
 	end
 	return false
+end
+
+-- `node` kept to one value where it can give more as a statement: a call, a threading form or
+-- "...". Any other form is given back.
+local function oneValue(node: Node): Node
+	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
+		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
+	end
+	local kept = node
+	if node.kind == "symbol" and node.value == "..." then
+		-- pick-values keeps a call to one value as it is, but not "...".
+		kept = made("list", "", { made("symbol", "values", {}), node })
+	elseif not (isCall(node) or isForm(node, "->") or isForm(node, "->>")) then
+		return node
+	end
+	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), kept })
 end
 
 -- Whether a node is what case-try without catch gives back: the values that failed to match.
@@ -4055,14 +4072,27 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			noteTail(node, env)
 		end
 
-		-- Where a function declares no results or several, a tail when, and an if without else, run
-		-- as statements, so that the compiler writes the result that it adds (#294, #299).
+		-- Where a function declares no results or several, a tail when or if that can lack a value
+		-- runs as statements, so that the compiler writes the result that it adds (#294, #299). With
+		-- (values), every tail if does, since a Luau if expression has a value.
 		local added = if tail == true then env[addedKey] else nil
-		if added and (op == "when" and #node.items == 3 or op == "if" and #node.items >= 3 and (added.target == "return" or lacksElse(node))) then
-			local branch = table.clone(node)
-			branch.items = { rename(node.items[1], "do"), node.items[3] }
+		if added and (op == "when" and #node.items == 3 or op == "if" and #node.items >= 3)
+			and (added.declared == "()" or lacksValue(node)) then
 			local copy = table.clone(node)
 			copy.items = table.clone(node.items)
+			-- A variadic pack takes every value of a call, so where the form would be a Luau
+			-- expression, with one value from each branch, each branch still gives one.
+			if added.target == "return" and added.declared ~= "()"
+				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) then
+				for i = 3, #node.items do
+					if i % 2 == 1 or i == #node.items then
+						copy.items[i] = oneValue(node.items[i])
+					end
+				end
+			end
+			-- A do in the first branch keeps the form from being an expression.
+			local branch = table.clone(node)
+			branch.items = { rename(node.items[1], "do"), copy.items[3] }
 			copy.items[3] = branch
 			node = copy
 		end

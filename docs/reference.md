@@ -1138,7 +1138,7 @@ Anywhere else, `(values x)` with one value is just `x`, and `(values a b)` is a 
 
 Declare several results with a type pack: `(fn divmod [a: number b: number] -> (values number number) ...)` gives `: (number, number)`. The last type in a pack or in a function type's arguments can be variadic: `(-> [number ...string] (values ...number))` gives `((number, ...string) -> (...number))`. The empty pack `(values)` is the result of a function that returns nothing: `(-> [number] (values))` gives `((number) -> ())`.
 
-Where a function with a declared pack yields no value, such as one that ends in `each`, `while`, `set` or an `if` without `else`, the compiler returns a `nil` for each type of the pack, not counting a variadic one, and nothing for `(values)`. A `case` or `match` that no clause matches in a function declared `-> (values)` gives nothing too, and does not raise.
+Where a function with a declared pack yields no value, such as one that ends in `each`, `while`, `set` or an `if` without `else`, the compiler returns a `nil` for each type of the pack, not counting a variadic one, and nothing for `(values)`. With two or more types, a call in a branch of such a `when` or `if` keeps every result. A `case` or `match` that no clause matches in a function declared `-> (values)` gives nothing too, and does not raise.
 
 ## Pattern matching
 

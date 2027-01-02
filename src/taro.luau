@@ -1781,9 +1781,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return name
 	end
 
-	local multiValue: (Node, Env) -> string
+	local multiValue: (Node, Env, (number | Node)?) -> string
 	local noValues: (Node, Env) -> string?
-	local boundValues: (Node, Env, number | Node) -> string
 
 	-- The last argument of a call and the last item of an array keep every value of a call, of
 	-- (values ...) or of (pick-values n ...), as in Luau. Elsewhere, and for any other form, an
@@ -2456,7 +2455,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not hoist then
 				return pickCall(node, env)
 			end
-			local value = boundValues(node.items[3], env, pickCount(node))
+			local value = multiValue(node.items[3], env, pickCount(node))
 			local names: {string} = {}
 			for i = 1, pickCount(node) do
 				names[i] = temporary()
@@ -2499,7 +2498,41 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Every value of an expression: (values a b) gives "a, b", a call keeps all its results.
-	function multiValue(node: Node, env: Env): string
+	-- `wanted` is the number of names or targets that take the values, or the (a b ...) that binds
+	-- them. With it, an if or when with values in a branch runs as statements, which assign a
+	-- temporary for each.
+	function multiValue(node: Node, env: Env, wanted: (number | Node)?): string
+		local inner = node
+		while isForm(inner, "values") and #inner.items == 2 do
+			inner = inner.items[2]
+		end
+		local buffer = hoist
+		if wanted and buffer and (isForm(inner, "if") or isForm(inner, "when")) and spreads(inner) then
+			local names: {string} = {}
+			if type(wanted) == "number" then
+				for i = 1, wanted do
+					names[i] = temporary()
+				end
+			else
+				local i = 1
+				while i <= #wanted.items do
+					local _, _, nextIndex = bindingEntry(wanted.items, i)
+					table.insert(names, temporary())
+					i = nextIndex
+				end
+			end
+			if #names > 1 then
+				local targets = table.concat(names, ", ")
+				local scope = table.clone(env)
+				scope[loopKey] = nil -- as for any statement form in an expression
+				local prelude, code = capture(function()
+					return statement(inner, scope, targets)
+				end)
+				table.insert(buffer, "local " .. targets)
+				table.insert(buffer, withPrelude(prelude, code))
+				return mark(node) .. targets
+			end
+		end
 		if not isForm(node, "values") then
 			return rawExpression(node, env)
 		end
@@ -2509,42 +2542,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return if i == last then noValues(item, env) or rawExpression(item, env) else emit(item, env)
 		end)
 		return table.concat(parts, ", ")
-	end
-
-	-- The values of `node` for `wanted` names or targets: their number, or the (a b ...) that binds
-	-- them. An if or when with values in a branch runs as statements, which assign a temporary for
-	-- each.
-	function boundValues(node: Node, env: Env, wanted: number | Node): string
-		local count = 0
-		if type(wanted) == "number" then
-			count = wanted
-		else
-			local i = 1
-			while i <= #wanted.items do
-				local _, _, nextIndex = bindingEntry(wanted.items, i)
-				count, i = count + 1, nextIndex
-			end
-		end
-		while isForm(node, "values") and #node.items == 2 and spreads(node.items[2]) do
-			node = node.items[2]
-		end
-		local buffer = hoist
-		if not (buffer and count > 1 and (isForm(node, "if") or isForm(node, "when")) and spreads(node)) then
-			return multiValue(node, env)
-		end
-		local names: {string} = {}
-		for i = 1, count do
-			names[i] = temporary()
-		end
-		local targets = table.concat(names, ", ")
-		local scope = table.clone(env)
-		scope[loopKey] = nil -- as for any statement form in an expression
-		local prelude, code = capture(function()
-			return statement(node, scope, targets)
-		end)
-		table.insert(buffer, "local " .. targets)
-		table.insert(buffer, withPrelude(prelude, code))
-		return mark(node) .. targets
 	end
 
 	-- Bind (a b ...) to every value of `value`. Items may be names, `_` or patterns.
@@ -2609,7 +2606,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return fail(node, "let expects a value for each binding")
 			end
 			if pattern.kind == "list" then
-				multiBind(pattern, boundValues(bindings.items[valueAt], scope, pattern), scope, false, lines)
+				multiBind(pattern, multiValue(bindings.items[valueAt], scope, pattern), scope, false, lines)
 			else
 				local value = bindings.items[valueAt]
 				local known = annotation ~= "" or settled(value, scope)
@@ -3112,7 +3109,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for i = 1, count do
 				values[i] = temporary()
 			end
-			local value = if count > 1 then boundValues(subject, env, count) else emit(subject, env)
+			local value = if count > 1 then multiValue(subject, env, count) else emit(subject, env)
 			table.insert(setup, "local " .. table.concat(values, ", ") .. " = " .. (if value == "" then "nil" else value))
 			if check and doubtful(value) then
 				for _, target in values do
@@ -3560,7 +3557,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 		local prelude, value = capture(function()
-			return if multiple then boundValues(items[3], env, #targetNodes) else emit(items[3], env)
+			return if multiple then multiValue(items[3], env, #targetNodes) else emit(items[3], env)
 		end)
 		if multiple and value == "" then
 			fail(items[3], "set expects at least one value")
@@ -3827,7 +3824,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not init then
 				fail(spec, op .. " expects an initial value")
 			end
-			local initCode = if several then boundValues(init, env, #ids) else emit(init, env)
+			local initCode = if several then multiValue(init, env, #ids) else emit(init, env)
 			if initCode == "" then -- (values)
 				fail(init, op .. " expects an initial value")
 			end
@@ -4107,7 +4104,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local lines: {string} = {}
 			if pattern.kind == "list" then
-				multiBind(pattern, boundValues(node.items[valueAt], env, pattern), env, op == "var", lines)
+				multiBind(pattern, multiValue(node.items[valueAt], env, pattern), env, op == "var", lines)
 			else
 				local value = node.items[valueAt]
 				local known = annotation ~= "" or settled(value, env)

@@ -152,6 +152,10 @@ local anyKey = "(any)"
 local strictResultKey = "(strict result)"
 -- Present while compiling the body of a function, unless its declared result type is nil or empty.
 local resultKey = "(result)"
+-- Present while compiling the body of a function whose declared result is a pack without one fixed
+-- type; its target is the statement that the compiler writes where it adds the result, and its
+-- declared type is "()" for the empty pack.
+local addedKey = "(added result)"
 
 local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
@@ -205,6 +209,51 @@ local function isCall(node: Node): boolean
 		return false
 	end
 	return head.kind ~= "symbol" or head.value == ":" or not (special[head.value] or infix[head.value])
+end
+
+-- The statement that gives the result that the compiler adds to a function that declares
+-- `declared`: a nil for each fixed type of a pack, so none for (values). Nil for a single type,
+-- and for a pack with one fixed type, which take one nil.
+local function addedReturn(declared: Node?): string?
+	if not declared or not isForm(declared, "values") then
+		return nil
+	end
+	local nils: {string} = {}
+	for i = 2, #declared.items do
+		local item = declared.items[i]
+		if not (item.kind == "symbol" and (item.value:sub(1, 3) == "..." or Types.packName(item))) then
+			table.insert(nils, "nil")
+		end
+	end
+	if #nils == 1 then
+		return nil
+	end
+	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
+end
+
+-- Whether a form is a when, or an if without else in any of its branches.
+local function lacksElse(node: Node): boolean
+	local items = node.items
+	if isForm(node, "when") then
+		return true
+	elseif not isForm(node, "if") then
+		return false
+	elseif #items % 2 == 1 then
+		return true
+	end
+	for i = 3, #items do
+		if (i % 2 == 1 or i == #items) and lacksElse(items[i]) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Whether a node is what case-try without catch gives back: the values that failed to match.
+local function passesThrough(node: Node): boolean
+	local first = if isForm(node, "values") then node.items[2] else node
+	return first ~= nil and first.kind == "symbol" and first.gensym == true
+		and first.value:match("^__taro_g%d+_unmatched$") ~= nil
 end
 
 local deepSimple: (Node) -> boolean
@@ -827,7 +876,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		someExit = outer
 		if #lines == 0 and tail == true then
-			return "return nil"
+			local added = env[addedKey]
+			return if added then added.target else "return nil"
 		end
 		return table.concat(lines, "\n")
 	end
@@ -1559,7 +1609,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(prelude, reportLine(Tags.noteName, { quote(("%s %s is a parameter of its own here, not the type of %s; write %s: %s")
 				:format(reportPosition(name), name.value, parameter, parameter, name.value)) }))
 		end
+		local declared = if token(items[index + 1], "->") then items[index + 2] else nil
+		local added = addedReturn(declared)
+		local empty = declared and added == "return" and #declared.items == 1
+		scope[addedKey] = if added then { target = added, mutable = false, declared = if empty then "()" else nil } else nil
+		-- (values) does not rule out nil: a case that matches nothing gives no results.
+		if empty then
+			scope[strictResultKey] = nil
+		end
 		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
+		if added == "return" then
+			-- The end of the function returns without it.
+			inner = if inner == "return" then "" else (inner:gsub("\nreturn$", ""))
+		end
 		inferenceNames, tailPrints, tailGives = outerNames, outerPrints, outerGives
 		doubted, compared = outerDoubted, outerCompared
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
@@ -2601,7 +2663,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local code = chain(2, emit(items[2], env))
 		local hasElse = #items % 2 == 0
-		return if tail == true and not hasElse then code .. "\nreturn nil" else code
+		local added = env[addedKey]
+		return if tail == true and not hasElse then code .. "\n" .. (if added then added.target else "return nil") else code
 	end
 
 	type CaseBinding = { name: Node, path: string }
@@ -3377,7 +3440,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		-- The tests narrow the value, so a type taken from it is named before them.
 		local rest: string? = nil
-		if unmatched and not named and tail == true and not exhaustive and not env[strictResultKey] then
+		local added = env[addedKey]
+		if unmatched and not named and tail == true and not exhaustive and not env[strictResultKey] and not added then
 			checks += 1
 			rest = "__taro_rest" .. checks
 			table.insert(lines, "type " .. rest .. " = " .. unmatched)
@@ -3414,6 +3478,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- Luau does not check that clauses cover a union, so where the declared result type
 			-- rules out nil, a value that no clause matches is an error instead (#44).
 			table.insert(lines, if env[strictResultKey] then 'error("no case matched")'
+				elseif added then added.target
 				elseif named then "return " .. values[1]
 				elseif rest then "return (nil :: any) :: " .. rest
 				else "return nil")
@@ -3881,7 +3946,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		table.insert(lines, block("if " .. tested .. " ~= nil then", step(3, first)))
 		if tail == true then
-			table.insert(lines, "return nil")
+			local added = env[addedKey]
+			table.insert(lines, if added then added.target else "return nil")
 		end
 		return table.concat(lines, "\n")
 	end
@@ -3976,7 +4042,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	statement = function(node: Node, env: Env, tail: Tail): string
 		local function finish(code: string, value: string): string
 			if tail == true then
-				return code .. "\nreturn " .. value
+				local added = env[addedKey]
+				return code .. "\n" .. (if value == "nil" and added then added.target else "return " .. value)
 			elseif type(tail) == "string" and value ~= "nil" then
 				return code .. "\n" .. assign(tail, value)
 			end
@@ -3986,6 +4053,18 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local declared = if op == "fn" then fnName(node) else nil
 		if tail == true and not givesBranch[op] then
 			noteTail(node, env)
+		end
+
+		-- Where a function declares no results or several, a tail when, and an if without else, run
+		-- as statements, so that the compiler writes the result that it adds (#294, #299).
+		local added = if tail == true then env[addedKey] else nil
+		if added and (op == "when" and #node.items == 3 or op == "if" and #node.items >= 3 and (added.target == "return" or lacksElse(node))) then
+			local branch = table.clone(node)
+			branch.items = { rename(node.items[1], "do"), node.items[3] }
+			local copy = table.clone(node)
+			copy.items = table.clone(node.items)
+			copy.items[3] = branch
+			node = copy
 		end
 
 		if typeFunctionForms[op] then
@@ -4104,7 +4183,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return statement(form, env, tail)
 		elseif op == "comment" then
 			-- No code; the value is nil.
-			return if tail == true then "return nil" else ""
+			local written = env[addedKey]
+			return if tail ~= true then "" elseif written then written.target else "return nil"
 		elseif op == "set" then
 			return finish(setStatement(node, env), "nil")
 		elseif op == "->" or op == "->>" then
@@ -4140,6 +4220,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return statement(pickForm(node, false), env, tail)
 			end
 			return statement(pickForm(node, true), env, tail)
+		elseif added and added.declared == "()" and passesThrough(node) then
+			-- A function that declares no results gives none where a step fails to match.
+			return "return"
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
 			return if values == "" then "return" else "return " .. values

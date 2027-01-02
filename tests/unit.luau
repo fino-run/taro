@@ -632,6 +632,37 @@ rejects("(pick-values n (f))", "pick-values expects a non-negative integer liter
 rejects("(pick-values 1.5 (f))", "pick-values expects a non-negative integer literal and an expression")
 rejects("(pick-values 1)", "pick-values expects a non-negative integer literal and an expression")
 rejects("(local pick-values 1)", "cannot bind reserved form pick-values")
+-- The compiler adds as many nils as the declared pack has types, and none for (values) (#294, #299)
+do
+	local none = "-> (values)"
+	local two = "-> (values number? string?)"
+	for _, body in { "(each [_ v (ipairs [x])] v)", "(while (> n 9) (set n 0))", "(for [i 1 0] i)", "(local y x)",
+		"(when (> x 9) nil)", "(if (> x 9) nil)", "(-?> (if (> x 9) x) (tostring))",
+		"(comment :c)", "" } do
+		count("(fn f [x: number] " .. none .. " (var n x) " .. body .. ") (f 1)", 0)
+		count("(fn f [x: number] " .. two .. " (var n x) " .. body .. ") (f 1)", 2)
+	end
+	for _, source in {
+		"(case x 9 nil)", "(match x 9 nil)",
+		"(match-try x 1 2 2 nil)", "(case-try x 1 (values true 2) (true 3) nil)", "(case-try x 9 nil (catch 8 nil))",
+		"(case x 9 nil) (local y 1)", "(case x y (if (> y 9) nil))", "(if (> x 9) nil (> x 0) (values) nil)",
+	} do
+		count("(fn f [x: number] " .. none .. " " .. source .. ") (f 3)", 0)
+	end
+	-- An inner function has its own declared result.
+	local raises = "(fn f [] " .. none .. " (fn g [] -> number (case 0 1 2)) (g)) (f)"
+	local ok, err = pcall(evaluate, raises)
+	assert(not ok and tostring(err):find("no case matched", 1, true), tostring(err))
+	count("(fn f [] -> number (fn g [] " .. none .. " (case 0 1 nil)) (g) 1) (f)", 1)
+	count("(fn f [] " .. two .. " (fn g [] (when false 1)) (g)) (local a (f)) a", 1)
+	-- A variadic type is not counted, and what case-try gives back is a value of it.
+	count("(fn f [x: number] -> (values ...number) (when (> x 9) x)) (f 1)", 0)
+	count("(fn f [x: number] -> (values number? ...string) (when (> x 9) x)) (f 1)", 1)
+	count("(fn f [x: number] -> (values ...number) (match-try x 1 2)) (f 3)", 1)
+	emits("(fn f [x] -> number? (while x (g)))", "end\n\treturn nil")
+	emits("(fn f [x] -> (values) (when x (g)))", "if x then\n\t\treturn g()\n\tend\nend")
+end
+
 -- Parenthesized loop bindings (#76)
 check("(var s \"\") (each [(i v) (ipairs [:a :b])] (set s (.. s i v))) s", "1a2b")
 check("(var s 0) (each [(i v) (ipairs [1 2 3]) &until (> i 2)] (set s (+ s v))) s", 3)

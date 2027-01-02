@@ -48,13 +48,21 @@ class CliTests(unittest.TestCase):
     def taro(self, *args, input=None):
         return self.lune(CLI, *args, input=input)
 
+    def run_mode(self, mode, program):
+        """Runs a program in one of the ways that taro runs one."""
+        if mode == "file":
+            return self.taro(self.write("main.taro", program))
+        if mode == "-e":
+            return self.taro("-e", program)
+        if mode == "standard input":
+            return self.taro("-", input=program)
+        self.write("tasks.taro", f'; tasks.taro\n(task :go "Go"\n{program}\nnil)\n')
+        return self.taro("task", "--quiet", "go")
+
     def modes(self, program):
         """Runs a program in each way that taro runs one."""
-        yield "file", self.taro(self.write("main.taro", program))
-        yield "-e", self.taro("-e", program)
-        yield "standard input", self.taro("-", input=program)
-        self.write("tasks.taro", f'; tasks.taro\n(task :go "Go"\n{program}\nnil)\n')
-        yield "task", self.taro("task", "--quiet", "go")
+        for mode in ["file", "-e", "standard input", "task"]:
+            yield mode, self.run_mode(mode, program)
 
     def test_pending_work_runs(self):
         for mode, result in self.modes(PENDING):
@@ -207,16 +215,16 @@ class CliTests(unittest.TestCase):
         return program, asked, release
 
     def test_timeout_that_is_not_caught_ends_at_once(self):
-        program, asked, release = self.late_server()
-        program += '(use (fn [client] (client.call-tool :late)))'
-        for mode, result in self.modes(program):
-            if mode in ("file", "task"):
-                with self.subTest(mode=mode):
-                    self.assertTrue(asked.is_set())
-                    # The server has not answered, and does not until the test ends.
-                    self.assertFalse(release.is_set())
-                    self.assertIn("did not answer in 3 seconds", result.stderr)
-                    self.assertEqual(result.returncode, 1)
+        for mode in ["file", "task"]:
+            with self.subTest(mode=mode):
+                # A server for each run, so that each has to have called the tool itself.
+                program, asked, release = self.late_server()
+                result = self.run_mode(mode, program + '(use (fn [client] (client.call-tool :late)))')
+                self.assertTrue(asked.is_set())
+                # The server has not answered, and does not until the test ends.
+                self.assertFalse(release.is_set())
+                self.assertIn("did not answer in 3 seconds", result.stderr)
+                self.assertEqual(result.returncode, 1)
 
     def test_caught_timeout_is_reported_before_the_server_answers(self):
         program, asked, release = self.late_server()
@@ -232,6 +240,8 @@ class CliTests(unittest.TestCase):
             try:
                 self.assertIn("did not answer in 3 seconds", child.stdout.readline())
                 self.assertEqual(child.stdout.readline(), "end of file\n")
+                # The tool call timed out, not the request before it.
+                self.assertTrue(asked.is_set())
                 # The request that timed out is still pending.
                 with self.assertRaises(subprocess.TimeoutExpired):
                     child.wait(timeout=1)

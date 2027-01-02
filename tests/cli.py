@@ -1,9 +1,12 @@
 """Checks of how the taro command runs a program and ends."""
 
 from pathlib import Path
+import http.server
+import json
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -15,8 +18,9 @@ CLI = str(ROOT / "cli.luau")
 
 # Prints "end of file", then what two pending threads print. A form that ends a program can follow.
 PENDING = """(local t (require :@lune/task))
-(t.delay 0.2 (fn [] (print "later")))
-(t.spawn (fn [] (t.wait 0.05) (print "spawned, woke")))
+(var woke false)
+(t.delay 0.05 (fn [] (while (not woke) (t.wait 0.01)) (print "later")))
+(t.spawn (fn [] (t.wait 0.05) (print "spawned, woke") (set woke true)))
 (print "end of file")
 """
 PRINTED = ["end of file", "spawned, woke", "later"]
@@ -68,9 +72,13 @@ class CliTests(unittest.TestCase):
     def test_pending_work_of_the_tasks_file_and_of_a_dependency(self):
         self.write("tasks.taro", """; tasks.taro
 (local t (require :@lune/task))
-(t.delay 0.2 (fn [] (print "from the file")))
-(task :first "First" (t.delay 0.1 (fn [] (print "from first"))))
-(task :second {:depends [:first]} "Second" (print "second"))
+(var ran false)
+(var printed false)
+(t.spawn (fn [] (while (not printed) (t.wait 0.01)) (print "from the file")))
+(task :first "First"
+  (t.spawn (fn [] (while (not ran) (t.wait 0.01)) (print "from first") (set printed true)))
+  nil)
+(task :second {:depends [:first]} "Second" (print "second") (set ran true))
 """)
         result = self.taro("task", "--quiet", "second")
         self.assertEqual(result.stdout.splitlines(), ["second", "from first", "from the file"])
@@ -120,14 +128,12 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(result.returncode, built.returncode)
 
     def test_server_answers(self):
-        self.write("server.taro", """(local t (require :@lune/task))
-(net.serve (assert (tonumber ...))
+        self.write("server.taro", """(var server nil)
+(set server (net.serve (assert (tonumber ...))
   (fn [request]
     (when (= request.path "/stop")
-      (t.delay 0.2 (fn [] (process.exit 0))))
-    (.. "hello " request.path)))
-; Ends the server if the test cannot.
-(t.delay 120 (fn [] (process.exit 2)))
+      (server.stop))
+    (.. "hello " request.path))))
 """)
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
@@ -158,6 +164,95 @@ class CliTests(unittest.TestCase):
                 if server.poll() is None:
                     server.kill()
                     server.wait()
+
+    def late_server(self):
+        """An MCP server over HTTP that holds each call of a tool until the test releases it."""
+        asked, release = threading.Event(), threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(handler):
+                message = json.loads(handler.rfile.read(int(handler.headers["content-length"])))
+                if message["method"] == "server/discover":
+                    result = {"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {}}
+                else:
+                    asked.set()
+                    release.wait(600)
+                    result = {"content": [{"type": "text", "text": "late"}]}
+                body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode()
+                try:
+                    handler.send_response(200)
+                    handler.send_header("Content-Type", "application/json")
+                    handler.send_header("Content-Length", str(len(body)))
+                    handler.end_headers()
+                    handler.wfile.write(body)
+                except ConnectionError:
+                    pass  # The program has ended.
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        # Cleanups run from the last one.
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/mcp"
+        program = f"""(local mcp (require :@taro/mcp))
+(fn use [f: any] (mcp.with-client {{:url "{url}" :timeout 3}} f))
+"""
+        return program, asked, release
+
+    def test_timeout_that_is_not_caught_ends_at_once(self):
+        program, asked, release = self.late_server()
+        program += '(use (fn [client] (client.call-tool :late)))'
+        for mode, result in self.modes(program):
+            if mode in ("file", "task"):
+                with self.subTest(mode=mode):
+                    self.assertTrue(asked.is_set())
+                    # The server has not answered, and does not until the test ends.
+                    self.assertFalse(release.is_set())
+                    self.assertIn("did not answer in 3 seconds", result.stderr)
+                    self.assertEqual(result.returncode, 1)
+
+    def test_caught_timeout_is_reported_before_the_server_answers(self):
+        program, asked, release = self.late_server()
+        self.write("late.taro", program + """(use (fn [client] (print (pcall client.call-tool :late))))
+(print "end of file")
+""")
+        with open(self.directory / "errors", "w+") as errors:
+            child = subprocess.Popen(["lune", "run", CLI, "late.taro"], cwd=self.directory, text=True,
+                                     stdout=subprocess.PIPE, stderr=errors)
+            # Ends the reads below if the lines do not come.
+            watchdog = threading.Timer(120, child.kill)
+            watchdog.start()
+            try:
+                self.assertIn("did not answer in 3 seconds", child.stdout.readline())
+                self.assertEqual(child.stdout.readline(), "end of file\n")
+                # The request that timed out is still pending.
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    child.wait(timeout=1)
+                release.set()
+                self.assertEqual(child.wait(timeout=60), 0)
+            finally:
+                watchdog.cancel()
+                child.kill()
+                child.wait()
+                child.stdout.close()
+
+    def test_process_exit_after_a_caught_timeout_ends_at_once(self):
+        program, asked, release = self.late_server()
+        self.write("late.taro", program + """(use (fn [client] (print (pcall client.call-tool :late))))
+(process.exit 3)
+""")
+        result = self.taro("late.taro")
+        self.assertTrue(asked.is_set())
+        self.assertFalse(release.is_set())
+        self.assertIn("did not answer in 3 seconds", result.stdout)
+        self.assertEqual(result.returncode, 3)
 
     def test_other_commands_end_at_once(self):
         self.write("a_test.taro", FOREVER + "(print \"loaded\")\n"

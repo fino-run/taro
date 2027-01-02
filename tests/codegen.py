@@ -3459,7 +3459,7 @@ class CodegenTests(unittest.TestCase):
                     return answer({"tools": tools[at:at + 2], **({"nextCursor": str(at + 2)} if at + 2 < len(tools) else {})})
                 arguments = params["arguments"]
                 if params["name"] == "sleep":
-                    return time.sleep(20)
+                    return time.sleep(6)
                 if params["name"] == "forget":
                     sessions.clear()
                 if params["name"] == "ask":

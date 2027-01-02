@@ -11,7 +11,7 @@ local fs = require("@lune/fs")
 local process = require("@lune/process")
 local taro = require("../src/taro")
 
-local files = { "docs/reference.md", "docs/fennel.md", "README.md", "AGENTS.md" }
+local files = { "docs/reference.md", "docs/guide.md", "docs/fennel.md", "README.md", "AGENTS.md" }
 local failures: {string} = {}
 local checked = 0
 

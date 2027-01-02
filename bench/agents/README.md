@@ -5,6 +5,7 @@ A benchmark of coding agents. An agent gets a small scripting task, the language
 ```sh
 python3 bench/agents/run.py run --model haiku          # every task, Taro and Python, 2 attempts each
 python3 bench/agents/run.py run --model haiku --tasks orders,deps --langs taro --attempts 1
+python3 bench/agents/run.py run --model haiku --langs taro,taro-guide --attempts 4   # the reference against the guide
 python3 bench/agents/run.py selftest                   # no model: checks the tasks and the scoring
 ```
 
@@ -16,10 +17,13 @@ python3 bench/agents/run.py selftest                   # no model: checks the ta
 
 **What an agent gets.** The same prompt in every language, with the task, the example's files and one command.
 
-| Language | Command | Documentation |
+| `--langs` | Command | Documentation |
 | --- | --- | --- |
-| Taro | `./taro` | `docs/reference.md`, whole |
-| Python | `./python` | None. Models know it |
+| `taro` | `./taro` | [`docs/reference.md`](../../docs/reference.md), to be read whole |
+| `taro-guide` | `./taro` | [`docs/guide.md`](../../docs/guide.md), to be read whole, and the reference to look things up in |
+| `python` | `./python` | None. Models know it |
+
+`taro` and `python` run by default.
 
 **Budget.** 20 commands for each attempt and 20 seconds for each command, in every language. The command is a wrapper that counts, and that keeps the program as it was at each call.
 

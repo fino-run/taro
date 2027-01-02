@@ -1481,42 +1481,69 @@ end
 -- How long a test may stand in a coroutine.yield of its own before the run says where.
 local stuckAfter = 2
 
--- Runs `work` for a test in a thread of its own, and gives what pcall gives of it. While the thread
--- stands in its own coroutine.yield, another raises an error, once: Lune prints it, and its exit code
--- is 1 where the run ends there. A thread that is resumed goes on.
+-- One thread loads the files and runs the tests, so that what a file keeps under (coroutine.running)
+-- is the thread of its tests. handOver marks a resume with the next piece: a test may resume it too.
+local worker: thread? = nil
+local handOver = {}
+local function serve(mark: any, piece: any)
+	while true do
+		if mark == handOver then
+			piece()
+		end
+		mark, piece = coroutine.yield()
+	end
+end
+
+-- Runs `work` in that thread and gives what pcall gives of it. While the thread stands in a yield of
+-- the test's own, another raises an error, once: Lune prints it, and exits with 1 if the run ends there.
 local function watched(what: string, work: (...any) -> ...any, ...: any): (boolean, ...any)
 	local here, waits = coroutine.running(), false
-	local results: any = nil
-	local thread = task.spawn(function(...: any)
-		results = table.pack(pcall(work, ...))
+	local results: any, arguments = nil, table.pack(...)
+	if not worker or coroutine.status(worker) == "dead" then
+		worker = coroutine.create(serve)
+	end
+	local thread = worker :: thread
+	task.spawn(thread, handOver, function()
+		results = table.pack(pcall(work, table.unpack(arguments, 1, arguments.n)))
 		if waits then
-			task.spawn(here)
+			task.defer(here) -- once the thread waits for its next piece
 		end
-	end, ...)
+	end)
 	if not results then
 		waits = true
 		task.spawn(function()
 			local since: number? = nil
-			while not results and coroutine.status(thread) ~= "dead" do
-				local yields = coroutine.status(thread) == "suspended" and debug.info(thread, 0, "f") == coroutine.yield
-				local source: any, line: any = nil, nil
-				-- The frame that yields, in loaded code: pcall, among others, has frames of its own.
-				local level = 1
-				while yields do
-					source, line = debug.info(thread, level, "sl")
-					if not source or source == "__mlua_async_poll" or source:find('^%[string "') then
-						break
-					end
-					level += 1
+			while not results do
+				-- A thread that finishes sets its result first, so a dead one without was cancelled.
+				if coroutine.status(thread) == "dead" then
+					table.clear(loading) -- of the requires that it was in
+					results = table.pack(false, "its thread was cancelled")
+					task.spawn(here)
+					return
 				end
-				-- Not a call of Lune, which has this mark, nor a wait of a library of Taro, which has a timer.
-				if not source or source == "__mlua_async_poll" or source:find('^%[string "@taro/') then
+				local yields = coroutine.status(thread) == "suspended" and debug.info(thread, 0, "f") == coroutine.yield
+				if yields then
+					-- Not a call of Lune, which has this mark, nor within of @taro/mcp, which has a timer.
+					local source = debug.info(thread, 1, "s")
+					yields = source ~= "__mlua_async_poll"
+						and not (source == '[string "@taro/mcp"]' and debug.info(thread, 1, "n") == "within")
+				end
+				if not yields then
 					since = nil
 				elseif not since then
 					since = os.clock()
 				elseif os.clock() - since >= stuckAfter then
-					task.spawn(error, locateError(("%s:%d: %s waits in coroutine.yield. Where nothing resumes it, the run ends here, and the tests after it do not run")
-						:format(source, line, what), maps), 0)
+					-- The place is the first frame of loaded code that is no library, where there is one.
+					local place, level = "", 1
+					repeat
+						local source, line = debug.info(thread, level, "sl")
+						level += 1
+						if source and source:find('^%[string "') and not source:find('^%[string "@taro/') then
+							place = ("%s:%d: "):format(source, line)
+						end
+					until place ~= "" or not source
+					task.spawn(error, locateError(("%s%s waits in coroutine.yield. Where nothing resumes it, the run ends here, and the tests after it do not run")
+						:format(place, what), maps), 0)
 					return
 				end
 				task.wait(0.05)
@@ -1649,6 +1676,8 @@ if command == "test" then
 				continue
 			end
 			ran += 1
+			-- A test that was cancelled left the descriptions of the testing forms that it was in.
+			library["reset-testing"]()
 			local ok, err = watched("the test " .. entry.name, entry.test)
 			if not ok then
 				failed += 1

@@ -1214,6 +1214,74 @@ class CliTests(unittest.TestCase):
         result = self.taro("test")
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("5 tests, 5 passed, 0 failed\n", "", 0))
 
+    def test_a_yield_without_a_place_is_reported_by_its_name(self):
+        head = "(import-macros :@taro/test)\n(local t (require :@taro/test))\n(local luau (require :@lune/luau))\n"
+        # Called by the run itself, handed to a library, and called from a chunk with a name of its own.
+        for name, source, where in [
+                ("registered", '(t.register "held" coroutine.yield)\n', ""),
+                ("in a library", '(t.register "held" (fn [] (t.run-testing "x" coroutine.yield)))\n', "a_test.taro:4:27: "),
+                ("generated", '(t.register "held" (luau.load "coroutine.yield()" {:debugName "=generated"}))\n', "")]:
+            with self.subTest(name):
+                self.write("a_test.taro", head + source)
+                result = self.taro("test")
+                self.assertTrue(result.stderr.startswith(f"{where}the test held {self.STUCK}\n"), result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_loading_and_tests_share_a_thread(self):
+        self.write("a_test.taro", """(import-macros :@taro/test)
+(local t (require :@lune/task))
+(local here (coroutine.running))
+(deftest same (assert-eq here (coroutine.running)))
+(deftest waits (t.wait 0.1))
+(deftest still (assert-eq here (coroutine.running)))
+; A resume from a test that is over starts nothing and ends nothing.
+(deftest resumes-late (t.delay 0.05 (fn [] (t.spawn here))))
+(deftest waits-on (t.wait 0.2))
+(deftest last (assert-eq here (coroutine.running)))
+""")
+        self.write("b_test.taro", "(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n")
+        result = self.taro("test")
+        self.assertEqual((result.stdout, result.stderr, result.returncode), ("7 tests, 7 passed, 0 failed\n", "", 0))
+        self.write("a.taro", """(local here (coroutine.running))
+(fn same [n: number] -> number (assert (= here (coroutine.running))) n)
+{: same}
+""")
+        result = self.taro("test", "--auto")
+        self.assertIn("1 function, 1 passed, 0 failed", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_cancelled_test_fails_and_the_run_goes_on(self):
+        head = "(import-macros :@taro/test)\n(local t (require :@lune/task))\n"
+        self.write("dep.taro", "(local t (require :@lune/task))\n(t.wait 0.2)\n{:value 1}\n")
+        self.write("a_test.taro", head + """(deftest bad (assert-eq 1 2))
+(deftest cancelled
+  (local me (coroutine.running))
+  (t.delay 0.05 (fn [] (t.cancel me)))
+  (testing "a part"
+    (local dep (require :./dep))))
+(deftest after (assert-eq 1 (. (require :./dep) :value)))
+(deftest last (assert-eq 2 3))
+""")
+        result = self.taro("test")
+        self.assertEqual(result.stdout,
+                         "FAIL bad\n  a_test.taro:3:14: 2: expected 1, got 2\n"
+                         "FAIL cancelled\n  its thread was cancelled\n"
+                         "FAIL last\n  a_test.taro:10:15: 3: expected 2, got 3\n"
+                         "4 tests, 1 passed, 3 failed\n")
+        self.assertEqual((result.stderr, result.returncode), ("", 1))
+
+    def test_cancelled_loading_of_a_test_file_fails_and_the_run_goes_on(self):
+        head = "(import-macros :@taro/test)\n(local t (require :@lune/task))\n"
+        self.write("a_test.taro", head + """(local me (coroutine.running))
+(t.delay 0.05 (fn [] (t.cancel me)))
+(t.wait 0.2)
+(deftest never (assert-eq 1 2))
+""")
+        self.write("b_test.taro", "(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n")
+        result = self.taro("test")
+        self.assertEqual((result.stdout, result.stderr, result.returncode), (
+            "ERROR a_test.taro\n  its thread was cancelled\n1 test, 1 passed, 0 failed, 1 file did not load\n", "", 1))
+
     def test_cancelled_waits_and_exits_in_tests_are_as_before(self):
         head = "(import-macros :@taro/test)\n(local t (require :@lune/task))\n"
         self.write("a_test.taro", head + """(deftest cancels
@@ -1224,15 +1292,6 @@ class CliTests(unittest.TestCase):
 """)
         result = self.taro("test")
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("2 tests, 2 passed, 0 failed\n", "", 0))
-        # A test whose thread another cancels ends the run without a word, as one run without a thread
-        # of its own did.
-        self.write("a_test.taro", head + """(deftest cancelled
-  (local me (coroutine.running))
-  (t.delay 0.1 (fn [] (t.cancel me)))
-  (coroutine.yield))
-""")
-        result = self.taro("test")
-        self.assertEqual((result.stdout, result.stderr, result.returncode), ("", "", 0))
         self.write("a_test.taro", head + "(deftest leaves (t.wait 0.1) (process.exit 3))\n")
         result = self.taro("test")
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("", "", 3))

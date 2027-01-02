@@ -708,6 +708,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.taro("build", "src/main.taro", "-o", "dist/main.luau").returncode, 0)
         self.assertEqual(self.lune("dist/main").stdout, "42\n")
 
+    def test_the_json_example_keeps_the_values_of_number_keys(self):
+        source = (ROOT / "examples/json.taro").read_text(encoding="utf-8")
+        encoder = source[:source.index("(print (encode")]
+        tables = ['{3 "x" 7 "y"}', '{1 nil 2 "x" :a 2}', '{2 "b" 1 "a"}', '{:a {10 "j" 9 "i"}}', "{}", "[]"]
+        self.write("main.taro", encoder + "".join(f"(print (encode {table}))\n" for table in tables))
+        result = self.taro("main.taro")
+        self.assertEqual((result.stderr, result.stdout.splitlines()), ("", [
+            '{"3":"x","7":"y"}', '{"2":"x","a":2}', '["a","b"]', '{"a":{"10":"j","9":"i"}}', "[]", "[]"]))
+        self.assertEqual(self.taro("check", "main.taro").stderr, "")
+
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})
         result = self.taro("check", "--unsaved", "main.taro", input=json.dumps({"new.taro": "1\n"}))

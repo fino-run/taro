@@ -1500,8 +1500,14 @@ local function watched(what: string, work: (...any) -> ...any, ...: any): (boole
 			while not results and coroutine.status(thread) ~= "dead" do
 				local yields = coroutine.status(thread) == "suspended" and debug.info(thread, 0, "f") == coroutine.yield
 				local source: any, line: any = nil, nil
-				if yields then
-					source, line = debug.info(thread, 1, "sl")
+				-- The frame that yields, in loaded code: pcall, among others, has frames of its own.
+				local level = 1
+				while yields do
+					source, line = debug.info(thread, level, "sl")
+					if not source or source == "__mlua_async_poll" or source:find('^%[string "') then
+						break
+					end
+					level += 1
 				end
 				-- Not a call of Lune, which has this mark, nor a wait of a library of Taro, which has a timer.
 				if not source or source == "__mlua_async_poll" or source:find('^%[string "@taro/') then

@@ -1108,7 +1108,8 @@ class CliTests(unittest.TestCase):
         for name, before, tests, where in [
                 ("first", True, stuck + after, "z_test.taro:3:15"),
                 ("middle", False, fails + stuck + after, "z_test.taro:4:15"),
-                ("last, after a wait", False, fails + late, "z_test.taro:4:28")]:
+                ("last, after a wait", False, fails + late, "z_test.taro:4:28"),
+                ("a yield that pcall calls", False, fails + "(deftest held (pcall coroutine.yield))\n" + after, "z_test.taro:4:15")]:
             with self.subTest(name):
                 self.write("a_test.taro", head + fails if before else head)
                 self.write("z_test.taro", head + tests)

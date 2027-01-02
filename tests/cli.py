@@ -390,7 +390,52 @@ class MissingModuleTests(unittest.TestCase):
 
     def test_check_names_a_module_that_a_macro_requires(self):
         self.files({"main.taro": "(macro m [] `(require :./gone))\n(print (m))\n"})
-        self.fails(["check", "main.taro"], "main.taro:1:23: cannot find module ./gone")
+        self.fails(["check", "main.taro"], "main.taro:2:8: cannot find module ./gone")
+
+    def test_a_require_that_the_program_binds_is_not_an_import(self):
+        programs = {
+            "local": "(local require (fn [p: string] p))\n(print (require :./gone))\n",
+            "parameter": "(fn f [require: (-> [string] string)] (require :./gone))\n(print (f (fn [p: string] p)))\n",
+        }
+        for name, program in programs.items():
+            with self.subTest(name):
+                self.files({"src/main.taro": program})
+                self.assertEqual(self.taro("check", "src").stderr, "")
+                self.assertEqual(self.taro("build", "src", "-o", "out").stderr, "compiled 1 .taro file to out\n")
+                self.assertEqual(self.lune("out/main").stdout, "./gone\n")
+                self.assertEqual(self.taro("build", "src/main.taro", "-o", "one.luau").returncode, 0)
+
+    def test_a_name_with_an_escape_is_read(self):
+        self.files({"src/main.taro": '(print (require "./miss\\"ing"))\n'})
+        line = 'src/main.taro:1:17: cannot find module ./miss"ing'
+        self.fails(["build", "src", "-o", "out"], line)
+        self.fails(["check", "src"], line)
+
+    def test_build_of_one_file_takes_a_module_beside_the_output(self):
+        self.files({"src/main.taro": "(print (require :./dep))\n", "dist/dep.luau": "return 42\n"})
+        self.assertEqual(self.taro("build", "src/main.taro", "-o", "dist/main.luau").returncode, 0)
+        self.assertEqual(self.lune("dist/main").stdout, "42\n")
+        self.fails(["build", "src/main.taro", "-o", "other/main.luau"], "src/main.taro:1:17: cannot find module ./dep")
+
+    def test_build_takes_another_case_where_the_file_system_does(self):
+        self.files({"src/Foo.taro": "1\n", "src/main.taro": "(print (require :./foo))\n"})
+        if (self.directory / "src/foo.taro").exists():
+            self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+            self.assertEqual(self.lune("out/main").stdout, "1\n")
+        else:
+            self.fails(["build", "src", "-o", "out"], "src/main.taro:1:17: cannot find module ./foo")
+
+    def test_each_require_has_its_own_position(self):
+        self.files({"main.taro": "(macro m [] `(require :./x))\n(print (m))\n(print (require :./x))\n"})
+        lines = ["main.taro:2:8: cannot find module ./x", "main.taro:3:17: cannot find module ./x"]
+        self.fails(["build", "main.taro", "-o", "main.luau"], *lines)
+        self.fails(["check", "main.taro"], *lines)
+
+    def test_check_keeps_a_report_about_a_require_around_a_missing_one(self):
+        self.files({"main.taro": "(print (require (require :./gone)))\n"})
+        self.fails(["check", "main.taro"],
+                   "main.taro:1:26: cannot find module ./gone",
+                   "main.taro:1:8: TypeError: Unknown require: unsupported path")
 
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})

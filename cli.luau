@@ -531,9 +531,8 @@ local function lineColumn(text: string, offset: number): (number, number)
 	return line, offset - start
 end
 
--- Where a module names the module that `entry` of its Luau requires: at the path, where a require
--- form of the source has it, and otherwise at the form that the compiler made the call from, as one
--- that a macro gave.
+-- Where a module names the module that `entry` of its Luau requires: at the path of the require form
+-- that the compiler made the call from, and otherwise at that form, as a call that a macro gave.
 local function requirePlace(path: string, source: string, code: string, map: any, entry: Aliases.Require): (number, number)
 	local generatedLine, generatedColumn = lineColumn(code, entry.first)
 	local line, column = taro.locate(map, generatedLine, generatedColumn)
@@ -544,7 +543,7 @@ local function requirePlace(path: string, source: string, code: string, map: any
 			and ((target.kind == "string" and target.value == entry.name)
 				or (target.kind == "symbol" and target.value == ":" .. entry.name))
 		then
-			table.insert(named, target)
+			table.insert(named, { form = node, path = target })
 		end
 		for _, item in node.items do
 			visit(item)
@@ -553,14 +552,10 @@ local function requirePlace(path: string, source: string, code: string, map: any
 	for _, node in Reader.read(source, path, function() end) do
 		visit(node)
 	end
-	for _, node in named do
-		if not line or node.line > line or (node.line == line and node.column >= column :: number) then
-			return node.line, node.column
+	for _, found in named do
+		if found.form.line == line and found.form.column == column then
+			return found.path.line, found.path.column
 		end
-	end
-	local last = named[#named]
-	if last then
-		return last.line, last.column
 	end
 	return line or 1, column or 1
 end
@@ -1694,9 +1689,13 @@ if command == "build" then
 	local built = attempt(function()
 		if not isDirectory then
 			local code = compileScript(input)
-			for _, entry in Aliases.requires(code) do
-				if isMissing((modulePath(input, entry.name)), entry.name) then
-					lose(input, code, entry, "cannot find module " .. entry.name)
+			for _, entry in if Aliases.bindsRequire(code) then {} else Aliases.requires(code) do
+				local required = entry.name
+				-- A relative path may name a module that is beside the output and not yet beside the source.
+				if isMissing((modulePath(input, required)), required)
+					and not ((required:match("^%.%.?/") or required:match("^@self/")) and resolve(out, required))
+				then
+					lose(input, code, entry, "cannot find module " .. required)
 				end
 			end
 			refuseLost()
@@ -1742,19 +1741,27 @@ if command == "build" then
 		local reached: {[string]: boolean} = {}
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
+		-- The path under which a module is placed, by its path in small letters: a file system that
+		-- ignores case finds it by another spelling too.
+		local spellings: {[string]: string} = {}
+		for path in placed do
+			spellings[path:lower()] = path
+		end
 		local function follow(from: string, code: string, copied: boolean)
+			-- A module that binds require may call what it bound, so it is left as it is.
+			local imports = compiled[from] ~= nil and not Aliases.bindsRequire(code)
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
 				local path, alias = modulePath(from, required)
 				-- Luau code may expect a module to be missing, as an optional dependency.
-				if compiled[from] then
+				if imports then
 					local why: string? = nil
 					if isMissing(path, required) then
 						why = "cannot find module " .. required
 					elseif path and not copied and not alias and not isLibrary(path) then
 						-- A relative path has to name the same module from where this one goes.
 						local leaves = ("the path %s leaves %s"):format(required, input)
-						if not placed[path] then
+						if not (placed[path] or placed[spellings[path:lower()] or ""]) then
 							why = if Paths.below(Paths.absolute(path, workingDirectory), Paths.absolute(input, workingDirectory))
 								then required .. " is not among the files that build compiles"
 								else leaves
@@ -1776,6 +1783,9 @@ if command == "build" then
 					end
 				elseif alias or (copied and path ~= false) then
 					if not path then
+						if isTaro(from) then
+							error(("%s: cannot find module %s"):format(from, required), 0)
+						end
 						continue
 					end
 					table.insert(edges, { from = from, required = required, to = path, alias = alias })
@@ -1930,10 +1940,11 @@ do
 			code = readFile(path)
 		end
 		table.insert(modules, { path = path, code = code, map = map })
+		local imports = source ~= nil and not isLibrary(path) and not Aliases.bindsRequire(code)
 		for _, entry in Aliases.requires(code) do
 			local required = entry.name
 			local found, alias = modulePath(path, required)
-			if source and not isLibrary(path) and isMissing(found, required) then
+			if imports and isMissing(found, required) then
 				local line, column = requirePlace(path, source, code, map, entry)
 				table.insert(problems, { file = path, line = line, column = column, kind = "CompileError",
 					text = "cannot find module " .. required })
@@ -2148,7 +2159,7 @@ local mirrorConfigs = settle(function()
 	return Aliases.place(workingDirectory, edges, placed)
 end)
 
--- `missing` holds where the Luau of a module requires what no module has.
+-- `missing` holds where the Luau of a module calls require for what no module has.
 local sources: {[string]: {path: string, map: any, lines: {string}, missing: {{line: number, column: number}}}} = {}
 local targets: {string} = {}
 local checked: {[string]: boolean} = {}
@@ -2171,7 +2182,9 @@ local function writeModules()
 		local at: {{line: number, column: number}} = {}
 		for _, entry in if names then Aliases.requires(written) else {} do
 			if (names :: {[string]: boolean})[entry.name] then
-				local line, column = lineColumn(written, entry.first)
+				-- Where the call starts, which is where luau-analyze reports it.
+				local call = written:sub(1, entry.first - 1):find("require%s*%(?%s*$") :: number
+				local line, column = lineColumn(written, call)
 				table.insert(at, { line = line, column = column })
 			end
 		end
@@ -2297,14 +2310,13 @@ local errors, dropped = 0, 0
 local ownReport: {path: string}? = nil
 for _, line in report:split("\n") do
 	line = line:gsub("\r$", "")
-	local file, row, column, lastRow, lastColumn, message = line:match("^(.-):(%d+)%.(%d+)%-(%d+)%.(%d+): (.*)$")
+	local file, row, column, message = line:match("^(.-):(%d+)%.(%d+)%-%d+%.%d+: (.*)$")
 	-- A require that is reported above as a module that cannot be found.
 	local source = if file then sources[targetOf(file)] else nil
 	local reported = false
 	if source and message:find("^TypeError: Unknown require") then
 		for _, at in source.missing do
-			reported = reported or (tonumber(row) == at.line and tonumber(lastRow) == at.line
-				and tonumber(column) <= at.column and at.column <= tonumber(lastColumn))
+			reported = reported or (tonumber(row) == at.line and tonumber(column) == at.column)
 		end
 	end
 	if reported then

@@ -98,7 +98,7 @@ A JSON `null` is read as `nil`, and Lune's `serde` has no value that stands for 
 
 `repl` reads forms from standard input and prints each entry's values, with strings quoted. An entry can span lines: input that ends inside a form or string waits for more. Top-level `local`, `var`, `fn` and macro definitions persist between entries; a function from an earlier entry sees later `set`s of a `var`. A macro can be defined again, as a function can. Ctrl-D ends the session. An entry that starts with a comma is a command; see [REPL commands](#repl-commands). The compiler option `repl` provides this to other hosts: pass the same `{ bindings = {}, macros = {} }` table for each entry, and run each compiled entry with a global `__taro_repl` table, which holds the top-level names. With `preview = true` in the table, an entry compiles as a module that can use the session's names, and changes nothing in the session.
 
-`fmt` keeps comments and line breaks as written, except line breaks before a closing bracket. It indents each line by the forms open at its start: two spaces for the body of `fn`, `let`, `when`, `each`, `case`, `local` and other binding and body forms, aligned with the first argument for a call or `if` whose first argument is on the head's line, and one column inside `[` and `{`. A form whose name starts with `def` or `with-` and has no `.` or `:`, such as a `deftool` macro, gets a two-space body too. `fmt` goes by the name alone: a function named `default-port` is indented the same way, and your own macros with other names align like calls. It puts one space between tokens on a line, moves closing brackets at the start of a line to the end of the line before, and keeps at most one blank line in a row. Strings are kept verbatim. A file the reader rejects is reported and left unchanged.
+`fmt` keeps comments and line breaks as written, except line breaks before a closing bracket. It indents each line by the forms open at its start: two spaces for the body of `fn`, `let`, `when`, `each`, `case`, `local` and other binding and body forms, aligned with the first argument for a call or `if` whose first argument is on the head's line, and one column inside `[` and `{`. A form whose name starts with `def` or `with-` and has no `.` or `:`, such as a `deftool` macro, gets a two-space body too. `fmt` goes by the name alone: a function named `default-port` is indented the same way, and your own macros with other names align like calls. It puts one space between tokens on a line, except that it adds none between a `]` and a keyword, moves closing brackets at the start of a line to the end of the line before, and keeps at most one blank line in a row. Strings are kept verbatim. It writes the types `{number}` and `{[string]: number}`, which are Luau's spelling, as `[number]` and `{[string] number}`, except in quoted forms, in `comment`, and in calls of macros that the file defines or imports from a module outside `@taro`. A file the reader rejects is reported and left unchanged.
 
 `check` and `fmt` take any number of files and directories, such as `taro check src tests tasks.taro`, and work on each file once. A path that does not exist is an error, with exit code 1, before anything is changed or checked.
 
@@ -1284,6 +1284,8 @@ Write `name: Type` for a parameter, a `local` or a `let` binding. Write `-> Type
 | `(of Box number)` | `Box<number>` |
 | `(:: x number)` | `(x :: number)` |
 
+Two types can also be written as in Luau: `{number}` is `[number]`, and `{[string]: number}` is `{[string] number}`. `taro fmt` changes them to Taro's spelling, which this page uses. The space before a colon matters: in `{[string] :circle}`, `:circle` is a singleton type, while `{[string]:number}` is the same as `{[string]: number}`. The schemas of `defschema` take only Taro's spelling.
+
 `?` makes a type name optional, as in `number?`. An optional array, record or type form is a union with `nil`, such as `(| [number] nil)`; `[number]?` is an error, `unexpected ? after ]`.
 
 ### Functions on types
@@ -1537,9 +1539,9 @@ A script reads its arguments from `...` when `taro file.taro` runs it, but `...`
 | Taro | Luau | Instead of | What the guess does |
 | --- | --- | --- | --- |
 | `[number]` | `{number}` | `number[]` | `unexpected [ after number; write [number] for the type of an array, or put a space before [` |
-| `[number]` | `{number}` | `{number}` | `record type expects field/type pairs; an array of number is [number]` |
+| `[number]` | `{number}` | `{number}` | Works, as a type. `taro fmt` writes `[number]` |
 | `{:name string}` | `{name: string}` | `{name: string}` | `expected a record field such as :name; a field is written :name string` |
-| `{[string] number}` | `{[string]: number}` | `{[string]: number}` | `record type expects field/type pairs; an indexer is written {[string] number}` |
+| `{[string] number}` | `{[string]: number}` | `{[string]: number}` | Works, also as `{[string]:number}`. `taro fmt` writes `{[string] number}`. With a space before the colon, `{[string] :number}` is a table whose values are the string `"number"` |
 | `(\| number string)` | `(number \| string)` | `number \| string` | `a union is written (\| number string)` |
 | `(\| [number] nil)` | `({number} \| nil)` | `[number]?` | `unexpected ? after ]; write an optional array, record or type form as (\| T nil)` |
 | `(fn f [x: number] x)` | `local function f(x: number)` | `(fn f [x number] x)` | Declares two parameters, `x` and `number`. Where the function does not use the second, `taro check` reports `number is a parameter of its own here, not the type of x; write x: number` |

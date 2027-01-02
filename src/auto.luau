@@ -3,6 +3,7 @@
 -- @taro/schema describes a schema with, so that it can make arguments and check results.
 local Reader = require("./reader")
 local Signatures = require("./signatures")
+local Types = require("./types")
 type Node = Reader.Node
 
 -- A schema's description, as lib/schema.taro has it. "function" is a kind for this module alone:
@@ -52,7 +53,7 @@ local function sourceOf(path: string, forms: {Node}): Source
 			continue
 		elseif op.value == "type-alias" or op.value == "export-type" then
 			local base, list = target.value:match("^([^<>]+)<([^<>]*)>$")
-			source.aliases[base or target.value] = { form = value, generics = if list then list:split(",") else {} }
+			source.aliases[base or target.value] = { form = Types.plain(value), generics = if list then list:split(",") else {} }
 		elseif op.value == "local" and value.kind == "list" and token(value.items[1], "require") and value.items[2] then
 			local required = value.items[2]
 			source.modules[target.value] = if required.kind == "string" then required.value else required.value:sub(2)

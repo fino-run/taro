@@ -355,7 +355,10 @@ class CliTests(unittest.TestCase):
         self.put("src/sub/a.taro", "1\n")
         for out in ["src", "src/", "./src", "src/sub/..", str(self.directory / "src")]:
             with self.subTest(out=out):
+                # The paths show that these are one directory, so nothing is written to tell.
+                os.utime(self.directory / "src", (1_000_000_000, 1_000_000_000))
                 self.refuses_the_input("src", out)
+                self.assertEqual((self.directory / "src").stat().st_mtime, 1_000_000_000)
         if (self.directory / "SRC").is_dir():  # a file system that ignores case
             self.refuses_the_input("src", "SRC")
         # The input is the directory taro runs in.

@@ -1727,9 +1727,13 @@ local function sameFile(first: string, second: string): boolean
 	return fileName(first) == fileName(second) and noted(directories, parent(second)) ~= nil
 end
 
--- Whether two paths name one directory. A copy that keeps its times looks the same, so a file is
--- written to tell them apart: it shows in both only where they are one.
+-- Whether two paths name one directory. Two different paths can look the same: a link and what it
+-- leads to, or a copy that keeps its times. For that case alone a probe, an empty file, is written:
+-- it shows in both only where they are one.
 local function sameDirectory(first: string, second: string): boolean
+	if Paths.absolute(first, workingDirectory) == Paths.absolute(second, workingDirectory) then
+		return true
+	end
 	local directories: {[string]: {{any}}} = {}
 	noted(directories, first, true)
 	if not noted(directories, second) then
@@ -1741,7 +1745,9 @@ local function sameDirectory(first: string, second: string): boolean
 		return true
 	end
 	local shown = fs.isFile(join(first, probe))
-	fs.removeFile(join(second, probe))
+	if not pcall(fs.removeFile, join(second, probe)) then
+		stdio.ewrite(("warning: cannot remove %s\n"):format(join(second, probe)))
+	end
 	return shown
 end
 

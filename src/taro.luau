@@ -211,51 +211,6 @@ local function isCall(node: Node): boolean
 	return head.kind ~= "symbol" or head.value == ":" or not (special[head.value] or infix[head.value])
 end
 
--- The statement that gives the result that the compiler adds to a function that declares
--- `declared`: a nil for each fixed type of a pack, so none for (values). Nil for a single type,
--- and for a pack with one fixed type, which take one nil.
-local function addedReturn(declared: Node?): string?
-	if not declared or not isForm(declared, "values") then
-		return nil
-	end
-	local nils: {string} = {}
-	for i = 2, #declared.items do
-		local item = declared.items[i]
-		if not (item.kind == "symbol" and (item.value:sub(1, 3) == "..." or Types.packName(item))) then
-			table.insert(nils, "nil")
-		end
-	end
-	if #nils == 1 then
-		return nil
-	end
-	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
-end
-
--- Whether a form is a when, or an if without else in any of its branches.
-local function lacksElse(node: Node): boolean
-	local items = node.items
-	if isForm(node, "when") then
-		return true
-	elseif not isForm(node, "if") then
-		return false
-	elseif #items % 2 == 1 then
-		return true
-	end
-	for i = 3, #items do
-		if (i % 2 == 1 or i == #items) and lacksElse(items[i]) then
-			return true
-		end
-	end
-	return false
-end
-
--- Whether a node is what case-try without catch gives back: the values that failed to match.
-local function passesThrough(node: Node): boolean
-	local first = if isForm(node, "values") then node.items[2] else node
-	return first ~= nil and first.kind == "symbol" and first.gensym == true
-		and first.value:match("^__taro_g%d+_unmatched$") ~= nil
-end
-
 local deepSimple: (Node) -> boolean
 
 -- True when a form compiles to a Luau expression without hoisting statements, apart from
@@ -353,6 +308,51 @@ local function block(opening: string, inner: string): string
 end
 
 -- A statement that starts with "(" would continue the previous line's expression.
+-- The statement that gives the result that the compiler adds to a function that declares
+-- `declared`: a nil for each fixed type of a pack, so none for (values). Nil for a single type,
+-- and for a pack with one fixed type, which take one nil.
+local function addedReturn(declared: Node?): string?
+	if not declared or not isForm(declared, "values") then
+		return nil
+	end
+	local nils: {string} = {}
+	for i = 2, #declared.items do
+		local item = declared.items[i]
+		if not (item.kind == "symbol" and (item.value:sub(1, 3) == "..." or Types.packName(item))) then
+			table.insert(nils, "nil")
+		end
+	end
+	if #nils == 1 then
+		return nil
+	end
+	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
+end
+
+-- Whether a form is a when, or an if without else in any of its branches.
+local function lacksElse(node: Node): boolean
+	local items = node.items
+	if isForm(node, "when") then
+		return true
+	elseif not isForm(node, "if") then
+		return false
+	elseif #items % 2 == 1 then
+		return true
+	end
+	for i = 3, #items do
+		if (i % 2 == 1 or i == #items) and lacksElse(items[i]) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Whether a node is what case-try without catch gives back: the values that failed to match.
+local function passesThrough(node: Node): boolean
+	local first = if isForm(node, "values") then node.items[2] else node
+	return first ~= nil and first.kind == "symbol" and first.gensym == true
+		and first.value:match("^__taro_g%d+_unmatched$") ~= nil
+end
+
 local function statementText(code: string): string
 	return if code:sub(1, 1) == "(" then ";" .. code else code
 end
@@ -4067,6 +4067,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			node = copy
 		end
 
+		-- A function that declares no results gives none where a step of case-try without catch
+		-- fails to match.
+		if added and added.declared == "()" and passesThrough(node) then
+			return "return"
+		end
+
 		if typeFunctionForms[op] then
 			return finish(typeFunction(node, env), "nil")
 		elseif op == "type-alias" or op == "export-type" then
@@ -4220,9 +4226,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return statement(pickForm(node, false), env, tail)
 			end
 			return statement(pickForm(node, true), env, tail)
-		elseif added and added.declared == "()" and passesThrough(node) then
-			-- A function that declares no results gives none where a step fails to match.
-			return "return"
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
 			return if values == "" then "return" else "return " .. values

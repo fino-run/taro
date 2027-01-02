@@ -417,6 +417,83 @@ class CliTests(unittest.TestCase):
                     self.assertIn("boom", result.stderr)
                     self.assertEqual(result.returncode, built.returncode)
 
+    def timed_out_mcp_call(self, late):
+        """Runs a program whose MCP call times out and that then collects, against a server that holds the
+        answer until the program has finished, and then sends `late`. Gives what the program wrote before
+        and after that, what it wrote to standard error, and its exit code."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(handler, *args):
+                pass
+
+            def answer(handler, status, body):
+                handler.send_response(status)
+                handler.send_header("Content-Type", "application/json")
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def do_POST(handler):
+                message = json.loads(handler.rfile.read(int(handler.headers["content-length"])))
+                if "id" not in message:
+                    return handler.answer(202, b"")
+                reply = {"jsonrpc": "2.0", "id": message["id"]}
+                if message["method"] == "server/discover":
+                    return handler.answer(404, b"{}")
+                if message["method"] == "initialize":
+                    reply["result"] = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {},
+                                       "serverInfo": {"name": "slow", "version": "1"}}
+                    return handler.answer(200, json.dumps(reply).encode())
+                release.wait(60)
+                handler.close_connection = True
+                try:
+                    if late == "an answer":
+                        handler.answer(200, json.dumps({**reply, "result": {"content": []}}).encode())
+                    elif late == "an error status":
+                        handler.answer(500, b"it broke")
+                    elif late == "garbage":
+                        handler.wfile.write(b"not HTTP\r\n\r\n")
+                except OSError:
+                    pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.write("main.taro", f"""(local mcp (require :@taro/mcp))
+(local url "http://127.0.0.1:{server.server_port}/mcp")
+(print (pcall mcp.with-client {{: url :timeout 1}} (fn [client] (client.call-tool :slow))))
+(for [i 1 400000] (local _ {{}}))
+(print :done)
+""")
+        process = subprocess.Popen(["lune", "run", str(CLI), "main.taro"], cwd=self.directory, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Ends a program that stays, so that the test fails and does not hang.
+        watchdog = threading.Timer(30, process.kill)
+        watchdog.start()
+        self.addCleanup(watchdog.cancel)
+        before = [process.stdout.readline(), process.stdout.readline()]
+        release.set()
+        after, errors = process.communicate()
+        return "".join(before), after, errors, process.returncode
+
+    def test_program_ends_when_the_server_answers_after_the_timeout(self):
+        before, after, errors, code = self.timed_out_mcp_call("an answer")
+        self.assertIn("did not answer in 1 seconds\ndone\n", before)
+        self.assertEqual((after, errors, code), ("", "", 0))
+
+    def test_error_after_the_timeout_is_not_reported(self):
+        for late in ["an error status", "garbage", "a broken connection"]:
+            with self.subTest(late):
+                before, after, errors, code = self.timed_out_mcp_call(late)
+                self.assertIn("did not answer in 1 seconds\ndone\n", before)
+                self.assertEqual((after, errors, code), ("", "", 0))
+
     def test_server_answers(self):
         self.write("server.taro", """(var server nil)
 (set server (net.serve (assert (tonumber ...))

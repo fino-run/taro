@@ -133,7 +133,7 @@ An error that would only follow from another is left out, so a mistake can show 
 
 The search stops at 1,000 errors. A terminal shows the first 50 of a file and how many more were found, and [`--json`](#check-results-as-json) gives all of them. Errors that a program raises while it runs still come one at a time.
 
-`check` and `build` report a `require` of a module that does not exist as `file:line:column: cannot find module name`, at the name. `build` also reports a relative path that leaves the directory it builds, and then writes nothing; a build of one file also takes a module that is beside the output. Neither looks at `(pcall require path)`, so that is how to require a module that may be missing, and neither gives these reports for a module that binds the name `require`. A name that is not written out, as in `(require name)`, is for `check` to report. `build` does not check the requires of Luau modules.
+`check` and `build` report a `require` of a module that does not exist as `file:line:column: cannot find module name`, at the name; where a macro makes the `require`, the position is that of the macro call. `build` also reports a relative path that leaves the directory it builds, and then writes nothing; a build of one file also takes a module that is beside the output. Neither looks at `(pcall require path)`, so that is how to require a module that may be missing, and neither gives these reports for a module that binds the name `require`. A name that is not written out, as in `(require name)`, is for `check` to report. `build` does not check the requires of Luau modules.
 
 A build of one file does not compile the modules that it requires. Where such a module is a `.taro` file, build the directory, or put the Luau module beside the output.
 
@@ -1542,7 +1542,14 @@ At the top level its forms can be anything that the file can hold there, includi
 (print (-> 5 (minus 3)) (->> 5 (minus 3)))
 ```
 
-This prints `2` and `-2`. In `->` and `->>` the argument is the form that the steps before it make: in `(-> x (f a) (m b))`, `m` gets `(f x a)`, and a macro that uses its argument twice evaluates it twice. In `-?>` and `-?>>` it is a name for the value of the step before, which is evaluated once. `macrodebug` shows such a step as `(__taro_threaded name expansion)`, where `name` stands for that value.
+This prints `2` and `-2`. In `->` and `->>` the argument is the form that the steps before it make: in `(-> x (f a) (m b))`, `m` gets `(f x a)`, and a macro that uses its argument twice evaluates it twice. In `-?>` and `-?>>` it is a name for the value of the step before, which is evaluated once. `macrodebug` shows such a step as `(__taro_threaded name expansion)`, where `name` stands for that value. A step that is itself a threading form with a macro step gets the value first and is then expanded, so `(-> 5 (-> inc))` calls the macro `inc` with `5`. No step of a function type is a macro call.
+
+A macro that returns a partial call for the thread to complete does not work. With ``(macro add [n] `(+ ,n))``, `(-> 5 (add 3))` calls `add` with `5` and `3`, takes `5` as `n` and gives `5`. Take the value as the first parameter, or the last for `->>`, and write the whole call:
+
+```clojure
+(macro add [x n] `(+ ,x ,n))
+(print (-> 5 (add 3)))
+```
 
 **Hygiene.** Names in a quasiquote mean whatever they mean where the macro is called. A macro that binds a name from a template, such as `` `(let [x 1] ...) ``, is a compile error, so it cannot capture the caller's `x`. Write `x#` or `(gensym)` for a private name, or `(sym :x)` to bind a name the caller can see on purpose. A local cannot have the name of a macro. A list in a template whose head names a macro of the file that defines the template expands that macro, even when the calling file does not import it; a name made with `sym` refers to what is visible where the macro is called.
 

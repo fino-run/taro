@@ -248,6 +248,54 @@ do
 	rejects("(macro no [x] (assert-compile false \"no\" x)) (local v 1) (print (-> v no))", "no")
 	rejects("(macro no [x] (assert-compile false \"no\" x)) (local v 1) (print (-?> v no)) (print v)", "no")
 	rejects(double .. "(local double 1)", "cannot bind double; it is a macro")
+
+	-- A function type is not a threading form, wherever it is written.
+	local called = "(type-alias Result number) (macro Result [x] (assert-compile false \"called from a type\" x)) "
+	check(called .. "(fn apply [f: (-> [number] Result)] (f 4)) (apply (fn [x] x))", 4)
+	local f = "(-> [number] Result)"
+	for _, typed in {
+		"(type-alias F " .. f .. ")",
+		"(export-type F {:f " .. f .. " :g [" .. f .. "]})",
+		"(fn a [g: (-> [" .. f .. "] " .. f .. ")] -> " .. f .. " (. g 1))",
+		"(fn a [x] -> (values " .. f .. " " .. f .. ") (values x x))",
+		"(local c: " .. f .. " (fn [x] x)) (var d: " .. f .. ") (set d (:: c " .. f .. "))",
+		"(local (m: " .. f .. " n: " .. f .. ") (values (fn [x] x) (fn [x] x)))",
+		"(let [[i] : [" .. f .. "] [(fn [x] x)]] i)",
+		"(local xs: [" .. f .. "] []) (each [_ v: " .. f .. " (ipairs xs)] (v 1))",
+		"(macro make [] `(fn [g#: " .. f .. "] -> " .. f .. " g#)) (make)",
+		"(macro ty [] `" .. f .. ") (local u: (ty) (fn [x] x))",
+	} do
+		evaluate(called .. typed)
+	end
+	emits("(type-alias Result number) (macro Result [x] x) (local g: (-> [number] Result) (fn [x] x))", "((number) -> Result)")
+
+	-- The expansion may bind the name of the local that is threaded; the macro still gets its value.
+	check("(macro keep [v] `(let [,(sym :x) 99] ,v)) (local x 2) (.. (-?> x keep) (-?>> x keep) (-?> (+ x 0) keep))", "222")
+	check("(macro keep [v] `(let [,(sym :x) 99] (+ ,v ,(sym :x)))) (local x 2) (-?> x keep (+ x))", 103)
+
+	-- A list that a program writes with the name of the compiler's own step is a call like any other.
+	check("(fn __taro_threaded [x y z] (+ x y z)) (-> 1 (__taro_threaded 2 3))", 6)
+	rejects("(print (-?> 1 (__taro_threaded)))", "unknown name __taro_threaded")
+	rejects(double .. "(print (-?> 1 (__taro_threaded __taro_g1_step 5)))", "unknown name __taro_threaded")
+	check(double .. "(macro __taro_threaded [a b] 99) (-?> 3 double)", 6)
+	-- What macroexpand gives still has the value once, also in a list that a macro puts together again.
+	check(double .. "(macro same [e] (macroexpand (macroexpand e))) (same (-?> 3 double double))", 12)
+	check(double .. "(macro again [e] (let [x (macroexpand e)] (list (unpack x.items)))) (again (-?> 3 double))", 6)
+
+	-- A step that is a threading form with a macro step gets the value first, in each of the four.
+	local inc = "(macro inc [x] `(+ ,x 1)) (macro minus [x y] `(- ,x ,y)) "
+	for _, outer in { "->", "-?>" } do
+		for _, inner in { "->", "->>", "-?>", "-?>>" } do
+			-- The value goes first in the step, so an inner ->> or -?>> gives it to minus last.
+			local last = inner:sub(-2) == ">>"
+			check(inc .. ("(%s 5 (%s inc))"):format(outer, inner), 6)
+			check(inc .. ("(%s 50 (%s (minus 3) inc) (minus 1))"):format(outer, inner), if last then -47 else 47)
+			for _, deep in { "->", "-?>" } do
+				check(inc .. ("(%s 50 (%s (%s (minus 3)) inc))"):format(outer, deep, inner), if last then -46 else 48)
+			end
+		end
+	end
+	check(inc .. "(-> 5 (-> (-> (-> (-> inc)))))", 6)
 end
 rejects("(macro m [n] (assert-compile (sym? n) \"m expects a name\" n) n) (m 3)", "case.taro:1:67: m expects a name")
 rejects("(macro boom [] (error \"kaboom\")) (boom)", "macro boom failed: kaboom")

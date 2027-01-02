@@ -646,7 +646,18 @@ Trial.names = {
 		end
 	end,
 	error = function(message: any, level: number?): never
-		Trial.raised = true
+		-- A value that no clause of a case matches raises through this too. The compiler puts that
+		-- call on a line that no form of the source is on: it is a failure of the function, not an
+		-- argument that the function refuses.
+		local unmatched = false
+		if message == "no case matched" and level == nil then
+			-- There is no caller to look at where error is itself a coroutine's function.
+			local source, line = debug.info(2, "sl")
+			local map = if source then maps[source:match('^%[string "(.*)"%]$') or ""] else nil
+			local marks = if map then map.lines[line] else nil
+			unmatched = marks ~= nil and #marks == 0
+		end
+		Trial.raised = not unmatched
 		-- One level more, for this function.
 		return error(message, if level == 0 then 0 else (level or 1) + 1)
 	end,

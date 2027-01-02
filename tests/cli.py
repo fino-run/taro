@@ -214,6 +214,59 @@ class CliTests(unittest.TestCase):
 """
         return program, asked, release
 
+    def auto(self, source):
+        self.write("a.taro", source)
+        return self.taro("test", "--auto", "a.taro")
+
+    def test_a_case_that_no_clause_matches_is_a_failure(self):
+        self.write("other.taro", "(fn pick [x: number] -> number (case x 1 2))\n{: pick}\n")
+        result = self.auto("""(type-alias Shape (| {:tag "circle" :r number} {:tag "rect" :w number}))
+(local other (require :./other))
+(macro one [x] `(case ,x 1 2))
+(fn area [s: Shape] -> number (case s {:tag :circle : r} r))
+(fn matched [s: Shape] -> number (match s {:tag :circle : r} r))
+(fn caught [x: number] -> number (case-try x 1 2 (catch 3 4)))
+(fn from-macro [x: number] -> number (one x))
+(fn several [x: number] -> (values number string) (case x 1 (values 1 :a)))
+(fn shadowed [error: string x: number] -> number (case x 1 2))
+(fn calls [x: number] -> number (area {:tag :rect :w x}))
+(fn elsewhere [x: number] -> number (other.pick x))
+(fn in-coroutine [x: number] -> number ((coroutine.wrap (fn [] -> number (case x 1 2)))))
+{: area : matched : caught : from-macro : several : shadowed : calls : elsewhere : in-coroutine}
+""")
+        self.assertIn('FAIL a.taro: (area {:tag "rect" :w 0})\n  a.taro:4:', result.stdout)
+        self.assertIn("FAIL a.taro: (elsewhere 0)\n  other.taro:1:", result.stdout)
+        self.assertEqual(result.stdout.count("no case matched"), 9, result.stdout)
+        self.assertIn("9 functions, 0 passed, 9 failed, 0 skipped", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_the_same_error_from_the_function_itself_refuses_the_argument(self):
+        # Some of these compile to the line that a case without a match writes.
+        result = self.auto("""(macro boom [] `(error "no case matched"))
+(macro built [] (list (sym :error) "no case matched"))
+(fn in-if [x: number] -> number (if (> x 0) x (error "no case matched")))
+(fn in-when [x: number] -> number (when (< x 0) (error "no case matched")) x)
+(fn in-arm [x: number] -> number (case x 1 2 _ (if (< x 0) (error "no case matched") 3)))
+(fn from-macro [x: number] -> number (when (< x 0) (boom)) x)
+(fn from-built [x: number] -> number (when (< x 0) (built)) x)
+(fn spread [x: number] -> number
+  (when (< x 0)
+    (error
+      "no case matched"))
+  x)
+(fn threaded [x: number] -> number (when (< x 0) (-> "no case matched" error)) x)
+(fn as-value [x: number] -> number (local e error) (when (< x 0) (e "no case matched")) x)
+(fn with-level [x: number] -> number (when (< x 0) (error "no case matched" 2)) x)
+(fn rethrown [x: number] -> number
+  (local (ok _) (pcall (fn [] -> number (case x 1 2))))
+  (if (or ok (> x 0)) x (error "no case matched")))
+(fn no-caller [x: number] -> number (when (< x 0) ((coroutine.wrap error) "no case matched")) x)
+{: in-if : in-when : in-arm : from-macro : from-built : spread : threaded : as-value : with-level : rethrown
+ : no-caller}
+""")
+        self.assertIn("11 functions, 11 passed, 0 failed, 0 skipped", result.stdout)
+        self.assertEqual(result.returncode, 0)
+
     def test_timeout_that_is_not_caught_ends_at_once(self):
         for mode in ["file", "task"]:
             with self.subTest(mode=mode):

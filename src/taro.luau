@@ -211,6 +211,31 @@ local function isCall(node: Node): boolean
 	return head.kind ~= "symbol" or head.value == ":" or not (special[head.value] or infix[head.value])
 end
 
+-- Whether the Luau spelling of a result type says that it allows nil.
+local function nilableText(text: string): boolean
+	return text:match("%?$") ~= nil or text == "any" or text == "unknown" or text == "nil"
+		or text:match("|%s*nil%)?$") ~= nil or text:match("^%(?nil%s*|") ~= nil
+end
+
+-- Whether the declared result `node`, spelled `text` in Luau, allows nil. A pack does where each of
+-- its types does. A variadic type may stand for no value, so it rules nothing out, and nor does the
+-- empty pack: a case that matches nothing gives no results there. A type parameter T... rules nil
+-- out, since it may stand for any values.
+local function allowsNil(node: Node, text: string, path: string): boolean
+	if not isForm(node, "values") then
+		return nilableText(text)
+	end
+	for i = 2, #node.items do
+		local item = node.items[i]
+		if item.kind == "symbol" and item.value:sub(1, 3) == "..." then
+			continue
+		elseif Types.packName(item) or not nilableText(Types.emit(item, path, false, function() end)) then
+			return false
+		end
+	end
+	return true
+end
+
 local deepSimple: (Node) -> boolean
 
 -- True when a form compiles to a Luau expression without hoisting statements, apart from
@@ -1623,9 +1648,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			local text = typed(items, start + 1, true)
 			resultType = ": " .. text
 			-- A case that matches nothing returns nil, unless the declared type rules nil out.
-			local nilable = text:match("%?$") or text == "any" or text == "unknown" or text == "nil"
-				or text:match("|%s*nil%)?$") or text:match("^%(?nil%s*|")
-			if not nilable then
+			if not allowsNil(items[start + 1], text, path) then
 				scope[strictResultKey] = inLoop
 			end
 			if text == "nil" or text == "()" then
@@ -1659,10 +1682,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local added = addedReturn(declared)
 		local empty = declared and added == "return" and #declared.items == 1
 		scope[addedKey] = if added then { target = added, mutable = false, declared = if empty then "()" else nil } else nil
-		-- (values) does not rule out nil: a case that matches nothing gives no results.
-		if empty then
-			scope[strictResultKey] = nil
-		end
 		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
 		if added == "return" then
 			-- The end of the function returns without it.

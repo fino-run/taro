@@ -1071,6 +1071,19 @@ class CodegenTests(unittest.TestCase):
                 use = "\n(print f)\n" if "(fn f" in program else ""
                 self.assertEqual(self.check_lines(self.CASE_TYPES + program + use), (1, expected))
 
+    def test_case_with_an_optional_declared_pack(self):
+        target = self.compile("""
+            (fn one [x: number] -> (values number?) (case x 1 2))
+            (fn either [x: number] -> (values (| nil number)) (case x 1 2))
+            (fn both [x: number] -> (values number? string?) (case x 1 (values 1 "a")))
+            (fn rest [x: number] -> (values ...number) (case x 1 2))
+            (fn nothing [x: number] -> (values) (case x 1 (print x)))
+            (print (one 0) (either 0) (one 1))
+            (print (select :# (both 0)) (select :# (rest 0)) (select :# (nothing 0)))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["nil", "nil", "2", "2", "0", "0"])
+
     def test_check_accepts_cases(self):
         # Cases that check has no ground to report, for their values or their types.
         program = self.CASE_TYPES + """

@@ -584,6 +584,31 @@ check("#!/x", nil)
 rejects("#!/x\n(+ 1", "case.taro:2:1: unclosed list")
 rejects("(+ 1 2)\n#!/x", "case.taro:2:2: invalid or unbound symbol !/x")
 rejects(" #!/x\n1", "case.taro:1:3: invalid or unbound symbol !/x")
+-- A case that no clause matches gives nil where every type of a declared pack allows it (#298)
+local function unmatched(declared, x)
+	return "(type-alias Found number?) (fn f [x: number] -> " .. declared .. " (case x 1 (values 1 2))) (f " .. x .. ")"
+end
+for _, declared in { "(values number? string?)", "(values number?)", "(values ...number)", "(values number? ...string)",
+	"(values any unknown nil)", "(values (| number nil) (| nil string))", "(values Found? number?)" } do
+	check(unmatched(declared, 0), nil)
+end
+for _, declared in { "(values number number?)", "(values number? number)", "(values number (| string nil))",
+	"(values (| nil string) number)", '(values :ready? number?)', '(values "a?")', "(values Found number?)", "Found",
+	":ready?", '"a?"' } do
+	check(unmatched(declared, 1), 1)
+	local ok, err = pcall(evaluate, unmatched(declared, 0))
+	assert(not ok and tostring(err):find("no case matched", 1, true), declared .. ": " .. tostring(err))
+end
+rejects(unmatched("(values ...number string?)", 0), "only the last type can be variadic")
+-- The case gives one nil for each fixed type of the pack, so nothing for (values)
+for declared, expected in {
+	["(values)"] = 0, ["(values ...number)"] = 0, ["(values number?)"] = 1, ["(values number? ...string)"] = 1,
+	["(values number? string?)"] = 2,
+} do
+	local got = select("#", evaluate(unmatched(declared, 0)))
+	assert(got == expected, ("%s: expected %d values, got %d"):format(declared, expected, got))
+end
+
 -- pick-values (#75)
 local three = "(fn f [] (values 1 2 3)) "
 check(three .. "(local (a b c) (pick-values 2 (f))) (.. a b (tostring c))", "12nil")

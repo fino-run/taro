@@ -1189,7 +1189,9 @@ Luau refines types through the generated tests, so matching `{:kind :circle}` on
     {:kind :rect : w : h} (* w h)))
 ```
 
-With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`.
+With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out.
+
+The name of a type alias rules `nil` out unless it is written with `?`, such as `Found?`. In a union, write `nil` first or last: `(| number nil string)` and `(| number string?)` still raise.
 
 `taro check` compares the tags in the patterns with the type of the value. A tag is a keyword, a string, `true` or `false`, as the pattern itself or as a field of a record pattern. With `:rct` in place of `:rect` above, it reports:
 

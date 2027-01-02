@@ -1243,7 +1243,8 @@ class CliTests(unittest.TestCase):
         result = self.taro("test")
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("7 tests, 7 passed, 0 failed\n", "", 0))
         self.write("a.taro", """(local here (coroutine.running))
-(fn same [n: number] -> number (assert (= here (coroutine.running))) n)
+; Not an assertion, which --auto takes for the function's refusal of its argument.
+(fn same [n: number] -> number (local none: any nil) (if (= here (coroutine.running)) n (. none :x)))
 {: same}
 """)
         result = self.taro("test", "--auto")
@@ -1269,6 +1270,29 @@ class CliTests(unittest.TestCase):
                          "FAIL last\n  a_test.taro:10:15: 3: expected 2, got 3\n"
                          "4 tests, 1 passed, 3 failed\n")
         self.assertEqual((result.stderr, result.returncode), ("", 1))
+
+    def test_testing_descriptions_go_with_a_cancelled_thread_only(self):
+        head = "(import-macros :@taro/test)\n(local t (require :@lune/task))\n"
+        self.write("a_test.taro", head + """(local me (coroutine.running))
+(t.delay 0.05 (fn [] (t.cancel me)))
+(testing "unwound file" (t.wait 0.2))
+""")
+        self.write("b_test.taro", "(import-macros :@taro/test)\n(assert-eq 1 2)\n")
+        result = self.taro("test")
+        self.assertIn("ERROR b_test.taro\n  b_test.taro:2:1: 2: expected 1, got 2\n", result.stdout)
+        self.assertNotIn("unwound", result.stdout)
+        # One that another thread is still in stays when the next test starts. The flags order the two.
+        (self.directory / "a_test.taro").unlink()
+        self.write("b_test.taro", head + """(var inside false)
+(var began false)
+(deftest starts
+  (t.spawn (fn [] (testing "elsewhere" (set inside true) (while (not began) (t.wait 0.01)) (assert-eq 1 2)) nil))
+  (while (not inside) (t.wait 0.01)))
+(deftest waits (set began true) (t.wait 0.3))
+""")
+        result = self.taro("test")
+        self.assertIn("elsewhere: 2: expected 1, got 2", result.stderr)
+        self.assertEqual(result.stdout, "2 tests, 2 passed, 0 failed\n")
 
     def test_cancelled_loading_of_a_test_file_fails_and_the_run_goes_on(self):
         head = "(import-macros :@taro/test)\n(local t (require :@lune/task))\n"

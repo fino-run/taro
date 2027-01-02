@@ -1517,6 +1517,7 @@ local function watched(what: string, work: (...any) -> ...any, ...: any): (boole
 				-- A thread that finishes sets its result first, so a dead one without was cancelled.
 				if coroutine.status(thread) == "dead" then
 					table.clear(loading) -- of the requires that it was in
+					pcall(function() loaded["@taro/test"]["reset-testing"]() end) -- and of testing
 					results = table.pack(false, "its thread was cancelled")
 					task.spawn(here)
 					return
@@ -1676,8 +1677,6 @@ if command == "test" then
 				continue
 			end
 			ran += 1
-			-- A test that was cancelled left the descriptions of the testing forms that it was in.
-			library["reset-testing"]()
 			local ok, err = watched("the test " .. entry.name, entry.test)
 			if not ok then
 				failed += 1

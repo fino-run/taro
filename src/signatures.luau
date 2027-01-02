@@ -3,6 +3,7 @@
 -- types of a function literal's parameters at a call: Luau does not infer them when the
 -- function called is generic.
 local Reader = require("./reader")
+local Types = require("./types")
 type Node = Reader.Node
 
 export type Parameter = { type: Node?, rest: boolean }
@@ -10,6 +11,10 @@ export type Signature = { generics: {[string]: boolean}, parameters: {Parameter}
 
 local function token(node: Node?, value: string): boolean
 	return node ~= nil and node.kind == "symbol" and node.value == value
+end
+
+local function typeAt(items: {Node}, index: number): Node?
+	return if items[index] then Types.plain(items[index]) else nil
 end
 
 -- The parameters of a vector such as [f: (-> [T] U) xs: [T]].
@@ -20,10 +25,10 @@ local function parameters(vector: Node): {Parameter}
 		local item = items[i]
 		local rest = item.kind == "symbol" and item.value:match("^%.%.%.:?$") ~= nil
 		if item.kind == "symbol" and item.value:sub(-1) == ":" and #item.value > 1 then
-			table.insert(found, { type = items[i + 1], rest = rest })
+			table.insert(found, { type = typeAt(items, i + 1), rest = rest })
 			i += 2
 		elseif item.kind ~= "symbol" and token(items[i + 1], ":") then
-			table.insert(found, { type = items[i + 2], rest = false })
+			table.insert(found, { type = typeAt(items, i + 2), rest = false })
 			i += 3
 		else
 			table.insert(found, { type = nil, rest = rest })
@@ -53,7 +58,7 @@ local function ofFn(node: Node): (Signature?, string?)
 	if not vector or vector.kind ~= "vector" then
 		return nil, nil
 	end
-	local result = if token(node.items[index + 1], "->") then node.items[index + 2] else nil
+	local result = if token(node.items[index + 1], "->") then typeAt(node.items, index + 2) else nil
 	return { generics = generics, parameters = parameters(vector), result = result }, name
 end
 

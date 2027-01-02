@@ -1727,6 +1727,24 @@ local function sameFile(first: string, second: string): boolean
 	return fileName(first) == fileName(second) and noted(directories, parent(second)) ~= nil
 end
 
+-- Whether two paths name one directory. A copy that keeps its times looks the same, so a file is
+-- written to tell them apart: it shows in both only where they are one.
+local function sameDirectory(first: string, second: string): boolean
+	local directories: {[string]: {{any}}} = {}
+	noted(directories, first, true)
+	if not noted(directories, second) then
+		return false
+	end
+	local probe = (".taro-probe-%d"):format(math.random(1, 1e9))
+	-- Where nothing can be written, they cannot be told apart.
+	if not pcall(fs.writeFile, join(second, probe), "") then
+		return true
+	end
+	local shown = fs.isFile(join(first, probe))
+	fs.removeFile(join(second, probe))
+	return shown
+end
+
 -- Every file below `root`, hidden ones too, but for those below the path of `out`. A directory that
 -- cannot be read holds none, and one that `root` is in is not entered: a link can lead back up.
 -- A link can make the output a directory of the source, which is then entered like any other.
@@ -1846,6 +1864,8 @@ end
 local function refuseSource(out: string)
 	if sameFile(input, out) then
 		exitWith(out .. ": the output is the input file; choose another path", 1)
+	elseif isDirectory and sameDirectory(input, out) then
+		exitWith(out .. ": the output is the input directory; choose another path", 1)
 	-- Windows drops the dots and spaces that end a name.
 	elseif not isDirectory and out:lower():gsub("[. ]+$", ""):match("%.taro$") then
 		exitWith(out .. ": an output that ends in .taro would be Taro source; choose another path", 1)
@@ -1949,7 +1969,7 @@ if command == "build" then
 		end
 		-- Where `out` is inside the directory that is built, which is not among its files.
 		local skipped = Paths.below(Paths.absolute(out, workingDirectory), Paths.absolute(input, workingDirectory))
-		for _, relative in walk(input, if skipped and skipped ~= "" then join(input, skipped) else out) do
+		for _, relative in walk(input, if skipped then join(input, skipped) else out) do
 			local source = join(input, relative)
 			if relative:match("%.taro$") then
 				placed[source] = luauName(relative)
@@ -1973,7 +1993,7 @@ if command == "build" then
 					return true
 				end
 			end
-			return skipped ~= nil and skipped ~= "" and Paths.below(within, skipped) ~= nil
+			return skipped ~= nil and Paths.below(within, skipped) ~= nil
 		end
 		local function follow(from: string, code: string, copied: boolean)
 			-- A module that binds require may call what it bound: nothing that it names is missing.
@@ -2070,23 +2090,17 @@ if command == "build" then
 				table.insert(stale, path)
 			end
 		end
-		-- An output that is the input directory is written to as it is.
-		local own: {[string]: {{any}}} = {}
-		noted(own, input, true)
-		local left: {[string]: boolean} = {}
-		if not noted(own, out) then
-			local writes: {{path: string, text: string}} = {}
-			for _, file in files do
-				table.insert(writes, { path = join(out, file.target), text = file.code })
-			end
-			left = unchanged(writes, stale, function(): {string}
-				local sources = sourcesRead()
-				for _, path in everyFile(input, out) do
-					table.insert(sources, path)
-				end
-				return sources
-			end)
+		local writes: {{path: string, text: string}} = {}
+		for _, file in files do
+			table.insert(writes, { path = join(out, file.target), text = file.code })
 		end
+		local left = unchanged(writes, stale, function(): {string}
+			local sources = sourcesRead()
+			for _, path in everyFile(input, out) do
+				table.insert(sources, path)
+			end
+			return sources
+		end)
 		for _, path in stale do
 			fs.removeFile(path)
 		end

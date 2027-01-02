@@ -519,6 +519,43 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(result.stderr, "")
                     self.assertEqual(result.returncode, 0)
 
+    def test_nothing_is_reported_after_an_exit(self):
+        # One thread keeps Lune busy, so that the exit and the watcher are due in the same turn.
+        busy = """(local lt (require :@lune/task))
+(local luau (require :@lune/luau))
+(lt.delay 0.001 (fn [] (local start (os.clock)) (while (< (os.clock) (+ start 0.1)))))
+"""
+        native = "(luau.load \"require('@lune/process').exit(3)\")"
+        programs = {
+            "at the top level": ("(lt.wait 0.005)\n(process.exit 3)", 3, ""),
+            "by a loaded chunk": (f"(lt.wait 0.005)\n({native})", 3, ""),
+            "by an error": ('(lt.wait 0.005)\n(error "boom" 0)', 1, "boom\n"),
+            "beside a yield": ("(lt.delay 0.005 (fn [] (process.exit 3)))\n(coroutine.yield)", 3, ""),
+            "by a loaded chunk beside a yield": (f"(lt.delay 0.005 {native})\n(coroutine.yield)", 3, ""),
+        }
+        for name, (ending, code, errors) in programs.items():
+            for mode, result in self.modes(busy + ending + "\n"):
+                with self.subTest(name, mode=mode):
+                    self.assertEqual((result.returncode, result.stdout), (code, ""))
+                    self.assertEqual(result.stderr.replace("task: go\n", "").replace("task go: ", ""), errors)
+        self.write("exit_test.taro", "(import-macros :@taro/test)\n" + busy + "(deftest goes (lt.wait 0.005) (process.exit 3))\n")
+        entry = "(local lt (require :@lune/task))\n(do (lt.wait 0.005) (process.exit 3))\n"
+        for mode, result in [("test", self.taro("test", "exit_test.taro")),
+                             ("repl", self.taro("repl", input=entry))]:
+            with self.subTest(mode):
+                self.assertEqual((result.returncode, result.stderr), (3, ""))
+
+    def test_thread_kept_by_userdata_in_the_globals_ends_as_lune_ends_it(self):
+        program = """(local proxy (newproxy true))
+(tset (getmetatable proxy) :thread (coroutine.running))
+(tset _G :proxy proxy)
+(print "before")
+(coroutine.yield)
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "before\n", ""))
+
     def test_thread_that_nothing_keeps_is_stuck_beside_a_table_in_the_globals(self):
         program = '(tset _G :config {:a 1})\n(coroutine.yield)\n'
         for mode, result in self.modes(program):

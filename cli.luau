@@ -1,6 +1,6 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
-local process = require("@lune/process")
+local lune = require("@lune/process")
 local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
 local task = require("@lune/task")
@@ -17,6 +17,22 @@ local Scaffold = require("./src/scaffold")
 local Mcp = require("./src/mcp")
 local OpenApi = require("./src/openapi")
 local Tags = require("./src/tags")
+
+-- Set as soon as process.exit is called. Lune suspends the caller and ends the process only after
+-- every thread that is due has run, so the watcher may run in between, and has to leave it at that.
+local exiting = false
+-- Lune's process, for this script and the programs it runs, with an exit that the watcher sees.
+local process: typeof(lune) = table.clone(lune)
+process.exit = function(code: number?)
+	local before = exiting
+	exiting = true
+	local fine, problem = pcall(lune.exit, code)
+	-- Only an argument that Lune refuses comes back as an error.
+	if not fine then
+		exiting = before
+		error(problem, 2)
+	end
+end :: any
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.3.0" -- x-release-please-version
@@ -85,6 +101,8 @@ end
 taskRequires["task-root"] = { module = "@taro/task", field = "task-root" }
 
 local function exitWith(message: string, code: number): never
+	-- Writing the message waits, and the exit is decided already.
+	exiting = true
 	stdio.ewrite(Diagnostics.briefText(message) .. "\n")
 	return process.exit(code)
 end
@@ -560,6 +578,7 @@ end
 -- the next reply, and the Lune modules that write or read the terminal are replaced.
 local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
 local hostModules: {[string]: any} = {}
+hostModules["@lune/process"] = process
 local printers: {[string]: (...any) -> ()} = {}
 -- Gives `print` and `warn` other places to write to. Macros run with this script's globals, and
 -- loaded code gets the same two functions. The globals are set by code that assigns them, since
@@ -945,8 +964,8 @@ local function collect()
 	end
 end
 
--- What the thread in `watched` does: "waits" for Lune's scheduler, "yields" on its own, is "dead",
--- or is "gone". With "yields", also the place of the yield, in a file of the program if the thread
+-- What the thread in `watched` does: "waits" for Lune's scheduler, "yields" on its own, "exits",
+-- is "dead", or is "gone". With "yields", also the place of the yield, in a file of the program if the thread
 -- is in one, else in a library.
 local function look(watched: {[thread]: boolean}): (string, string?)
 	for thread in watched do
@@ -963,6 +982,11 @@ local function look(watched: {[thread]: boolean}): (string, string?)
 			-- Lune's functions that wait for its scheduler yield from a chunk of this name.
 			if source == "__mlua_async_poll" then
 				return "waits", nil
+			end
+			-- process.exit as Lune has it, which a loaded chunk can still reach.
+			if source == "__scheduler_exit" then
+				exiting = true
+				return "exits", nil
 			end
 			local name = source:match('^%[string "(.*)"%]$')
 			if name and line > 0 then
@@ -990,12 +1014,12 @@ local function startWatched(watched: {[thread]: boolean}, box: {any}, done: (any
 end
 
 local globalsAtStart = table.clone(_G)
--- Whether the globals may keep a thread: the program has put a table, a function or a thread in _G,
+-- Whether the globals may keep a thread: the program has put a table, function, thread or userdata in _G,
 -- or may have written a global.
 local function keptInGlobals(): boolean
 	local function holds(value: any): boolean
 		local kind = type(value)
-		return kind == "table" or kind == "function" or kind == "thread"
+		return kind == "table" or kind == "function" or kind == "thread" or kind == "userdata"
 	end
 	if writesGlobals or getmetatable(_G :: any) ~= nil then
 		return true
@@ -1036,6 +1060,10 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		return results
 	end
 	local state, place = look(watched)
+	-- The process is ending: the caller does not go on, and nothing is reported.
+	if exiting then
+		coroutine.yield()
+	end
 	-- The modules that the thread was loading can be required again.
 	local function release()
 		for path, owner in loading do
@@ -1064,7 +1092,7 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		while true do
 			grip()
 			task.wait(0.01)
-			if results then
+			if results or exiting then
 				return
 			end
 			local now, at = look(watched)
@@ -1090,6 +1118,13 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 				end
 			end
 			if now ~= "waits" then
+				-- A thread that is due now may call process.exit first. Lune checks for an exit
+				-- before it runs what task.defer queued.
+				task.defer(coroutine.running())
+				coroutine.yield()
+				if exiting then
+					return
+				end
 				abandon(if now == "dead" then "cancelled" else "stuck")
 				task.spawn(waiter :: thread)
 				return

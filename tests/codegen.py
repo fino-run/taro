@@ -1111,6 +1111,83 @@ class CodegenTests(unittest.TestCase):
                 use = "\n(print f)\n" if "(fn f" in program else ""
                 self.assertEqual(self.check_lines(self.CASE_TYPES + program + use), (1, expected))
 
+    def test_functions_with_several_results_that_end_in_error(self):
+        # check accepts them (#332), and they raise and exit as before.
+        program = """
+(fn none [] -> (values) (error "none" 0))
+(fn two [x: number] -> (values number string) (if (> x 0) (values x "a") (error "two" 0)))
+(fn forms [x: number] -> (values number number)
+  (if (= x 1) (error "a" 0) (= x 2) (-> "b" error) (error "c" 0)))
+(fn cases [x: number] -> (values number number)
+  (case x 1 (values 1 2) 2 (do (print x) (error "d" 0)) _ (let [m "e"] (error m 0))))
+(fn clauses [x: number] -> (values number number) (match x 1 (error "f" 0) _ (error "g" 0)))
+(fn threads [x: string?] -> (values) (-?> x error))
+(fn spread [x: number] -> (values number string) (if (> x 0) (values (two x)) (error "h" 0)))
+(fn nested [] -> (values number number)
+  (local g (fn [y: string] -> number (error y 0)))
+  (local h #(error $1 0))
+  (print (pcall g "i"))
+  (print (pcall h "j"))
+  (error "k" 0))
+(fn generic<T...> [...: T...] -> (values T...) (error "l" 0))
+(fn bare<T...> [...: T...] -> T... (error "m" 0))
+(fn branches<T...> [x: boolean ...: T...] -> T... (if x (error "n" 0) (error "o" 0)))
+(fn quit [] -> (values) (process.exit 4))
+(fn stop [x: number] -> (values number number) (if (> x 0) (values x x) (process.exit 3)))
+(print (pcall none))
+(print (pcall two 0))
+(print (pcall forms 1))
+(print (pcall forms 2))
+(print (pcall cases 2))
+(print (pcall clauses 1))
+(print (pcall threads "m"))
+(print (select :# (threads nil)))
+(print (pcall spread 0))
+(print (pcall nested))
+(print (pcall generic 1))
+(print (pcall bare 1))
+(print (pcall branches true 1))
+(print quit)
+(print (stop 1))
+(stop 0)
+(print "not reached")
+"""
+        # check runs luau-analyze, which would also report a function without a last return.
+        self.assertEqual(self.check_lines(program), (0, []))
+        result = run("lune", "run", "cli.luau", self.directory / "main.taro", check=False)
+        self.assertEqual(result.returncode, 3)
+        words = result.stdout.split()
+        self.assertEqual(words[-2:], ["1", "1"])
+        for message in ["none", "two", "a", "d", "f", "h", "i", "j", "k", "l", "m", "n"]:
+            self.assertIn(message, words)
+
+    def test_generic_results_that_can_be_missing_or_that_raise(self):
+        # T... may stand for values, so check reports a path without them, and none that raises.
+        for result in ["T...", "(values T...)"]:
+            with self.subTest(result=result):
+                code, lines = self.check_lines(f"""(fn maybe<T...> [x: boolean ...: T...] -> {result} (when x (values ...)))
+(local a: number (maybe false 1))
+(print (+ a 1))
+""")
+                errors = [line for line in lines if "TypeError" in line]
+                self.assertEqual((code, [line.split(":")[0] for line in errors]), (1, ["1"]), lines)
+                self.assertIn("but got 'nil'", errors[0])
+                program = f"""(fn abort<T...> [] -> {result} (error "stop" 0))
+(print (pcall abort))
+"""
+                self.assertEqual(self.check_lines(program), (0, []))
+                self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["false", "stop"])
+
+    def test_check_reports_a_fixed_result_missing_before_a_generic_pack(self):
+        # Every fixed type takes a nil, so an any first does not hide a number that is missing.
+        code, lines = self.check_lines("""(fn f<T...> [...: T...] -> (values any number T...) (while false (print 1)))
+(local (_ b) (f 1))
+(print (+ b 1))
+""")
+        errors = [line for line in lines if "TypeError" in line]
+        self.assertEqual((code, [line.split(":")[0] for line in errors]), (1, ["1"]), lines)
+        self.assertIn("but got 'nil'", errors[0])
+
     def test_case_with_an_optional_declared_pack(self):
         target = self.compile("""
             (fn one [x: number] -> (values number?) (case x 1 2))

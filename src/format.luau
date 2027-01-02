@@ -383,7 +383,9 @@ local function format(source: string, filename: string): string
 	while lines[#lines] == "" do
 		table.remove(lines)
 	end
-	return header .. (if #lines == 0 then "" else table.concat(lines, "\n") .. "\n")
+	local formatted = header .. (if #lines == 0 then "" else table.concat(lines, "\n") .. "\n")
+	-- A mark that is code must not move to the first byte, where the reader would skip it.
+	return if Reader.unmarked(formatted) == formatted then formatted else " " .. formatted
 end
 
 return { format = format }

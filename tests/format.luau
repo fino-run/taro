@@ -119,6 +119,8 @@ local cases: {{string}} = {
 	{ "#!/x\n\n\n(a)\n", "#!/x\n(a)\n" },
 	{ "#!/x  ", "#!/x  \n" },
 	{ "#!/x\r\n(a)", "#!/x\n(a)\n" },
+	-- Only line 1 is a `#!` line, so a second one is code, and is formatted as code.
+	{ "#!/x\n#!/y  (local a: {b} 1)", "#!/x\n#!/y (local a: [b] 1)\n" },
 	-- A byte order mark at the start of the file is left out. One anywhere else stays.
 	{ "\239\187\191( print  1 )", "(print 1)\n" },
 	{ "\239\187\191#!/x\n( a )", "#!/x\n(a)\n" },
@@ -230,6 +232,20 @@ local function keepsForms(name: string, source: string): string?
 		return nil
 	end
 	return formatted
+end
+
+-- Output that keeps the forms and does not change in a second pass. A mark that is code must not
+-- come to the start of the output, where the reader would skip it.
+local kept: {{string}} = {
+	{ " \239\187\191 (a)", " \239\187\191 (a)\n" },
+	{ "\239\187\191\239\187\191(a)", " \239\187\191 (a)\n" },
+}
+for _, case in kept do
+	checked += 1
+	local result = keepsForms(show(case[1]), case[1])
+	if result and result ~= case[2] then
+		fail(show(case[1]), "gave " .. show(result) .. ", expected " .. show(case[2]))
+	end
 end
 
 local function files(dir: string): {string}

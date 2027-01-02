@@ -807,6 +807,48 @@ class CodegenTests(unittest.TestCase):
         result = run("lune", "run", "cli.luau", "check", "--native", source, check=False)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
 
+    def test_added_results_of_a_pack(self):
+        # Where the compiler adds the result, it writes what the declared pack has (#294, #299).
+        target = self.compile("""
+            (local seen: [number] [])
+            (fn show [xs: [number]] -> (values) (each [_ x (ipairs xs)] (table.insert seen x)))
+            (fn count-down [x: number] -> (values) (var n x) (while (> n 0) (set n (- n 1))))
+            (fn store [x: number] -> (values) (set (. seen 1) x))
+            (fn match-one [x: number] -> (values) (case x 1 (print :one)))
+            (fn either [x: number] -> (values) (if (> x 1) (print :a) (print :b)))
+            (fn try-two [x: number] -> (values) (match-try x 1 2 2 (print :two)))
+            (fn outer [x: number] -> (values number? string?)
+              (fn strict [] -> number (case x 1 2))
+              (fn loose [] (when (> x 1) 1))
+              (strict)
+              (loose)
+              (when (> x 1) (values 1 "a")))
+            (fn branch [x: number] -> (values number? string?) (if (> x 1) (values 1 "a")))
+            (fn each-two [xs: [number]] -> (values number? string?) (each [_ x (ipairs xs)] (print x)))
+            (fn thread [x: number?] -> (values number? string?) (-?> x (outer)))
+            (fn many [x: number] -> (values ...number) (when (> x 1) (values x x)))
+            (fn mixed [x: number] -> (values number? ...string) (when (> x 1) (values 1 "a")))
+            (fn pair [] -> (values number number) (values 1 2))
+            (fn one-each [x: boolean] -> (values ...number) (if x (pair) 0))
+            (fn one-or-none [x: boolean] -> (values ...number) (when x (pair)))
+            (fn quiet [x: boolean] -> (values number? string?) (if x (comment :quiet) (values 1 "a")))
+            (print (select :# (one-each true)) (select :# (one-or-none true)) (select :# (quiet true)))
+            (local t {})
+            (fn t:method [x: number] -> (values) (when (> x 1) (print x)))
+            (local anon (fn [x: number] -> (values) (for [i 1 x] (table.insert seen i))))
+            (print (select :# (show [1])) (select :# (count-down 1)) (select :# (store 1)) (select :# (match-one 3)))
+            (either 0)
+            (print (select :# (try-two 3)) (select :# (t:method 0)) (select :# (anon 1)))
+            (print (select :# (outer 1)) (select :# (branch 0)) (select :# (each-two [])) (select :# (thread nil)))
+            (print (select :# (many 0)) (select :# (mixed 0)))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(
+            run("luau", target).stdout.split(),
+            ["1", "1", "2", "0", "0", "0", "0", "b", "0", "0", "0", "2", "2", "2", "2", "0", "1"])
+        # Only mixed, whose pack has one fixed type, takes one nil.
+        self.assertEqual(target.read_text().count("return nil\n"), 1)
+
     def test_check_workarounds(self):
         # The rows of "Writing code that passes `check`" in docs/reference.md: each program fails
         # `check` with the diagnostic, and its fix passes. When a Luau upgrade makes a program pass,
@@ -843,7 +885,7 @@ class CodegenTests(unittest.TestCase):
              '(fn f [x: number] -> (values) (print x))\n(fn g [x: number] -> nil (print x) nil)\n(f 1)\n(g 1)\n'),
             (say + '(local f: (-> [string] (values)) (fn [x: string] (when (> x "a") (say "b") (say x))))\n(f "b")\n',
              "Expected this to be '()', but got 'nil'",
-             say + '(local f: (-> [string] (values)) (fn [x: string] (when (> x "a") (say "b") (say x)) (values)))\n(f "b")\n'),
+             say + '(local f: (-> [string] (values)) (fn [x: string] -> (values) (when (> x "a") (say "b") (say x))))\n(f "b")\n'),
             ('(local names ["a" "b"])\n(local name #(. names $))\n(print (name 1))\n',
              "Expected this to be 'number', but got 'unknown'",
              '(local names ["a" "b"])\n(local name #(. names (:: $ number)))\n(print (name 1))\n'),

@@ -2158,7 +2158,7 @@ class CodegenTests(unittest.TestCase):
             ("src/far.taro",): "",
             ("build", "src", "-o", "out"): "vendor/geo/src/far.taro: requires ../../shared, which is outside the library's "
                                            "directory; point the alias at a directory that holds both\n",
-            ("build", "none", "-o", "out"): "none/none.taro: cannot find module @geo/none\n",
+            ("build", "none", "-o", "out"): "none/none.taro:1:10: cannot find module @geo/none\n",
             ("file/main.taro",): "file/main.taro:1:1: file/main.taro: cannot find module @x\n",
             ("none/none.taro",): "none/none.taro:1:1: none/none.taro: cannot find module @geo/none\n",
             ("build", "root", "-o", "out"): "root/main.taro: requires @root/root/other, but the output has no one directory "

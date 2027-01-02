@@ -347,4 +347,4 @@ local function requires(code: string): {Require}
 	return found
 end
 
-return { finder = finder, place = place, requires = requires, selfName = selfName, isInit = isInit }
+return { finder = finder, place = place, requires = requires, selfName = selfName, isInit = isInit, relativeStem = relativeStem }

@@ -195,6 +195,80 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.check("empty"), (1, {
             "diagnostics": [], "unchecked": [], "failure": "empty: no .taro files to check"}))
 
+    def link(self, make, target, link, directory=False):
+        path = self.directory / link
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if directory:
+                os.symlink(target, path, target_is_directory=True)
+            elif make is os.link:
+                os.link(self.directory / target, path)
+            else:
+                os.symlink(target, path)
+        except OSError as problem:
+            self.skipTest(f"the system refuses to make a link: {problem}")
+
+    def put(self, name, text):
+        (self.directory / name).parent.mkdir(parents=True, exist_ok=True)
+        self.write(name, text)
+
+    def bytes_of(self, *names):
+        return [(self.directory / name).read_bytes() for name in names]
+
+    def test_build_replaces_a_link_in_the_output(self):
+        for number, (label, make, named) in enumerate([("to the input", os.symlink, "a"), ("to another input", os.symlink, "b"),
+                                                        ("hard", os.link, "a"), ("to nothing yet", os.symlink, "new")]):
+            with self.subTest(label):
+                source, out = f"source{number}", f"dist{number}"
+                self.put(f"{source}/a.taro", "(print 5)\n")
+                self.put(f"{source}/b.taro", "(print 6)\n")
+                before = self.bytes_of(f"{source}/a.taro", f"{source}/b.taro")
+                target = f"{source}/{named}.taro"
+                self.link(make, target if make is os.link else f"../{target}", f"{out}/a.luau")
+                for _ in range(2):
+                    self.assertEqual(self.taro("build", source, "-o", out).returncode, 0)
+                self.assertEqual(self.bytes_of(f"{source}/a.taro", f"{source}/b.taro"), before)
+                self.assertFalse((self.directory / source / "new.taro").exists())
+                self.assertFalse((self.directory / out / "a.luau").is_symlink())
+                self.assertEqual(self.lune(f"{out}/a").stdout, "5\n")
+
+    def test_build_of_one_file_and_print_replace_a_link(self):
+        self.put("a.taro", "(print 5)\n")
+        self.put("b.taro", "(print 6)\n")
+        before = self.bytes_of("a.taro", "b.taro")
+        for out, args in [("built.luau", ["build", "a.taro", "-o", "built.luau"]), ("printed.luau", ["-c", "a.taro", "-o", "printed.luau"])]:
+            with self.subTest(out):
+                self.link(os.symlink, "b.taro", out)
+                self.assertEqual(self.taro(*args).returncode, 0)
+                self.assertEqual(self.bytes_of("a.taro", "b.taro"), before)
+                self.assertFalse((self.directory / out).is_symlink())
+                self.assertEqual(self.lune(out.removesuffix(".luau")).stdout, "5\n")
+
+    def test_build_loses_nothing_through_a_linked_directory(self):
+        # The copy of sub/helper.luau would go where it is, and the module is new there.
+        self.put("source/sub/main.taro", "(print 5)\n")
+        self.put("source/sub/helper.luau", "return 1\n")
+        before = self.bytes_of("source/sub/main.taro", "source/sub/helper.luau")
+        self.link(os.symlink, "../source/sub", "dist/sub", directory=True)
+        self.assertEqual(self.taro("build", "source", "-o", "dist").returncode, 0)
+        self.assertEqual(self.bytes_of("source/sub/main.taro", "source/sub/helper.luau"), before)
+        # Here the module would go where another source file is.
+        self.put("src/sub/main.taro", "(print 5)\n")
+        self.put("src/other/main.luau", "return 2\n")
+        self.link(os.symlink, "../src/other", "out/sub", directory=True)
+        result = self.taro("build", "src", "-o", "out")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("out/sub/main.luau: the output is the source file src/other/main.luau", result.stderr)
+        self.assertEqual(self.bytes_of("src/other/main.luau"), [b"return 2\n"])
+        self.assertFalse((self.directory / "out/other").exists())
+
+    def test_build_into_the_input_keeps_its_luau_files(self):
+        self.put("src/main.taro", "(print (require :./helper))\n")
+        self.put("src/helper.luau", "return 1\n")
+        self.assertEqual(self.taro("build", "src", "-o", "src").returncode, 0)
+        self.assertEqual(self.bytes_of("src/helper.luau"), [b"return 1\n"])
+        self.assertEqual(self.lune("src/main").stdout, "1\n")
+
     def test_pending_work_of_the_tasks_file_and_of_a_dependency(self):
         self.write("tasks.taro", """; tasks.taro
 (local t (require :@lune/task))

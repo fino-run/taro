@@ -267,6 +267,17 @@ local function holds(test: (string) -> boolean, path: string): boolean
 	return read and found
 end
 
+-- Writes a file of a build. The entry that is there goes first, so that a link, symbolic or hard,
+-- is replaced by a file and what it names keeps its bytes.
+local function replaceFile(path: string, text: string)
+	local removed, problem = pcall(fs.removeFile, path)
+	-- Where there is nothing to remove, or a directory, writing says what is wrong, if anything.
+	if not removed and not tostring(problem):find("os error [23]%)") and not holds(fs.isDir, path) then
+		error(problem, 0)
+	end
+	fs.writeFile(path, text)
+end
+
 -- The files that fmt and check work on: each file named, and the .taro files under each
 -- directory named, in order, each once. A path that does not exist ends the command, with `stop` if
 -- it is given.
@@ -1613,6 +1624,36 @@ local function sameFile(first: string, second: string): boolean
 	return read and same
 end
 
+-- Whether two paths name one directory, by the same test as for a file: its times and what is in it.
+local function sameDirectory(first: string, second: string): boolean
+	local function state(path: string): (any, any, string)
+		local metadata = fs.metadata(path)
+		local names = fs.readDir(path)
+		table.sort(names)
+		return metadata.modifiedAt or false, metadata.createdAt or false, table.concat(names, "/")
+	end
+	if first == second then
+		return true
+	end
+	local read, same = pcall(function(): boolean
+		local modified, created, names = state(first)
+		local otherModified, otherCreated, otherNames = state(second)
+		return modified == otherModified and created == otherCreated and names == otherNames
+	end)
+	return read and same
+end
+
+-- The one of `sources`, listed by name in lower case, that is the entry at `path`, if any: removing
+-- or writing `path` would then change it, as where a directory of the output is a link to it.
+local function sourceAt(sources: {[string]: {string}}, path: string): string?
+	for _, source in sources[(path:match("[^/]*$") :: string):lower()] or {} do
+		if holds(isFile, path) and sameDirectory(parent(path), parent(source)) then
+			return source
+		end
+	end
+	return nil
+end
+
 -- Ends the command, before it writes, where the output would replace Taro source. A directory that
 -- is built writes into its output, whatever the name of that is.
 local function refuseSource(out: string)
@@ -1634,7 +1675,7 @@ if command == "print" then
 	if output then
 		attempt(function()
 			fs.writeDir(parent(trim(output)))
-			fs.writeFile(trim(output), code)
+			replaceFile(trim(output), code)
 		end)
 	else
 		stdio.write(code)
@@ -1680,7 +1721,7 @@ if command == "build" then
 				end
 			end
 			fs.writeDir(parent(out))
-			fs.writeFile(out, code)
+			replaceFile(out, code)
 			return 1
 		end
 		-- Compile everything before writing, so a compile error leaves no partial build.
@@ -1752,6 +1793,15 @@ if command == "build" then
 		for _, copy in copies do
 			add(copy.path, placed[copy.path], copy.code)
 		end
+		-- The files that the build has read, before Taro's own configuration files join them.
+		local sources: {[string]: {string}} = {}
+		for _, file in files do
+			if not isLibrary(file.path) then
+				local name = (file.path:match("[^/]*$") :: string):lower()
+				sources[name] = sources[name] or {}
+				table.insert(sources[name], file.path)
+			end
+		end
 		for _, file in files do
 			if file.target == "init.luau" then
 				file.code = selfRequires(file.path, file.code, placed)
@@ -1787,12 +1837,27 @@ if command == "build" then
 				table.insert(stale, path)
 			end
 		end
+		-- A source that is where its own copy would go stays as it is. Any other source that the
+		-- output would change ends the build, before anything is written or removed.
+		local kept: {[string]: boolean} = {}
+		for _, file in files do
+			local target = join(out, file.target)
+			local source = sourceAt(sources, target)
+			if source then
+				if fs.readFile(source) ~= file.code then
+					error(("%s: the output is the source file %s; choose another output directory"):format(target, source), 0)
+				end
+				kept[file.target] = true
+			end
+		end
 		for _, path in stale do
 			fs.removeFile(path)
 		end
 		for _, file in files do
-			fs.writeDir(parent(join(out, file.target)))
-			fs.writeFile(join(out, file.target), file.code)
+			if not kept[file.target] then
+				fs.writeDir(parent(join(out, file.target)))
+				replaceFile(join(out, file.target), file.code)
+			end
 		end
 		return count
 	end)

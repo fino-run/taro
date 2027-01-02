@@ -632,7 +632,42 @@ rejects("(pick-values n (f))", "pick-values expects a non-negative integer liter
 rejects("(pick-values 1.5 (f))", "pick-values expects a non-negative integer literal and an expression")
 rejects("(pick-values 1)", "pick-values expects a non-negative integer literal and an expression")
 rejects("(local pick-values 1)", "cannot bind reserved form pick-values")
--- Parenthesized loop bindings (#76)
+-- A case that no clause matches gives nil where the declared result allows it (#298)
+local function unmatched(declared, before)
+	return (before or "") .. " (fn f [x: number] -> " .. declared .. " (case x 1 (values 1 2))) (f 0)"
+end
+local optional = "(type-alias M (| number nil)) (type-alias N M) (type-alias Opt<T> (| T nil)) (type-alias Id<T> T) "
+for _, declared in { "(values number? string?)", "(values ...number)", "(values number? ...string)", "M", "N",
+	"(of Opt number)", "(of Id number?)", "(of Id (of Opt (of Opt number)))", "(values M N)", "(| number nil string)" } do
+	check(unmatched(declared, optional), nil)
+end
+check(unmatched("Later") .. " (type-alias Later number?) (f 0)", nil)
+check("(fn g [x: number] (type-alias Q number?) (fn f [] -> Q (case x 1 2)) (f)) (g 0)", nil)
+check("(type-alias S number) (fn g [x: number] (do (type-alias S number?) (fn f [] -> S (case x 1 2)) (f))) (g 0)", nil)
+local ruled = "(type-alias S number) (type-alias Loop Loop2) (type-alias Loop2 Loop) (type-alias Opt<T> (| T nil))"
+	.. " (type-alias Id<T> T) (type-alias M number?) "
+for _, declared in { "S", "Loop", "(values number ...number)", "(values number? number)", "(values S M)", "(values)",
+	"(of Id number)", "(of Id S)", "(& M number)", "(-> [number] string?)", "geo.Point", "(of geo.Box number)", "Opt" } do
+	check((unmatched(declared, ruled):gsub("%(f 0%)$", "(f 1)")), 1)
+	local ok, err = pcall(evaluate, unmatched(declared, ruled))
+	assert(not ok and tostring(err):find("no case matched", 1, true), declared .. ": " .. tostring(err))
+end
+-- A type parameter, and a nearer alias, hide an alias with the same name.
+for _, source in {
+	"(type-alias M number?) (fn f<M> [x: number y: M] -> M (case x 1 y)) (f 0 1)",
+	"(type-alias M number?) (fn g [x: number] (type-alias M number) (fn f [] -> M (case x 1 2)) (f)) (g 0)",
+} do
+	local ok, err = pcall(evaluate, source)
+	assert(not ok and tostring(err):find("no case matched", 1, true), source .. ": " .. tostring(err))
+end
+-- An alias of an earlier REPL entry
+do
+	local session = { bindings = {}, macros = {} }
+	taro.compile("(type-alias M (| number nil))", "repl", { repl = session })
+	local code = taro.compile("(fn f [x: number] -> M (case x 1 2))", "repl", { repl = session })
+	assert(not code:find("no case matched", 1, true), code)
+end
+
 check("(var s \"\") (each [(i v) (ipairs [:a :b])] (set s (.. s i v))) s", "1a2b")
 check("(var s 0) (each [(i v) (ipairs [1 2 3]) &until (> i 2)] (set s (+ s v))) s", 3)
 check("(var s 0) (each [(i: number [a b]) (ipairs [[1 2] [3 4]])] (set s (+ s i a b))) s", 13)

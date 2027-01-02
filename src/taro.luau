@@ -19,6 +19,8 @@ type Binding = {
 	signature: Signatures.Signature?, module: {[string]: Signatures.Signature}?,
 	library: boolean?, external: boolean?, settled: ("typed" | "open")?, types: string?,
 	declared: string?, loose: boolean?,
+	-- A type name, which is kept beside the values; see declareTypes.
+	alias: { body: any, parameters: {string}, env: {[string]: any} }?,
 }
 type Env = {[string]: Binding}
 -- `readModule` finds the file an `(import-macros :path)` names, relative to the importing file,
@@ -31,6 +33,8 @@ type Macro = (...any) -> ...any
 -- earlier entries share with later ones.
 export type Repl = {
 	bindings: {[string]: Binding}, macros: {[string]: Macro}, preview: boolean?, session: Macros.Session?,
+	-- The type aliases of earlier entries.
+	aliases: {[string]: Binding}?,
 }
 export type Options = {
 	native: boolean?,
@@ -266,6 +270,98 @@ function deepSimple(node: Node): boolean
 	return true
 end
 
+-- The key of a type name in an environment. No symbol can spell it.
+local function typeKey(name: string): string
+	return "(type) " .. name
+end
+
+-- Records the type aliases of a block, which Luau sees in all of it, also before them.
+local function declareTypes(items: {Node}, start: number, env: Env)
+	for i = start, #items do
+		local node = items[i]
+		if (isForm(node, "type-alias") or isForm(node, "export-type")) and #node.items == 3 then
+			local written = node.items[2].value
+			local name, list = written:match("^([^<>]+)<([^<>]*)>$")
+			local parameters: {string} = {}
+			for parameter in (list or ""):gmatch("[^,%s%.]+") do
+				table.insert(parameters, parameter)
+			end
+			env[typeKey(name or written)] = {
+				target = "", mutable = false, alias = { body = node.items[3], parameters = parameters, env = env :: any },
+			}
+		end
+	end
+end
+
+-- Whether a value of the result type `node` can be nil, as far as the file tells. `env` has the
+-- type names in scope, `arguments` what each parameter of a generic alias allows, and `seen` the
+-- aliases being looked into, so that a recursive alias ends. A name that the file does not define,
+-- such as geo.Point or a type parameter, rules nil out.
+local function allowsNil(node: Node, env: Env, arguments: {[string]: () -> boolean}, seen: {[Node]: boolean}): boolean
+	local items = node.items
+	if node.kind == "symbol" then
+		local name = node.value
+		if name:sub(-1) == "?" then
+			return true
+		elseif arguments[name] then
+			return arguments[name]()
+		end
+		local binding = env[typeKey(name)]
+		if not binding then
+			return name == "nil" or name == "any" or name == "unknown"
+		end
+		local alias = binding.alias
+		if not alias or #alias.parameters > 0 or seen[alias.body] then
+			return false
+		end
+		local inner = table.clone(seen)
+		inner[alias.body] = true
+		return allowsNil(alias.body, alias.env :: any, {}, inner)
+	elseif node.kind ~= "list" or not items[1] then
+		return false
+	end
+	local head = items[1].value
+	if head == "|" or head == "&" then
+		-- A union needs one member that allows nil, an intersection all of them.
+		for i = 2, #items do
+			if allowsNil(items[i], env, arguments, seen) == (head == "|") then
+				return head == "|"
+			end
+		end
+		return head == "&"
+	elseif head == "values" then
+		-- A pack, which rules nil out where one of its types does. A variadic type may stand for
+		-- no value. The empty pack keeps the error: the nil that a case would give does not check
+		-- against () (#294).
+		if #items == 1 then
+			return false
+		end
+		for i = 2, #items do
+			if items[i].value:sub(1, 3) ~= "..." and not allowsNil(items[i], env, arguments, seen) then
+				return false
+			end
+		end
+		return true
+	elseif head == "of" and items[2] then
+		local binding = env[typeKey(items[2].value)]
+		local alias = if binding then binding.alias else nil
+		if not alias or seen[alias.body] then
+			return false
+		end
+		local inner = table.clone(seen)
+		inner[alias.body] = true
+		local bound: {[string]: () -> boolean} = {}
+		for i, parameter in alias.parameters do
+			local argument = items[i + 2]
+			bound[parameter] = function()
+				return argument ~= nil and allowsNil(argument, env, arguments, seen)
+			end
+		end
+		return allowsNil(alias.body, alias.env :: any, bound, inner)
+	end
+	return false
+end
+
 local function withPrelude(prelude: {string}, code: string): string
 	if #prelude == 0 then
 		return code
@@ -461,6 +557,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local arguments: Node? = nil
 	if entry then
 		for name, binding in entry.bindings do
+			top[name] = binding
+		end
+		for name, binding in entry.aliases or {} do
 			top[name] = binding
 		end
 	end
@@ -781,6 +880,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- form is a statement. Where one gives a value, the returns stay, for the type of the result.
 	local function body(items: {Node}, start: number, env: Env, tail: Tail, open: boolean?): string
 		items = spliced(items, start)
+		declareTypes(items, start, env)
 		local lines: {string} = {}
 		local outer = someExit
 		local function add(i: number)
@@ -1526,10 +1626,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local text = typed(items, start + 1, true)
 			resultType = ": " .. text
-			-- A case that matches nothing returns nil, unless the declared type rules nil out.
-			local nilable = text:match("%?$") or text == "any" or text == "unknown" or text == "nil"
-				or text:match("|%s*nil%)?$") or text:match("^%(?nil%s*|")
-			if not nilable then
+			-- A case that matches nothing returns nil, unless the declared type rules nil out. A type
+			-- parameter of this function hides an alias with its name.
+			for parameter in generics:gmatch("[%a_][%w_]*") do
+				scope[typeKey(parameter)] = { target = "", mutable = false }
+			end
+			if not allowsNil(items[start + 1], scope, {}, {}) then
 				scope[strictResultKey] = inLoop
 			end
 			if text == "nil" or text == "()" then
@@ -5191,6 +5293,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		for name, binding in top do
 			if isField(binding.target) then
 				repl.bindings[name] = binding
+			elseif binding.alias then
+				local aliases = repl.aliases or {}
+				repl.aliases = aliases
+				aliases[name] = binding
 			end
 		end
 	end

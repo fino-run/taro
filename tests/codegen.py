@@ -1029,7 +1029,20 @@ class CodegenTests(unittest.TestCase):
                 use = "\n(print f)\n" if "(fn f" in program else ""
                 self.assertEqual(self.check_lines(self.CASE_TYPES + program + use), (1, expected))
 
-    def test_check_accepts_cases(self):
+    def test_case_with_an_optional_declared_result(self):
+        target = self.compile("""
+            (type-alias Found (| number nil))
+            (type-alias Maybe<T> (| T nil))
+            (fn named [x: number] -> Found (case x 1 2))
+            (fn generic [x: number] -> (of Maybe number) (case x 1 2))
+            (fn later [x: number] -> Later (case x 1 2))
+            (fn middle [x: number] -> (| number nil string) (case x 1 2))
+            (type-alias Later Found)
+            (print (named 0) (generic 0) (later 0) (middle 0) (named 1))
+        """)
+        run("luau-analyze", target)
+        self.assertEqual(run("luau", target).stdout.split(), ["nil", "nil", "nil", "nil", "2"])
+
         # Cases that check has no ground to report, for their values or their types.
         program = self.CASE_TYPES + """
 (fn shapes [s: Shape] -> number (case s {:kind :circle : r} r {:kind (or :rect :dot)} 1))

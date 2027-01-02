@@ -76,6 +76,34 @@
   (assert-is (c.empty? nil))
   (assert-not (c.empty? [1])))
 
+(deftest merge-skips-nil
+  (local a {:a 1})
+  (local b {:b 2 :a 3})
+  (testing "first"
+    (assert-eq {:b 2 :a 3} (c.merge nil b)))
+  (testing "in the middle"
+    (assert-eq {:a 3 :b 2} (c.merge a nil b)))
+  (testing "last"
+    (assert-eq {:a 1} (c.merge a nil)))
+  (testing "two in a row"
+    (assert-eq {:a 3 :b 2} (c.merge a nil nil b)))
+  (testing "all"
+    (assert-eq {} (c.merge nil nil nil))
+    (assert-eq {} (c.merge nil nil nil nil nil nil)))
+  (testing "changes no argument"
+    (assert-eq {:a 1} a)
+    (assert-eq {:b 2 :a 3} b)))
+
+(deftest merge-skips-nil-past-four-tables
+  (local tables [{:a 1} {:b 2} {:c 3} {:d 4} {:e 5} {:f 6 :a 7}])
+  (local [t1 t2 t3 t4 t5 t6] tables)
+  (testing "as the fifth"
+    (assert-eq {:a 1 :b 2 :c 3 :d 4 :e 5} (c.merge t1 t2 t3 t4 nil t5)))
+  (testing "after the fifth, two in a row"
+    (assert-eq {:a 7 :b 2 :c 3 :d 4 :e 5 :f 6} (c.merge t1 t2 t3 t4 t5 nil nil t6)))
+  (testing "changes no argument"
+    (assert-eq [{:a 1} {:b 2} {:c 3} {:d 4} {:e 5} {:f 6 :a 7}] tables)))
+
 (deftest nested
   (local data {:a {:b {:c 1}}})
   (assert-eq 1 (c.get-in data [:a :b :c]))

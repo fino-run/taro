@@ -320,8 +320,12 @@ local function isTaro(path: string): boolean
 end
 
 -- The module file at a path without its extension, or nil: a file, or a directory's init module.
-local function moduleAt(base: string): string?
-	for _, suffix in { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" } do
+-- With `loadable`, only a file that Lune loads, which a .taro file is not.
+local function moduleAt(base: string, loadable: boolean?): string?
+	local suffixes = if loadable
+		then { ".luau", ".lua", "/init.luau", "/init.lua" }
+		else { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" }
+	for _, suffix in suffixes do
 		-- Below a file, isFile raises an error.
 		local readable, found = pcall(isFile, base .. suffix)
 		if readable and found then
@@ -359,7 +363,7 @@ local findAlias = Aliases.finder({
 
 -- The module file a relative require names, as Luau resolves it, or nil. In an init
 -- module, "./" names siblings of its directory and "@self/" names its own directory.
-local function resolve(from: string, required: string): string?
+local function resolve(from: string, required: string, loadable: boolean?): string?
 	local directory = parent(from)
 	local init = from:match("[^/]+$"):match("^init%.") ~= nil
 	if required:sub(1, 6) == "@self/" then
@@ -370,7 +374,7 @@ local function resolve(from: string, required: string): string?
 	elseif init then
 		directory = parent(directory)
 	end
-	return moduleAt(normalize(join(directory, required)))
+	return moduleAt(normalize(join(directory, required)), loadable)
 end
 
 -- The source and path of the .taro file an import-macros path names, relative to `from`.
@@ -500,18 +504,18 @@ local loadFile: (string, boolean?, string?) -> (...any) -> ...any
 
 -- The path of the .taro or .luau module that a require names, or nil if there is none, and the
 -- alias that names it. A require of anything else, such as @lune/fs, gives false.
-local function modulePath(from: string, required: string): (string? | false, Aliases.Alias?)
+local function modulePath(from: string, required: string, loadable: boolean?): (string? | false, Aliases.Alias?)
 	if isLibrary(required) then
 		return if library(required) then required else nil
 	end
 	-- Lune takes a backslash as a slash in a require that names a file.
 	required = required:gsub("\\", "/")
 	if required:match("^%.%.?/") or required:match("^@self/") or required:lower() == "@self" then
-		return resolve(from, required)
+		return resolve(from, required, loadable)
 	end
 	local alias = findAlias(from, required)
 	if alias then
-		return moduleAt(alias.path), alias
+		return moduleAt(alias.path, loadable), alias
 	end
 	return false
 end
@@ -1702,10 +1706,7 @@ if command == "build" then
 				local required = entry.name
 				-- A require may name a module that the output reaches and the source does not, such as one
 				-- beside the output or in its .luaurc.
-				local beside = modulePath(out, required)
-				-- Lune loads no .taro file that is beside the output.
-				local taroOnly = type(beside) == "string" and beside:match("%.taro$") ~= nil and not isFile((beside:gsub("%.taro$", ".luau")))
-				if isMissing((modulePath(input, required)), required) and (taroOnly or isMissing(beside, required)) then
+				if isMissing((modulePath(input, required)), required) and isMissing((modulePath(out, required, true)), required) then
 					lose(input, code, entry, "cannot find module " .. required)
 				end
 			end

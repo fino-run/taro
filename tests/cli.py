@@ -277,6 +277,16 @@ class CliTests(unittest.TestCase):
         self.files({name: source})
         self.assertEqual(self.lune(name).stdout, printed)
 
+    def test_build_of_one_file_takes_each_file_that_lune_loads_beside_the_output(self):
+        # A .taro file of the same name, which Lune does not load, is beside each.
+        for number, name in enumerate(["dep.luau", "dep.lua", "dep/init.luau", "dep/init.lua"]):
+            with self.subTest(name):
+                out = f"dist{number}"
+                self.files({"src/main.taro": "(print (require :./dep))\n", f"{out}/dep.taro": "1\n",
+                            f"{out}/{name}": "return 42\n"})
+                self.assertEqual(self.taro("build", "src/main.taro", "-o", f"{out}/main.luau").returncode, 0)
+                self.assertEqual(self.lune(f"{out}/main").stdout, "42\n")
+
     def test_build_of_one_file_takes_no_taro_file_beside_the_output(self):
         self.files({"src/main.taro": "(print (require :./dep))\n", "dist/dep.taro": "42\n"})
         self.fails(["build", "src/main.taro", "-o", "dist/main.luau"], "src/main.taro:1:17: cannot find module ./dep")

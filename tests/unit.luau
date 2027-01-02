@@ -798,6 +798,19 @@ do
 		local called = if body == "(if x (comment :c) (read))" then "(f false)" else "(f true 3 4)"
 		count(read .. "(fn f [x ...] -> (values ...number) " .. body .. ") " .. called, arity)
 	end
+	-- Where a branch spreads, the form is no one expression, so a bare call beside it keeps every
+	-- result, however the spreading branch is written.
+	local spread = "(fn pair [] -> (values number number) (values 1 2)) (fn f [x y] -> (values ...number) "
+	for _, first in { "(values (pair))", "(values 1 2)", "(-> (pair) values)" } do
+		for _, case in {
+			{ "(if x A y (pair))", "(f false true)" }, { "(if x A y (pair) 0)", "(f false true)" },
+			{ "(if x (if y A) (pair))", "(f false)" }, { "(if x (pair) (when y A))", "(f true)" },
+			{ "(if x (pair) y A)", "(f true)" }, { "(when x (if y A (pair)))", "(f true false)" },
+			{ "(when x A)", "(f true)" }, { "(if x (when y A) y (pair))", "(f false true)" },
+		} do
+			count(spread .. (case[1]:gsub("A", first)) .. ") " .. case[2], 2)
+		end
+	end
 	-- A threading form that is a branch counts as what it expands to, so the code is the same.
 	local define = "(fn pair [] -> (values number number) (values 1 2)) (fn add [a b] (values a b)) "
 	count(define .. "(fn f [x y] -> (values ...number?) (when x (-> y (if 42)))) (f true false)", 0)

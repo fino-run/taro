@@ -4293,7 +4293,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- A variadic pack takes every value of a call, so where the form would be a Luau
 			-- expression, with one value from each branch, each branch still gives one.
 			if added.target == "return" and added.declared ~= "()"
-				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) then
+				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) and not spreads(node, threaded) then
 				for i = 3, #node.items do
 					if i % 2 == 1 or i == #node.items then
 						copy.items[i] = oneValue(node.items[i])

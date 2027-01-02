@@ -144,6 +144,9 @@ local varargs: Binding = { target = "...", mutable = false }
 -- An Env entry that no symbol can name, present while compiling a loop body in the same function.
 local loopKey = "(loop)"
 local inLoop: Binding = { target = "", mutable = false }
+-- The entry instead of inLoop where a loop body is being compiled as part of an expression, which
+-- break and continue cannot leave.
+local inExpression: Binding = { target = "", mutable = false }
 -- Present while compiling a macro body, where quasiquote is available.
 local macroKey = "(macro)"
 -- Present after a definition with an error that does not say what name it is for.
@@ -300,16 +303,99 @@ function deepSimple(node: Node): boolean
 	return true
 end
 
+-- (pick-values 1 node)
+local function onlyFirst(node: Node): Node
+	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
+		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
+	end
+	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), node })
+end
+
+-- `node` kept to one value where it can give more as a statement: a call or "...". Any other
+-- form is given back.
+local function oneValue(node: Node): Node
+	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
+		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
+	end
+	local kept = node
+	if node.kind == "symbol" and node.value == "..." then
+		-- pick-values keeps a call to one value as it is, but not "...".
+		kept = made("list", "", { made("symbol", "values", {}), node })
+	elseif not isCall(node) then
+		return node
+	end
+	return onlyFirst(kept)
+end
+
+local spreads: (Node, (Node) -> Node) -> boolean
+local givesSeveral: (Node, (Node) -> Node) -> boolean
+
+-- (values a (values b c)) is (values a b c): as the last item, (values ...) gives all its values,
+-- also where -> or ->> ends in it. An operand before an empty one still gives one value, so that
+-- (values x (values)) is (values x). Any other form is given back. `expand` gives the form that
+-- a threading form stands for.
+local function flattened(node: Node, expand: (Node) -> Node): Node
+	if not isForm(node, "values") then
+		return node
+	end
+	local items: {Node}? = nil
+	local current = node.items
+	while #current > 1 do
+		local last = current[#current]
+		while (isForm(last, "->") or isForm(last, "->>")) and #last.items > 1 do
+			last = expand(last)
+		end
+		if not isForm(last, "values") then
+			break
+		end
+		local joined = items or table.clone(current)
+		items, current = joined, joined
+		table.remove(joined)
+		if #last.items > 1 then
+			table.move(last.items, 2, #last.items, #joined + 1, joined)
+			continue
+		end
+		if #joined == 1 then
+			break
+		end
+		-- What the operand before the empty one stands for.
+		local before = joined[#joined]
+		while (isForm(before, "->") or isForm(before, "->>")) and #before.items > 1
+			or isForm(before, "values") and #before.items == 2 do
+			before = if isForm(before, "values") then before.items[2] else expand(before)
+		end
+		local kept = oneValue(before)
+		if kept ~= before then
+			joined[#joined] = kept
+			break
+		elseif isForm(before, "pick-values") or not spreads(before, expand) and givesSeveral(before, expand) then
+			joined[#joined] = onlyFirst(before)
+			break
+		elseif spreads(before, expand) then
+			-- As an operand that is not last it is an error, which the empty one keeps it.
+			table.insert(joined, last)
+			break
+		end
+	end
+	if not items then
+		return node
+	end
+	local copy = table.clone(node)
+	copy.items = items
+	return copy
+end
+
 -- Whether `node`, as the one operand of values, can give other than one value: a call, "...", or
 -- a form that gives several.
 -- `expand` gives the form that a threading form stands for, which is judged in its place.
-local function givesSeveral(node: Node, expand: (Node) -> Node): boolean
+function givesSeveral(node: Node, expand: (Node) -> Node): boolean
 	if node.kind == "symbol" then
 		return node.value == "..."
 	elseif isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>") then
 		return #node.items > 1 and givesSeveral(if #node.items == 2 then node.items[2] else expand(node), expand)
 	elseif isForm(node, "values") then
-		return #node.items ~= 2 or givesSeveral(node.items[2], expand)
+		local items = flattened(node, expand).items
+		return #items ~= 2 or givesSeveral(items[2], expand)
 	elseif isForm(node, "pick-values") then
 		return not (node.items[2] and node.items[2].value == "1")
 	elseif isForm(node, "accumulate") or isForm(node, "faccumulate") then
@@ -326,11 +412,12 @@ end
 -- Whether a branch of `node` gives several values with values or pick-values, so that one Luau
 -- if expression or one temporary would drop all but the first. A call alone in a branch is one
 -- value. `expand` gives the form that a threading form stands for.
-local function spreads(node: Node, expand: (Node) -> Node): boolean
+function spreads(node: Node, expand: (Node) -> Node): boolean
 	local items = node.items
 	if isThreading(node) then
 		return #items > 1 and spreads(if #items == 2 then items[2] else expand(node), expand)
 	elseif isForm(node, "values") then
+		items = flattened(node, expand).items
 		return #items ~= 2 or givesSeveral(items[2], expand) or spreads(items[2], expand)
 	elseif isForm(node, "pick-values") then
 		return givesSeveral(node, expand)
@@ -350,6 +437,7 @@ end
 -- where it gives several values. Those follow the earlier ones only where it runs as statements.
 -- Nil for any other form.
 local function lastNilSafe(node: Node, expand: (Node) -> Node): Node?
+	node = flattened(node, expand)
 	if not isForm(node, "values") or #node.items < 3 then
 		return nil
 	end
@@ -367,8 +455,9 @@ end
 -- temporary for each keep them all: an if, a when or a thread that spreads, or values with a
 -- nil-safe thread after other operands. Nil for any other node.
 local function throughTemporaries(node: Node, expand: (Node) -> Node): Node?
+	node = flattened(node, expand)
 	while isForm(node, "values") and #node.items == 2 or isForm(node, "->") or isForm(node, "->>") do
-		node = if isForm(node, "values") then node.items[2] else expand(node)
+		node = flattened(if isForm(node, "values") then node.items[2] else expand(node), expand)
 	end
 	if (isForm(node, "if") or isForm(node, "when") or isThreading(node)) and spreads(node, expand)
 		or lastNilSafe(node, expand) then
@@ -519,22 +608,6 @@ local function lacksValue(node: Node): boolean
 		end
 	end
 	return false
-end
-
--- `node` kept to one value where it can give more as a statement: a call or "...". Any other
--- form is given back.
-local function oneValue(node: Node): Node
-	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
-		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
-	end
-	local kept = node
-	if node.kind == "symbol" and node.value == "..." then
-		-- pick-values keeps a call to one value as it is, but not "...".
-		kept = made("list", "", { made("symbol", "values", {}), node })
-	elseif not isCall(node) then
-		return node
-	end
-	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), kept })
 end
 
 -- Whether a node is what case-try without catch gives back: the values that failed to match.
@@ -1420,9 +1493,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 			end
 		end
-		-- A last node that gives no values, such as (values), leaves nothing to write.
+		-- A last node that gives no values, such as (values), leaves nothing to write. The one
+		-- before it still gives one value, also where it is a call or "...".
 		if results[#results] == "" then
 			table.remove(results)
+			local last = results[#results]
+			if last and (last:sub(-1) == ")" or last:sub(-3) == "...") then
+				results[#results] = "(" .. last .. ")"
+			end
 		end
 		return results
 	end
@@ -2645,7 +2723,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- go first.
 	local function pickCall(node: Node, env: Env): string
 		local scope = table.clone(env)
-		scope[loopKey] = nil
+		scope[loopKey] = scope[loopKey] and inExpression
 		return mark(node) .. immediate(withPrelude(capture(function()
 			return statement(pickForm(node, false), scope, true)
 		end)), env)
@@ -2674,7 +2752,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			and node.items[2] and node.items[2].kind == "vector" and node.items[2].items[1]
 			and node.items[2].items[1].kind == "list" then
 			local scope = table.clone(env)
-			scope[loopKey] = nil
+			scope[loopKey] = scope[loopKey] and inExpression
 			local code, value = comprehension(node, scope)
 			table.insert(hoist, code)
 			return mark(node) .. value
@@ -2685,7 +2763,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- (pick-values 0 expr) last in a list of values: "" once expr has run, or nil for any
 	-- other form.
 	function noValues(node: Node, env: Env): string?
-		if isForm(node, "->") or isForm(node, "->>") then
+		if isForm(node, "values") and #node.items == 1 then
+			return ""
+		elseif isForm(node, "->") or isForm(node, "->>") then
 			return noValues(threaded(node), env)
 		elseif not isForm(node, "pick-values") or pickCount(node) > 0 then
 			return nil
@@ -2695,7 +2775,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return pickCall(node, env)
 		end
 		local scope = table.clone(env)
-		scope[loopKey] = nil
+		scope[loopKey] = scope[loopKey] and inExpression
 		local run = table.clone(node)
 		run.items = { rename(node.items[1], "do"), node.items[3] }
 		table.insert(buffer, statement(run, scope, false))
@@ -2707,6 +2787,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- them. With it, an if or when with values in a branch runs as statements, which assign a
 	-- temporary for each.
 	function multiValue(node: Node, env: Env, wanted: (number | Node)?): string
+		node = flattened(node, threaded)
 		local inner = if wanted then throughTemporaries(node, threaded) else nil
 		local buffer = hoist
 		if wanted and buffer and inner then
@@ -2729,7 +2810,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 				local targets = table.concat(names, ", ")
 				local scope = table.clone(env)
-				scope[loopKey] = nil -- as for any statement form in an expression
+				scope[loopKey] = scope[loopKey] and inExpression -- as for any statement form in an expression
 				local prelude, code = capture(function()
 					return statement(inner, scope, targets)
 				end)
@@ -3981,9 +4062,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 					return table.concat(parts, ", ")
 				end)
 			end
-			local form = node.items[3]
+			local form = flattened(node.items[3], threaded)
 			while isForm(form, "values") and #form.items == 2 and spreads(form.items[2], threaded) do
-				form = form.items[2]
+				form = flattened(form.items[2], threaded)
 			end
 			if not lastNilSafe(form, threaded) and (isForm(form, "values") or isForm(form, "pick-values")
 				or isCall(form) or (deepSimple(form) and not spreads(form, threaded))) then
@@ -3999,7 +4080,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local targets = table.concat(names, ", ")
 			local formEnv = table.clone(bodyEnv)
-			formEnv[loopKey] = nil -- as for any statement form in an expression
+			formEnv[loopKey] = formEnv[loopKey] and inExpression -- as for any statement form in an expression
 			local prelude, code = capture(function()
 				return statement(form, formEnv, targets)
 			end)
@@ -4347,6 +4428,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			return code
 		end
+		node = flattened(node, threaded)
 		local op = if node.kind == "list" and node.items[1] and node.items[1].kind == "symbol" then node.items[1].value else ""
 		local declared = if op == "fn" then fnName(node) else nil
 		if tail == true and not givesBranch[op] then
@@ -4481,6 +4563,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(node, "(" .. op .. ") takes no arguments")
 			elseif not env[loopKey] then
 				fail(node, "(" .. op .. ") must be inside a while, for or each body in the same function")
+			elseif env[loopKey] == inExpression then
+				fail(node, "(" .. op .. ") must be a statement, not part of an expression")
 			end
 			return op
 		elseif op == "for" then
@@ -4570,9 +4654,15 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			-- nil for each target that a shorter (values ...) gives no value to.
 			local padding = ""
-			if isForm(node, "values") and not givesSeveral(node.items[#node.items], threaded) then
-				local _, extra = (tail :: string):gsub(",", "")
-				padding = string.rep(", nil", extra + 2 - #node.items)
+			if isForm(node, "values") then
+				local given = #node.items - 1
+				local last = node.items[#node.items]
+				-- An empty (values) after other operands gives none.
+				local empty = isForm(last, "values") and #last.items == 1
+				if empty or not givesSeveral(last, threaded) then
+					local _, extra = (tail :: string):gsub(",", "")
+					padding = string.rep(", nil", extra + 1 - given + (if empty then 1 else 0))
+				end
 			end
 			return (tail :: string) .. " = " .. values .. padding
 		elseif tail then
@@ -4721,7 +4811,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local function hoisted(): string
 			-- break and continue still cannot reach an outer loop from an expression.
 			local scope = table.clone(env)
-			scope[loopKey] = nil
+			scope[loopKey] = scope[loopKey] and inExpression
 			local buffer = hoist
 			local target = temporary()
 			local prelude, code = capture(function()
@@ -5147,6 +5237,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local function invoke(node: Node, macro: Macro, depth: number): Node
 		local name = node.items[1].value
 		local previousSite, previousFile, previousExpand = state.site, state.file, state.expand
+		local previousShowing = state.showing
+		state.showing = false
 		state.site, state.file = node, path
 		state.expand = function(form: any): Node
 			local ok, result = pcall(completed, form, node, "macro " .. name .. " gave macroexpand")
@@ -5157,7 +5249,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				local raised: Macros.CompileError = { taro = tostring(result) }
 				error(raised, 0)
 			end
-			return expandForm(result, depth + 1)
+			state.showing = true
+			local shown = expandForm(result, depth + 1)
+			state.showing = previousShowing
+			return shown
 		end
 		local before = if recovery then #recovery.problems else 0
 		if recovery then
@@ -5165,6 +5260,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
 		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
+		state.showing = previousShowing
 		if not result[1] then
 			local err: any = result[2]
 			if recovery and (err == Recover.reported or #recovery.problems > before or Recover.damaged(node)) then
@@ -5429,7 +5525,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local text = table.clone(node)
 			text.kind = "string"
+			local showing = state.showing
+			state.showing = true
 			text.value = Macros.view(expandForm(node.items[2], depth + 1))
+			state.showing = showing
 			text.items = {}
 			if flag and flag.value ~= "true" then
 				local print = table.clone(node)
@@ -5453,8 +5552,17 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		elseif #node.items > 0 then
 			local copy = table.clone(node)
 			copy.items = {}
+			local threading = isThreading(node)
 			for i, item in node.items do
-				copy.items[i] = expandForm(item, depth + 1)
+				local expanded = expandForm(item, depth + 1)
+				-- What is judged and compiled then sees (values 3) for (values 3 (values)). A step of
+				-- a thread stays, since the thread adds an operand to it, and so does a result type.
+				local before = node.items[i - 1]
+				local result = not threading and before ~= nil and before.kind == "symbol" and before.value == "->"
+				if not state.showing and not (threading and i >= 3) and not result then
+					expanded = flattened(expanded, threaded)
+				end
+				copy.items[i] = expanded
 			end
 			return copy
 		end

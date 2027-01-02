@@ -307,7 +307,6 @@ local function block(opening: string, inner: string): string
 	return opening .. (if inner ~= "" then "\n" .. indent(inner) else "") .. "\nend"
 end
 
--- A statement that starts with "(" would continue the previous line's expression.
 -- The statement that gives the result that the compiler adds to a function that declares
 -- `declared`: a nil for each fixed type of a pack, so none for (values). Nil for a single type,
 -- and for a pack with one fixed type, which take one nil.
@@ -353,6 +352,7 @@ local function passesThrough(node: Node): boolean
 		and first.value:match("^__taro_g%d+_unmatched$") ~= nil
 end
 
+-- A statement that starts with "(" would continue the previous line's expression.
 local function statementText(code: string): string
 	return if code:sub(1, 1) == "(" then ";" .. code else code
 end

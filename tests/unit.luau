@@ -588,58 +588,45 @@ rejects(" #!/x\n1", "case.taro:1:3: invalid or unbound symbol !/x")
 local function unmatched(declared, before)
 	return (before or "") .. " (fn f [x: number] -> " .. declared .. " (case x 1 (values 1 2))) (f 0)"
 end
+local function raises(source)
+	local ok, err = pcall(evaluate, source)
+	assert(not ok and tostring(err):find("no case matched", 1, true), source .. ": " .. tostring(err))
+end
 local optional = "(type-alias M (| number nil)) (type-alias N M) (type-alias Opt<T> (| T nil)) (type-alias Id<T> T) "
 for _, declared in { "(values number? string?)", "(values ...number)", "(values number? ...string)", "M", "N",
-	"(of Opt number)", "(of Id number?)", "(of Id (of Opt (of Opt number)))", "(values M N)", "(| number nil string)" } do
+	"(of Opt number)", "(of Opt string)", "(values M N)", "(| number nil string)", "(path number?)",
+	"(values (path M) number?)", "(| :a? nil)" } do
 	check(unmatched(declared, optional), nil)
 end
 check(unmatched("Later") .. " (type-alias Later number?) (f 0)", nil)
-check("(fn g [x: number] (type-alias Q number?) (fn f [] -> Q (case x 1 2)) (f)) (g 0)", nil)
-check("(type-alias S number) (fn g [x: number] (do (type-alias S number?) (fn f [] -> S (case x 1 2)) (f))) (g 0)", nil)
-local ruled = "(type-alias S number) (type-alias Loop Loop2) (type-alias Loop2 Loop) (type-alias Opt<T> (| T nil))"
-	.. " (type-alias Id<T> T) (type-alias M number?) "
-for _, declared in { "S", "Loop", "(values number ...number)", "(values number? number)", "(values S M)", "(values)",
-	"(of Id number)", "(of Id S)", "(& M number)", "(-> [number] string?)", "geo.Point", "(of geo.Box number)", "Opt" } do
+local ruled = "(type-alias S number) (type-alias Opt<T> (| T nil)) (type-alias Id<T> T) (type-alias M number?) "
+for _, declared in { "S", "(values number ...number)", "(values number? number)", "(values S M)", "(values)",
+	"(of Id number)", "(of Id number?)", "(of Id S)", "(of Id (of Opt number))", "(& M number)",
+	"(-> [number] string?)", "geo.Point", "(of geo.Box number)", "Opt", ":ready?", '"a?"', '(values "...")',
+	'(values "...rest" number?)', "(values number? :a?)", '(| :a? "b?")', "true", "(values false number?)",
+	"{:a number?}" } do
 	check((unmatched(declared, ruled):gsub("%(f 0%)$", "(f 1)")), 1)
-	local ok, err = pcall(evaluate, unmatched(declared, ruled))
-	assert(not ok and tostring(err):find("no case matched", 1, true), declared .. ": " .. tostring(err))
+	raises(unmatched(declared, ruled))
 end
--- A type parameter, and a nearer alias, hide an alias with the same name.
+-- Only an alias of the top level counts, also through a splice there
+check(unmatched("K", "(macro two [] `(splice (type-alias J number?) (type-alias K J))) (two)"), nil)
 for _, source in {
-	"(type-alias M number?) (fn f<M> [x: number y: M] -> M (case x 1 y)) (f 0 1)",
-	"(type-alias M number?) (fn g [x: number] (type-alias M number) (fn f [] -> M (case x 1 2)) (f)) (g 0)",
-} do
-	local ok, err = pcall(evaluate, source)
-	assert(not ok and tostring(err):find("no case matched", 1, true), source .. ": " .. tostring(err))
-end
--- The form of a type says whether it allows nil: a keyword or a string is a string, also where it
--- ends in ? or reads "...", and path only groups.
-for _, declared in { "(path number?)", "(values (path M) number?)", "(of Id (path number?))", "(| :a? nil)" } do
-	check(unmatched(declared, optional), nil)
-end
-for _, declared in { ":ready?", '"a?"', '(values "...")', '(values "...rest" number?)', "(values number? :a?)",
-	'(| :a? "b?")', "(path number)", "true", "(values false number?)", "{:a number?}" } do
-	local ok, err = pcall(evaluate, unmatched(declared))
-	assert(not ok and tostring(err):find("no case matched", 1, true), declared .. ": " .. tostring(err))
-end
--- A type parameter hides an alias in a function without a result too, and a let that ends a
--- function shares its block with the types of its body.
-local inner = "(let [f (fn [] -> T (case 0 1 2))] (type-alias T number) (f))"
-for _, source in {
+	"(fn g [x: number] (type-alias Q number?) (fn f [] -> Q (case x 1 2)) (f)) (g 0)",
+	"(do (type-alias Q number?) (fn g [x: number] -> Q (case x 1 2)) (g 0))",
+	-- A name that is declared again below the top level rules nil out everywhere.
+	"(type-alias T number?) (fn other [] (type-alias T number) 1) (fn g [x: number] -> T (case x 1 2)) (g 0)",
+	"(type-alias T number?) (fn other<T> [x: T] x) (fn g [x: number] -> T (case x 1 2)) (g 0)",
 	"(type-alias T number?) (fn g<T> [n: T] (fn f [] -> T (case 0 1 n)) (f)) (g 1)",
-	"(type-alias T number?) (fn g [] " .. inner .. ") (g)",
-	"(type-alias T number?) (fn g [] " .. inner .. " nil) (g)",
-	"(type-alias T number?) (fn g [] (fn f [] -> T (case 0 1 2)) (do (type-alias T number) (f))) (g)",
+	-- Also from a splice inside a let or a do.
+	"(type-alias T number?) (macro own [] `(splice (type-alias T number))) (fn g [] (let [f (fn [] -> T (case 0 1 2))] (own) (f))) (g)",
+	"(type-alias T number?) (macro own [] `(type-alias T number)) (fn g [] (fn f [] -> T (case 0 1 2)) (do (own) (f))) (g)",
 } do
-	local ok, err = pcall(evaluate, source)
-	assert(not ok and tostring(err):find("no case matched", 1, true), source .. ": " .. tostring(err))
+	raises(source)
 end
-check("(type-alias T number) (fn g [] (let [f (fn [] -> T (case 0 1 2))] (type-alias T number?) (f))) (g)", nil)
--- Aliases that name each other, asked for in either order
-for _, declared in { "(values A B)", "(values B A)" } do
-	check(unmatched(declared, "(type-alias A (| B nil)) (type-alias B (& A any))"), nil)
-end
--- Each alias is looked into once, not once for each time that it is named
+-- With the check option, a do that ends a function can stay a block of its own.
+local blocked = "(type-alias T number) (fn g [] (fn f [] -> T (case 0 1 2)) (do (type-alias T number?) (print (f)))) (g)"
+assert(taro.compile(blocked, "case.taro", { check = true }):find("no case matched", 1, true), blocked)
+-- Each alias is judged once
 for _, parameter in { "", "<T>" } do
 	local function named(i)
 		return if parameter == "" then "A" .. i else "(of A" .. i .. " T)"
@@ -654,6 +641,28 @@ for _, parameter in { "", "<T>" } do
 	local started = os.clock()
 	taro.compile(table.concat(lines, "\n"), "chain")
 	assert(os.clock() - started < 2, "a chain of aliases takes too long")
+end
+do
+	local count = 20
+	local parameters, numbers = {}, {}
+	for i = 1, count do
+		parameters[i], numbers[i] = "P" .. i, "number"
+	end
+	local list = "<" .. table.concat(parameters, ",") .. ">"
+	local lines = { "(type-alias A" .. count + 1 .. list .. " {:next P1})" }
+	for i = count, 1, -1 do
+		local function given(value)
+			local arguments = table.clone(parameters)
+			arguments[i] = value
+			return "(of A" .. i + 1 .. " " .. table.concat(arguments, " ") .. ")"
+		end
+		table.insert(lines, "(type-alias A" .. i .. list .. " (| " .. given("number") .. " " .. given("nil") .. "))")
+	end
+	local result = "(of A1 " .. table.concat(numbers, " ") .. ")"
+	table.insert(lines, "(fn f [x: number y: " .. result .. "] -> " .. result .. " (case x 1 y))")
+	local started = os.clock()
+	taro.compile(table.concat(lines, "\n"), "parameters")
+	assert(os.clock() - started < 2, "aliases with many parameters take too long")
 end
 
 -- pick-values (#75)

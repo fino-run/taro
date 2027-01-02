@@ -475,6 +475,17 @@ class MissingModuleTests(unittest.TestCase):
         else:
             self.fails(["build", "src", "-o", "out"], "src/init.taro:1:17: cannot find module ./src/foo")
 
+    def test_build_takes_a_name_in_another_unicode_form(self):
+        # E and a combining accent in the file's name, one character in the require.
+        self.files({"src/E\u0301tat.taro": "42\n"})
+        if not (self.directory / "src" / "\u00c9tat.taro").exists():
+            self.skipTest("the file system keeps the two forms apart")
+        self.files({"src/main.taro": '(print (require "./\u00c9tat"))\n',
+                    "src/init.taro": '(print (require "./src/\u00c9tat"))\n'})
+        self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+        for name in ["main", "init"]:
+            self.assertEqual(self.lune("out/" + name).stdout, "42\n")
+
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})
         result = self.taro("check", "--unsaved", "main.taro", input=json.dumps({"new.taro": "1\n"}))

@@ -247,37 +247,9 @@ local function allowsNil(result: Node, env: Env): boolean
 	local known: {[Node]: {[string]: boolean}} = {}
 	local entered: {[Node]: {[string]: boolean}} = {}
 	local cyclic, changed = false, false
-	local allows: (Node, Env, {[string]: boolean}) -> boolean
+	local ofAlias: (Binding?, {boolean}) -> boolean
 
-	local function ofAlias(binding: Binding?, given: {boolean}): boolean
-		local alias = if binding then binding.alias else nil
-		if not alias then
-			return false
-		end
-		local arguments: {[string]: boolean}, key = {}, ""
-		for i, parameter in alias.parameters do
-			arguments[parameter] = given[i] or false
-			key ..= if given[i] then "1" else "0"
-		end
-		local body = alias.body
-		local answers: {[string]: boolean} = known[body] or {}
-		known[body] = answers
-		local open: {[string]: boolean} = entered[body] or {}
-		entered[body] = open
-		if open[key] ~= nil then
-			cyclic = cyclic or open[key]
-			return answers[key] or false
-		end
-		open[key] = true
-		local answer = allows(body, alias.env :: any, arguments)
-		open[key] = false
-		if answer and not answers[key] then
-			answers[key], changed = true, true
-		end
-		return answer
-	end
-
-	allows = function(node: Node, scope: Env, arguments: {[string]: boolean}): boolean
+	local function allows(node: Node, scope: Env, arguments: {[string]: boolean}): boolean
 		local items = node.items
 		if node.kind == "symbol" then
 			local name = node.value
@@ -331,6 +303,34 @@ local function allowsNil(result: Node, env: Env): boolean
 			return ofAlias(scope[typeKey(items[2].value)], given)
 		end
 		return false
+	end
+
+	function ofAlias(binding: Binding?, given: {boolean}): boolean
+		local alias = if binding then binding.alias else nil
+		if not alias then
+			return false
+		end
+		local arguments: {[string]: boolean}, key = {}, ""
+		for i, parameter in alias.parameters do
+			arguments[parameter] = given[i] or false
+			key ..= if given[i] then "1" else "0"
+		end
+		local body = alias.body
+		local answers: {[string]: boolean} = known[body] or {}
+		known[body] = answers
+		local open: {[string]: boolean} = entered[body] or {}
+		entered[body] = open
+		if open[key] ~= nil then
+			cyclic = cyclic or open[key]
+			return answers[key] or false
+		end
+		open[key] = true
+		local answer = allows(body, alias.env :: any, arguments)
+		open[key] = false
+		if answer and not answers[key] then
+			answers[key], changed = true, true
+		end
+		return answer
 	end
 
 	while true do

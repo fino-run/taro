@@ -1789,8 +1789,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local multiValue: (Node, Env, (number | Node)?) -> string
 	local noValues: (Node, Env) -> string?
-	local pad0 = {}
-	local pad1 = {}
 
 	-- The last argument of a call and the last item of an array keep every value of a call, of
 	-- (values ...) or of (pick-values n ...), as in Luau. Elsewhere, and for any other form, an

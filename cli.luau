@@ -892,6 +892,18 @@ local function incomplete(message: string, path: string): boolean
 	return true
 end
 
+-- Runs code of the program and gives what pcall gives. Its error ends the process at once, whatever
+-- is pending, and `context` says where it happened. After the program has run, this script returns,
+-- since process.exit would drop its pending timers, threads and servers: Lune goes on while there
+-- are any, and gives the exit code.
+local function runProgram(context: string, code: (...any) -> ...any, ...: any): {n: number, [number]: any}
+	local results = table.pack(pcall(code, ...))
+	if not results[1] then
+		exitWith(context .. locateError(tostring(results[2]), maps), 1)
+	end
+	return results
+end
+
 if command == "guide" then
 	local text = bundledGuide or fs.readFile(join(sourceDirectory, "docs/guide.md"))
 	-- Without what is for the tests, and with links that work away from the repository.
@@ -1371,15 +1383,13 @@ if command == "eval" or command == "stdin" then
 	local chunk = attempt(function()
 		return loadCompiled(code, name, runtimeNames(inputGlobals(), name))
 	end)
-	local results = table.pack(pcall(chunk, table.unpack(programArgs)))
-	if not results[1] then
-		exitWith(locateError(tostring(results[2]), maps), 1)
-	elseif writeLines then
+	local results = runProgram("", chunk, table.unpack(programArgs))
+	if writeLines then
 		printLines(results)
 	elseif command == "eval" and (results.n > 2 or (results.n == 2 and results[2] ~= nil)) then
 		stdio.write(table.concat(shownValues(results, 2), "\t") .. "\n")
 	end
-	process.exit(0)
+	return
 end
 
 if command == "test" and auto then
@@ -1537,10 +1547,7 @@ if command == "task" or command == "tasks" then
 	local chunk = attempt(function()
 		return loadFile(file)
 	end)
-	local loaded, problem = pcall(chunk)
-	if not loaded then
-		exitWith(locateError(tostring(problem), maps), 1)
-	end
+	runProgram("", chunk)
 	if command == "tasks" then
 		local width = 0
 		for _, entry in library.tasks do
@@ -1562,17 +1569,14 @@ if command == "task" or command == "tasks" then
 		if not quiet then
 			stdio.ewrite("task: " .. entry.name .. "\n")
 		end
-		local ran, failure
+		local context = ("task %s: "):format(entry.name)
 		if index == #order then
-			ran, failure = pcall(entry.run, table.unpack(programArgs))
+			runProgram(context, entry.run, table.unpack(programArgs))
 		else
-			ran, failure = pcall(entry.run)
-		end
-		if not ran then
-			exitWith(("task %s: %s"):format(entry.name, locateError(tostring(failure), maps)), 1)
+			runProgram(context, entry.run)
 		end
 	end
-	process.exit(0)
+	return
 end
 
 local input = trim(given :: string)
@@ -1597,13 +1601,11 @@ if command == "run" then
 	local chunk = attempt(function()
 		return loadFile(input, true)
 	end)
-	local results = table.pack(pcall(chunk, table.unpack(programArgs)))
-	if not results[1] then
-		exitWith(locateError(tostring(results[2]), maps), 1)
-	elseif writeLines then
+	local results = runProgram("", chunk, table.unpack(programArgs))
+	if writeLines then
 		printLines(results)
 	end
-	process.exit(0)
+	return
 end
 
 

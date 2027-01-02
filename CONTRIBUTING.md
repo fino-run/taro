@@ -47,6 +47,7 @@ git config core.hooksPath .githooks
 | `tests/unit.luau` | Runtime results and compile errors, run with `luau` |
 | `tests/programs/` | Random programs, compiled and compared with an interpreter written from `docs/reference.md`, run with `luau`; see [Generated programs](#generated-programs) |
 | `tests/codegen.py` | Strict [`luau-analyze`](https://github.com/luau-lang/luau), `--codegen` runs and native assembly checks |
+| `tests/cli.py` | How the `taro` command runs a program and ends: pending work, `process.exit` and errors |
 | `tests/format.luau` | Formatter cases, and checks that examples are formatted, run with `lune` |
 | `tests/docs.luau` | Examples in `docs/reference.md`, `docs/guide.md`, `docs/fennel.md`, `README.md` and `AGENTS.md`, run with `lune` |
 | `tests/lib/` | Tests of the libraries in `lib/`, run with `taro test` and checked with `taro check` |

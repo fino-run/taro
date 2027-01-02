@@ -394,15 +394,19 @@ Any other file starts without the shell, as `process.exec` starts it, so on Linu
 
 | Argument | Gives |
 | --- | --- |
-| `--name value`, `--name=value` | `name` set to the string `"value"` |
+| `--name value`, `--name=value` | `name` set to the string `"value"`, for a name that is not in `:flags` |
 | `--name` before another option or last, or a name in `:flags` | `name` set to `true`; a flag never takes the next argument |
+| `--name=true`, `--name=false`, for a name in `:flags` and not in `:coerce` | `name` set to `true` or `false`; any other text is an error |
 | `--no-name` | `name` set to `false` |
 | `-n value`, `-n` | The option that `:alias` maps `n` to, or `n`, read as a long option |
 | `-abc` | `a`, `b` and `c` set to `true`, each through `:alias` |
+| `-v=3`, `-n5` | An error that says what to write, such as `-n 5 or --n=5` |
 | `--` | Ends the options: the arguments after it are plain arguments |
 | `-`, any argument not starting with `-`, and one where a digit follows the `-`, such as `-5` | A plain argument, in `args` |
 
-A value that starts with `-` followed by a digit, such as `-5`, is a value, not an option. `:coerce` maps an option to `"number"` to convert its value, raising an error such as `--count expects a number, got many` for a value that is not one, and `--count expects a number, got no value` for an option without a value. An option that is also in `:flags` may have none: `--count` is then `true` and `--count=3` is 3. `--no-count` is `false` either way. A later option of the same name replaces an earlier one.
+A value that starts with `-` followed by a digit, such as `-5`, is a value, not an option. `:coerce` maps an option to `"number"` to convert its value, raising an error such as `--count expects a number, got many` for a value that is not one, and `--count expects a number, got no value` for an option without a value. An option that is also in `:flags` needs no value: `--count` is then `true`, `--count=3` is 3, and `--count=true` is an error, since it is not a number. `--no-count` is `false` either way. A later option of the same name replaces an earlier one.
+
+A group of short options holds only letters. The error for another character after a letter says what to write, with the name that `:alias` gives that letter: with `{:alias {:v :verbose}}`, `-v=3` gives `-v=3: write -v 3 or --verbose=3`. For a name in `:flags` it gives only the `--name=` form.
 
 ### Tasks
 

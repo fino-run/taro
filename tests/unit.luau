@@ -643,7 +643,10 @@ for _, backward in { false, true } do
 	end
 	check(chain(99) .. " (fn f [] -> A99 (case 0 1 2)) (f)", nil)
 	raises(chain(100) .. " (fn f [] -> A100 (case 0 1 2)) (f)")
-	raises(chain(10000) .. " (fn f [] -> A10000 (case 0 1 2)) (f)")
+	-- Compiled and not loaded: Luau's compiler takes native stack for each alias of a chain, and one
+	-- this long is past the 1 MB that Windows gives.
+	local long = taro.compile(chain(10000) .. " (fn f [] -> A10000 (case 0 1 2)) (f)", "case.taro")
+	assert(long:find("no case matched", 1, true), "a long chain of aliases rules nil out")
 end
 -- With the check option, a do that ends a function can stay a block of its own.
 local blocked = "(type-alias T number) (fn g [] (fn f [] -> T (case 0 1 2)) (do (type-alias T number?) (print (f)))) (g)"

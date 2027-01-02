@@ -107,3 +107,66 @@
     (assert-eq {:opts {:count false} :args []} (parse-args [:--no-count] {: coerce}))
     (assert-eq {:opts {:count true} :args [:a]} (parse-args [:--count :a] {: coerce :flags [:count]}))
     (assert-eq {:opts {:count 3} :args []} (parse-args [:--count=3] {: coerce :flags [:count]}))))
+
+(fn refusal [args: [string] spec: any] -> string
+  (local (ok message) (pcall parse-args args spec))
+  (assert-not ok)
+  (tostring message))
+
+(deftest parse-args-flag-values
+  (local spec (:: {:flags [:verbose]} any))
+  (assert-eq {:opts {:verbose true} :args []} (parse-args [:--verbose=true] spec))
+  (assert-eq {:opts {:verbose false} :args [:a]} (parse-args [:--verbose=false :a] spec))
+  (assert-eq {:opts {:verbose false} :args []} (parse-args [:--verbose :--verbose=false] spec))
+  (assert-eq "--verbose expects true or false, got yes" (refusal [:--verbose=yes] spec))
+  (assert-eq "--verbose expects true or false, got " (refusal [:--verbose=] spec))
+  (assert-eq "--verbose expects true or false, got TRUE" (refusal [:--verbose=TRUE] spec))
+  (testing "what does not change"
+    (assert-eq {:opts {:name "false" :n "true"} :args []} (parse-args [:--name=false :--n=true] spec))
+    (assert-eq {:opts {:no-verbose "false"} :args []} (parse-args [:--no-verbose=false] spec))
+    (local counted (:: {:flags [:count] :coerce {:count :number}} any))
+    (assert-eq {:opts {:count 3} :args []} (parse-args [:--count=3] counted))
+    (assert-eq "--count expects a number, got true" (refusal [:--count=true] counted))))
+
+(deftest parse-args-groups
+  (assert-eq "-v=3: write -v 3 or --v=3" (refusal [:-v=3] {}))
+  (assert-eq "-n5: write -n 5 or --n=5" (refusal [:-n5] {}))
+  (assert-eq {:opts {:n "5"} :args []} (parse-args [:-n :5]))
+  (assert-eq {:opts {:n "5"} :args []} (parse-args [:--n=5]))
+  (testing "the long form names what :alias maps the letter to"
+    (local spec (:: {:alias {:v :verbose}} any))
+    (assert-eq "-v=3: write -v 3 or --verbose=3" (refusal [:-v=3] spec))
+    (assert-eq {:opts {:verbose "3"} :args []} (parse-args [:-v :3] spec))
+    (assert-eq {:opts {:verbose "3"} :args []} (parse-args [:--verbose=3] spec)))
+  (testing "the value is the last letter's"
+    (assert-eq "-abc=3: write -ab -c 3 or -ab --c=3" (refusal [:-abc=3] {}))
+    (assert-eq {:opts {:a true :b true :c "3"} :args []} (parse-args [:-ab :-c :3]))
+    (assert-eq {:opts {:a true :b true :c "3"} :args []} (parse-args [:-ab :--c=3]))
+    (assert-eq "-ac3: write -a -c 3 or -a --c=3" (refusal [:-ac3] {}))
+    (assert-eq {:opts {:a true :c "3"} :args []} (parse-args [:-a :-c :3])))
+  (testing "a flag takes no next argument"
+    (local spec (:: {:alias {:v :verbose} :flags [:verbose]} any))
+    (assert-eq "-v=false: write --verbose=false" (refusal [:-v=false] spec))
+    (assert-eq "-v=3: write --verbose=true or --verbose=false" (refusal [:-v=3] spec))
+    (assert-eq "-xv=true: write -x --verbose=true" (refusal [:-xv=true] spec))
+    (assert-eq {:opts {:x true :verbose true} :args []} (parse-args [:-x :--verbose=true] spec))
+    (local counted (:: {:alias {:c :count} :flags [:count] :coerce {:count :number}} any))
+    (assert-eq "-c3: write --count=3" (refusal [:-c3] counted))
+    (assert-eq {:opts {:count 3} :args []} (parse-args [:--count=3] counted)))
+  (testing "a value that only the long form can give"
+    (assert-eq "-o=-x: write --o=-x" (refusal [:-o=-x] {}))
+    (assert-eq {:opts {:o "-x"} :args []} (parse-args [:--o=-x]))
+    (assert-eq "-o=: write --o=" (refusal [:-o=] {}))
+    (assert-eq {:opts {:o ""} :args []} (parse-args [:--o=]))
+    (assert-eq "-n-5: write -n -5 or --n=-5" (refusal [:-n-5] {}))
+    (assert-eq {:opts {:n "-5"} :args []} (parse-args [:-n :-5]))
+    (assert-eq "-m=a b: write -m \"a b\" or --m=\"a b\"" (refusal ["-m=a b"] {})))
+  (testing "without a letter first"
+    (assert-eq "-=x: a group of short options holds only letters" (refusal [:-=x] {}))
+    (assert-eq "-?a: a group of short options holds only letters" (refusal [:-?a] {})))
+  (testing "what does not change"
+    (assert-eq {:opts {:x true :y true} :args []} (parse-args [:-xy]))
+    (assert-eq {:opts {:v true} :args []} (parse-args [:-v]))
+    (assert-eq {:opts {:? true} :args []} (parse-args [:-?]))
+    (assert-eq {:opts {} :args [:-5 :-5x]} (parse-args [:-5 :-5x]))
+    (assert-eq {:opts {} :args [:-v=3 :-n5]} (parse-args [:-- :-v=3 :-n5]))))

@@ -165,12 +165,38 @@ terminal. Raises an error that holds the exit code if it fails."
 (fn option? [arg: string] -> boolean
   (~= nil (string.match arg "^%-%D")))
 
+; What to write in place of a group of short options that holds more than letters, such as -v=3,
+; whose value belongs to the last letter before it.
+(fn refuse-group [arg: string alias: {[string] string} flags: {[string] boolean} coerce: {[string] string}]
+  (local (head tail) (string.match arg "^%-(%a*)=?(.*)$"))
+  (local before (or head ""))
+  (local value (or tail ""))
+  (when (= before "")
+    (error (.. arg ": a group of short options holds only letters") 0))
+  (local letter (string.sub before -1))
+  (local name (or (. alias letter) letter))
+  (local others (if (= 1 (# before)) "" (.. "-" (string.sub before 1 -2) " ")))
+  (local long (.. others "--" name "="))
+  (local word (if (string.find value "%s") (.. "\"" value "\"") value))
+  (local forms
+    (if (and (. flags name) (= nil (. coerce name)))
+        ; A flag takes only true or false.
+        (if (or (= value "true") (= value "false"))
+            (.. long value)
+            (.. long "true or " long "false"))
+        ; The next argument cannot give a flag, an option or nothing its value.
+        (or (. flags name) (= value "") (option? value))
+        (.. long word)
+        (.. others "-" letter " " word " or " long word)))
+  (error (.. arg ": write " forms) 0))
+
 (fn parse-args [args: [string] spec: (| ArgSpec nil)] -> ParsedArgs
   "Splits command-line arguments into options and the other arguments. --name value and
 --name=value give a string, a flag or an option with no value after it gives true, and
 --no-name gives false. -n is the option that (. spec.alias :n) names, or n; -abc sets a, b and
-c. -- ends the options. An option that spec.coerce makes a number needs a value, unless it is
-also a flag."
+c, and a group that holds more than letters, such as -n5, is an error. -- ends the options. A
+flag takes --name=true and --name=false, and no other text. An option that spec.coerce makes a
+number needs a value, unless it is also a flag; such a flag takes a number."
   (local alias (or (and spec spec.alias) {}))
   (local coerce (or (and spec spec.coerce) {}))
   (local flags: {[string] boolean} {})
@@ -186,6 +212,10 @@ also a flag."
           (tset opts name number))
         (and (= (. coerce name) "number") (= value true) (not (. flags name)))
         (error (.. "--" name " expects a number, got no value") 0)
+        (and (. flags name) (= nil (. coerce name)) (= (type value) "string"))
+        (if (or (= value "true") (= value "false"))
+            (tset opts name (= value "true"))
+            (error (.. "--" name " expects true or false, got " value) 0))
         (tset opts name value)))
   (var i 1)
   (var options-ended false)
@@ -216,8 +246,11 @@ also a flag."
                     (do (put long next-arg)
                         (set i (+ i 1)))
                     (put long true)))
-              (each [letter (string.gmatch letters ".")]
-                (put (or (. alias letter) letter) true)))))
+              (do
+                (when (string.find letters "%A")
+                  (refuse-group arg alias flags coerce))
+                (each [letter (string.gmatch letters ".")]
+                  (put (or (. alias letter) letter) true))))))
     (set i (+ i 1)))
   {: opts :args positional})
 

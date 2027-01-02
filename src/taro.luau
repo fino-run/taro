@@ -447,19 +447,13 @@ local function addedReturn(declared: Node?): string?
 	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
 end
 
--- A declared result written as a bare generic pack, T..., read as (values T...).
-local function asPack(declared: Node): Node
-	if not Types.packName(declared) then
-		return declared
-	end
-	local head: Node = { kind = "symbol", value = "values", items = {}, line = declared.line, column = declared.column }
-	return { kind = "list", value = "", items = { head, declared }, line = declared.line, column = declared.column }
-end
-
--- Whether a declared result is (values), or a pack with a generic pack or two or more types that
--- are not variadic. One type, also before or as a variadic one, takes a value of type never.
+-- Whether a declared result is a generic pack T..., (values), or a pack with a generic pack or
+-- two or more types that are not variadic. One type, also before or as a variadic one, takes a
+-- value of type never.
 local function refusesNever(declared: Node?): boolean
-	if not declared or not isForm(declared, "values") then
+	if Types.packName(declared) then
+		return true
+	elseif not declared or not isForm(declared, "values") then
 		return false
 	end
 	local fixed = 0
@@ -1802,7 +1796,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(prelude, reportLine(Tags.noteName, { quote(("%s %s is a parameter of its own here, not the type of %s; write %s: %s")
 				:format(reportPosition(name), name.value, parameter, parameter, name.value)) }))
 		end
-		local declared = if token(items[index + 1], "->") then asPack(items[index + 2]) else nil
+		local declared = if token(items[index + 1], "->") then items[index + 2] else nil
 		local added = addedReturn(declared)
 		local empty = declared and added == "return" and #declared.items == 1
 		scope[refusesNeverKey] = if refusesNever(declared) then inLoop else nil

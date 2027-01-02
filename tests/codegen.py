@@ -1131,8 +1131,7 @@ class CodegenTests(unittest.TestCase):
   (error "k" 0))
 (fn generic<T...> [...: T...] -> (values T...) (error "l" 0))
 (fn bare<T...> [...: T...] -> T... (error "m" 0))
-(fn maybe<T...> [x: boolean ...: T...] -> T... (when x (error "n" 0)))
-(fn counted<T...> [...: T...] -> T... (while false (print "o")))
+(fn branches<T...> [x: boolean ...: T...] -> T... (if x (error "n" 0) (error "o" 0)))
 (fn quit [] -> (values) (process.exit 4))
 (fn stop [x: number] -> (values number number) (if (> x 0) (values x x) (process.exit 3)))
 (print (pcall none))
@@ -1147,8 +1146,7 @@ class CodegenTests(unittest.TestCase):
 (print (pcall nested))
 (print (pcall generic 1))
 (print (pcall bare 1))
-(print (pcall maybe true 1))
-(print (select :# (maybe false 1)) (select :# (counted 1)))
+(print (pcall branches true 1))
 (print quit)
 (print (stop 1))
 (stop 0)
@@ -1160,10 +1158,21 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         words = result.stdout.split()
         self.assertEqual(words[-2:], ["1", "1"])
-        # Neither gives a nil where it has nothing to give.
-        self.assertIn(["0", "0"], [line.split() for line in result.stdout.splitlines()])
         for message in ["none", "two", "a", "d", "f", "h", "i", "j", "k", "l", "m", "n"]:
             self.assertIn(message, words)
+
+    def test_check_reports_a_generic_result_that_can_be_missing(self):
+        # T... may stand for values, so a path without them is reported, beside one that raises.
+        code, lines = self.check_lines("""(fn maybe<T...> [x: boolean ...: T...] -> T... (when x (values ...)))
+(fn always<T...> [...: T...] -> T... (error "always" 0))
+(local a: number (maybe false 1))
+(local b: number (always 1))
+(print (+ a b))
+""")
+        self.assertEqual(code, 1)
+        errors = [line for line in lines if "TypeError" in line]
+        self.assertEqual([line.split(":")[0] for line in errors], ["1"])
+        self.assertIn("but got 'nil'", errors[0])
 
     def test_case_with_an_optional_declared_pack(self):
         target = self.compile("""

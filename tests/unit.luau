@@ -1816,15 +1816,19 @@ for _, result in {
 	assert(ending(result, '(error "x")'):find('return error("x")', 1, true), result)
 	assert(ending(result, '(if x (error "a") (error "b"))'):find("return (if x", 1, true), result)
 end
--- A result written T... is (values T...), also where the function yields nothing
-for _, form in {
-	'(error "x")', '(when x (error "a"))', "(when x (print x))", "(when x (print x) (print x))", "(if x (print x))",
-	"(var v 0) (set v x)", "(each [_ a (ipairs [])] (print a))", "(-?> x print)", "(comment)", "",
-} do
+-- A call that never returns is the same code under T... as under (values T...)
+for _, form in exiting do
 	-- The two differ only in how the signature writes the pack.
 	local bare = ending("-> T...", form)
 	local packed = ending("-> (values T...)", form):gsub("%(T%.%.%.%)", "T...")
 	assert(bare == packed, form .. ":\n" .. bare .. "\n" .. packed)
+end
+-- A path that returns without the values of T... still returns nil, for check to report
+for _, form in {
+	'(when x (error "a"))', '(when x (print x) (error "a"))', "(when x (values ...))", "(while false (print x))", "",
+} do
+	local code = ending("-> T...", form)
+	assert(code:find("return nil", 1, true) or code:find("else nil)", 1, true), form .. ": " .. code)
 end
 -- A local or a parameter with one of the names is a function like any other
 for _, source in {

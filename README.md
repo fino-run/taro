@@ -95,7 +95,7 @@ luau out/main.luau
 
 ## Language
 
-Taro covers a Fennel-inspired core: `fn` and hash functions `#(...)`, `let`, `local`, `var`, `set`, `if`, `when`, `do`, `while`, `for`, `each`, `break` and `continue`, comprehensions such as `icollect` and `accumulate`, method calls, threading with `->`, `->>` and `-?>`, nil-safe lookup with `?.`, destructuring, pattern matching with `case`, `match` and `case-try`, varargs, multiple values, modules and macros. See the [language reference](docs/reference.md) for every form and type.
+Taro covers a Fennel-inspired core: `fn` and hash functions `#(...)`, `let`, `local`, `var`, `set`, `if`, `when`, `do`, `while`, `for`, `each`, `break` and `continue`, comprehensions such as `icollect` and `accumulate`, method calls, threading with `->`, `->>` and `-?>`, nil-safe lookup with `?.`, destructuring, pattern matching with `case`, `match` and `case-try`, varargs, multiple values, modules and macros. [Taro on one page](docs/guide.md) has what most scripts need, and the [language reference](docs/reference.md) has every form and type.
 
 <!-- doctest: (local pair [1 2]) (local t {}) (local s "a") (local M {}) -->
 | Taro | Luau |

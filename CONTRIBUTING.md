@@ -48,13 +48,14 @@ git config core.hooksPath .githooks
 | `tests/programs/` | Random programs, compiled and compared with an interpreter written from `docs/reference.md`, run with `luau`; see [Generated programs](#generated-programs) |
 | `tests/codegen.py` | Strict [`luau-analyze`](https://github.com/luau-lang/luau), `--codegen` runs and native assembly checks |
 | `tests/format.luau` | Formatter cases, and checks that examples are formatted, run with `lune` |
-| `tests/docs.luau` | Examples in `docs/reference.md`, `docs/fennel.md`, `README.md` and `AGENTS.md`, run with `lune` |
+| `tests/docs.luau` | Examples in `docs/reference.md`, `docs/guide.md`, `docs/fennel.md`, `README.md` and `AGENTS.md`, run with `lune` |
 | `tests/lib/` | Tests of the libraries in `lib/`, run with `taro test` and checked with `taro check` |
 | `scripts/test.sh` | Runs every check that CI runs |
 | `tasks.taro` | Development tasks for `taro task`: each check, formatting, and building the executable |
 | `.githooks/commit-msg` | Optional hook that rejects commit subjects that are not Conventional Commits; `tests/commit-msg.sh` tests it |
 | `examples/` | Example programs, compiled and run by the codegen tests |
 | `docs/reference.md` | Language reference |
+| `docs/guide.md` | The forms that most scripts use, on one page |
 | `docs/fennel.md` | Form-by-form comparison with [Fennel](https://fennel-lang.org) |
 | `docs/roadmap.md` | The plan in order, and the issue for each step |
 | `AGENTS.md` | Rules for every change, the loop and wrong first guesses. `CLAUDE.md` imports it |
@@ -66,7 +67,7 @@ git config core.hooksPath .githooks
 
 - Add tests for each new form: a runtime `check` and compile-error `rejects` cases in `tests/unit.luau`, and a strict-analyzer case in `tests/codegen.py` when the form affects types or generated statements.
 - Add a new special form or operator to the lists in `editors/vscode/syntaxes/taro.tmLanguage.json`, and describe it in `src/forms.luau`.
-- Document new forms, options and commands in `docs/reference.md`, and new forms in `docs/fennel.md` when Fennel has a counterpart. `tests/docs.luau` checks that each ` ```taro ` or ` ```clojure ` block compiles, that a ` ```luau ` block after one appears in its output, and that each row of a table headed `Taro | Luau` compiles to output containing its Luau, where ` ... ` matches any text. A `<!-- doctest: forms -->` line before a table adds `forms` before each row, and before a code block adds them before the block, for names they need. A name that is not bound is a compile error, so examples bind the names they use.
+- Document new forms, options and commands in `docs/reference.md`, and new forms in `docs/fennel.md` when Fennel has a counterpart. `docs/guide.md` is one page for agents and has only what most scripts use: a form goes in when many programs need it, and then something else can go. `tests/docs.luau` checks that each ` ```taro ` or ` ```clojure ` block compiles, that a ` ```luau ` block after one appears in its output, and that each row of a table headed `Taro | Luau` compiles to output containing its Luau, where ` ... ` matches any text. A `<!-- doctest: forms -->` line before a table adds `forms` before each row, and before a code block adds them before the block, for names they need. A name that is not bound is a compile error, so examples bind the names they use.
 - `tests/format.luau` fails on an unformatted file under `examples/`, `bench/`, `lib/` or `tests/lib/`, or an unformatted `tasks.taro`.
 - Generated code must pass `luau-analyze` in `--!strict` mode.
 - An error in `src/taro.luau` raised with `fail` leaves the form that has it out, and the names that the form binds then stand for anything. Use `mistake` where the code around it can still be compiled. `rejects` in `tests/unit.luau` fails when a source with one mistake gives two errors.

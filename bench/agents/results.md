@@ -1,5 +1,19 @@
 # Results
 
+## Trial of the guide, January 1, 2027: a large model
+
+[`docs/guide.md`](../../docs/guide.md) in its first form, with the reference beside it to look things up in (`--langs taro-guide`). Taro 8272bee with the page added, the 12 tasks of `tasks/`, 1 attempt each, by subagents of one session as in round 1. One large Claude model.
+
+| | Taro with the guide |
+| --- | --- |
+| First draft runs right | 11 of 12 (65 to 99%) |
+| First draft runs right and passes `check` | 10 of 12 (55 to 95%) |
+| Final runs right and passes `check` | 12 of 12 (76 to 100%) |
+
+- **A large model writes these programs from the page.** It is 8 KB, and the reference 121 KB. No transcripts were kept, so how often an agent looked something up in the reference is not known. This is no comparison of the two: no agent had the reference alone, and 12 attempts show only large differences.
+- **Both mistakes come from this page.** One draft named a local `length`, which is the name of a form. One declared `-> (values)` on a function that ends in a loop, as the page said to, and `check` rejects that ([#294](https://github.com/fino-run/taro/issues/294)). The page now says what to do in both cases, so these tasks no longer test it there.
+- **Small models are still to do.** `run --model haiku --langs taro,taro-guide` compares the guide with the reference in one round.
+
 ## Round 2, January 1, 2027: a small model
 
 Setup A of [#269](https://github.com/fino-run/taro/issues/269), as in round 1, with Claude Haiku 5.5 and `run.py run --model haiku` on a Mac. Taro d517d36, 48 agents: the 12 tasks of `tasks/`, 2 attempts each in Taro and in Python.
@@ -20,8 +34,14 @@ Setup A of [#269](https://github.com/fino-run/taro/issues/269), as in round 1, w
 
 Taro less Python is -25 points for the first draft (-46 to +0), and +4 for the final (-12 to +25). Taro's first and second attempts differ by 50 points (+8 to +83) in the first draft, with nothing changed between them, so 24 attempts show only large differences.
 
+| By attempt | First | Second |
+| --- | --- | --- |
+| Taro, first draft runs right | 11 of 12 | 5 of 12 |
+| Taro, final runs right | 12 of 12 | 11 of 12 |
+| Python, first draft and final run right | 11 of 12 | 11 of 12 |
+
 - **Every wrong Taro draft is a slip of syntax.** None of the 8 compiles. With only the slips corrected, all 8 pass every hidden test and `check`.
-- **The errors work.** Each agent that ran its program had it right after one more version, or two. The one wrong final is an agent that stopped when its first command was refused, and never ran its program.
+- **7 of the 8 wrong drafts ended right**, after one more version or two. The round does not show what the errors had to do with it, since no agent worked without them. The one wrong final is an agent that stopped when its first command was refused, and never ran its program.
 - **The reference is most of the input.** Read whole, it is about 50,000 tokens, and 15 of 24 agents read it so. The rest is that context read again, from the cache, at each of about 9 calls.
 
 ### Mistakes

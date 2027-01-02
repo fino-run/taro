@@ -681,12 +681,37 @@ rejects([[(type-alias R {:a string "a" string})]], "duplicate record field a")
 rejects("(local m: {[string] number [number] string} {}) m", "one indexer")
 rejects("(local m: {[string number] number} {}) m", "one indexer")
 -- Types written as in Luau point at Taro's spelling (#128).
-reports("(fn walk [out: {number}] -> {number} out)", {
-	"1:16: record type expects field/type pairs; an array of number is [number]",
-	"1:29: record type expects field/type pairs; an array of number is [number]",
-})
-rejects("(type-alias Nums {{number}})", "an array of [number] is [[number]]")
-rejects("(local m: {[string]: number} {}) m", "an indexer is written {[string] number}")
+-- Arrays and maps can be written as in Luau (#292).
+emits("(fn walk [out: {number}] -> {number} out)", "local function walk(out: {number}): {number}")
+emits("(type-alias Nums {{number}})", "type Nums = {{number}}")
+emits("(type-alias T (| {number} {(-> [{any}] {geo.Point})} nil))", "type T = ({number} | {(({any}) -> {geo.Point})} | nil)")
+emits("(local m: {[string]: number} {}) m", "local m: {[string]: number} = {}")
+emits("(type-alias M {:n number [string]: {[number]: string?}})", "type M = {n: number, [string]: {[number]: string?}}")
+emits("(type-alias M {[string]: number :n number})", "type M = {[string]: number, n: number}")
+emits("(fn first<T> [xs: {T}] -> (values {T} number) (values xs 1))", "local function first<T>(xs: {T}): ({T}, number)")
+emits("(print (:: [] {number}))", "{} :: {number}")
+emits("(macro typed [x] `(:: ,x {number})) (print (typed []))", "{} :: {number}")
+-- A colon that touches the bracket is Luau's, and one after a space starts a keyword.
+emits("(type-alias M {[string]:number :n {[number]:geo.Point?}})", "type M = {[string]: number, n: {[number]: geo.Point?}}")
+emits("(type-alias M {[string]::circle})", 'type M = {[string]: "circle"}')
+emits("(type-alias M {[string] :circle})", 'type M = {[string]: "circle"}')
+emits("(macro typed [x k] `(:: ,x {[,k]:number})) (print (typed {} string))", "{[string]: number}")
+emits("(macro typed [x] `(:: ,x {[string] :number})) (print (typed {}))", '{[string]: "number"}')
+emits("(macro same [x] x) (print (same (:: {} {[string]:number})))", "{[string]: number}")
+check("(local k :a) (. {k :b [1]:c} k)", "b")
+-- These meant something before, and still do.
+emits("(type-alias M {})", "type M = {}")
+check("(macro count [t] (# t.items)) (+ (count {a}) (count {[a]: b}))", 4)
+rejects("(local x {a})", "map expects key/value pairs")
+-- A field without its type, or an array of one string.
+rejects("(type-alias T {:name})", "an array of :name is [:name]")
+rejects("(type-alias T {\"name\"})", "an array of \"name\" is [\"name\"]")
+rejects("(type-alias T {name: })", "expects field/type pairs")
+rejects("(type-alias T {name:string})", "a field is written :name string")
+rejects("(type-alias T {T...})", "stands for several values")
+rejects("(type-alias T {[string number]: any})", "one indexer")
+rejects("(type-alias T {[string]: number [number]: number})", "one indexer")
+rejects("(type-alias T {[string]:})", "expects field/type pairs")
 rejects("(local x: {n: number} 1)", "a field is written :n number")
 rejects("(local x: number | string 1)", "a union is written (| number string)")
 rejects("(fn f [x: number | string] x)", "a union is written (| number string)")
@@ -1435,14 +1460,15 @@ end
 
 -- Every error of a source, and none that follows from another. `rejects` checks the second for each
 -- kind of error, and tests/programs/mistakes.luau both in random programs.
-reports("(print (foo 1))\n(fn f [x: {string}] (bar x))\n(print 12x)", {
-	"1:9: unknown name foo", "2:11: record type expects field/type pairs; an array of string is [string]",
-	"2:22: unknown name bar", "3:8: invalid number 12x",
+reports("(print (foo 1))\n(fn f [x: {n: number}] (bar x))\n(print 12x)", {
+	"1:9: unknown name foo", "2:12: expected a record field such as :name; a field is written :n number",
+	"2:25: unknown name bar", "3:8: invalid number 12x",
 })
-reports("(fn f [x: {string} y: {:a number[] :b (| string)}] x)", {
-	"1:11: record type expects field/type pairs; an array of string is [string]",
-	"1:27: unexpected [ after number; write [number] for the type of an array, or put a space before [",
-	"1:39: expected two or more member types",
+reports("(fn f [x: [string]? y: {:a number[] :b (| string)}] -> [string]? x)", {
+	"1:19: unexpected ? after ]; write an optional array, record or type form as (| T nil)",
+	"1:28: unexpected [ after number; write [number] for the type of an array, or put a space before [",
+	"1:40: expected two or more member types",
+	"1:64: unexpected ? after ]; write an optional array, record or type form as (| T nil)",
 })
 -- An unknown name once, and nothing in a call of one
 reports("(print foo (+ foo 1))\n(fn f [] foo)\n(foo)", { "1:8: unknown name foo" })

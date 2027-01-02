@@ -1468,6 +1468,21 @@ class CodegenTests(unittest.TestCase):
         run("lune", "run", "cli.luau", "build", "examples/inventory", "-o", out)
         self.assertEqual(run("luau", "--codegen", "main.luau", cwd=out).stdout, "stock = 35\n")
 
+    def test_guide(self):
+        """The program of docs/guide.md runs as the page says, passes check and is formatted."""
+        text = (ROOT / "docs/guide.md").read_text()
+        program, data = self.directory / "means.taro", self.directory / "data.txt"
+        program.write_bytes(text.split("```clojure\n")[1].split("```")[0].encode())
+        taro = lambda *args, check=True: run("lune", "run", "cli.luau", *args, check=check)
+        self.assertEqual(taro("check", program).stdout, "")
+        taro("fmt", "--check", program)
+        data.write_bytes(b"south 3\nnorth 12.5\nnorth 2\n")
+        self.assertEqual(taro(program, data).stdout, "north    7.2\nsouth    3.0\n")
+        data.write_bytes(b"north 1\nsouth x\n")
+        for args, message in (([data], "line 2: expected a name and a number\n"), ([], "usage: means.taro FILE\n")):
+            result = taro(program, *args, check=False)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+
     def test_output_file(self):
         out = self.directory / "nested" / "triangular.luau"
         result = run("lune", "run", "cli.luau", "-c", "examples/triangular.taro", "-o", out)
@@ -2369,12 +2384,12 @@ class CodegenTests(unittest.TestCase):
     def test_every_error(self):
         # All compile errors of a file at once, from each command that compiles (#214).
         self.files({
-            "main.taro": "(macro say [] (print \"once\") 1)\n(print (say) foo)\n(fn f [x: {string}] x)\n(bar)\n",
+            "main.taro": "(macro say [] (print \"once\") 1)\n(print (say) foo)\n(fn f [x: {n: number}] x)\n(bar)\n",
             "user.taro": "(local m (require :./main))\n(print m)\n",
             "many.taro": "".join(f"(print n{n})\n" for n in range(1, 62)),
             "a_test.taro": "(print foo)\n(bar)\n",
         })
-        places = ["2:14: unknown name foo", "3:11: record type expects field/type pairs; an array of string is [string]",
+        places = ["2:14: unknown name foo", "3:12: expected a record field such as :name; a field is written :n number",
                   "4:2: unknown name bar"]
         wanted = [f"main.taro:{place}" for place in places]
         cli = ROOT / "cli.luau"
@@ -2398,7 +2413,7 @@ class CodegenTests(unittest.TestCase):
             self.assertEqual(lines[51:], wanted if "check" in args else [])
         self.assertEqual(len(self.check_json("many.taro")[1]["diagnostics"]), 61)
         # The search stops at 1,000, for errors that the reader, the compiler and the types report.
-        for line in ("(print n{})", "(print {}))", "(local n{}: {{number}} 1)"):
+        for line in ("(print n{})", "(print {}))", "(local n{}: {{n: number}} 1)"):
             for count in (999, 1000, 1002):
                 with self.subTest(line=line, count=count):
                     self.files({"most.taro": "".join(line.format(n) + "\n" for n in range(count))})
@@ -2682,6 +2697,7 @@ class CodegenTests(unittest.TestCase):
             ("(where boolean {:min 1})", "the option :min does not apply to boolean"),
             ("(where int {:mn 1})", "unknown schema option :mn"),
             ("{1 int}", "a schema has field names or one [key] entry"),
+            ("{[string]:int}", "a schema of a table is written {[string] number}"),
             ("(f 1)", "not a schema: (f 1)"),
         ]:
             target.write_text(f"(import-macros {{: defschema}} :@taro/schema) (defschema X {schema})")
@@ -2919,6 +2935,38 @@ class CodegenTests(unittest.TestCase):
         code, output = self.auto("caught.taro")
         self.assertEqual((code, re.findall(r"\((\w) 0\)\n  \S+ attempt to perform arithmetic", output)), (1, ["a", "b", "c"]))
         self.assertIn("4 functions, 1 passed, 3 failed, 0 skipped", output)
+
+    def test_auto_types_as_in_luau(self):
+        # {T} and {[K]: V} give the arguments that [T] and {[K] V} give (#292).
+        source = """
+            (type-alias Row {:tags {string} :next {[string]: {number}}})
+            (fn lost [row: Row xs: {number}] -> {string} (if (= (# xs) 0) row.tags (:: nil any)))
+            (fn same<T> [xs: {T}] -> {{T}} [xs])
+            {: lost : same}
+        """
+        (self.directory / "types.taro").write_text(textwrap.dedent(source))
+        luau = self.auto("types.taro")
+        run("lune", "run", ROOT / "cli.luau", "fmt", "types.taro", cwd=self.directory)
+        self.assertIn("(fn lost [row: Row xs: [number]] -> [string]", (self.directory / "types.taro").read_text())
+        self.assertEqual(luau, self.auto("types.taro"))
+        self.assertIn("2 functions, 1 passed, 1 failed, 0 skipped", luau[1])
+
+    def test_fmt_keeps_types_from_macros(self):
+        # {[K]:V} and {[K] :V} are different types, also when a macro puts them together (#292).
+        path = self.directory / "map.taro"
+        for source, good in (("[string]:number", "{:x 1}"), ("[string] :number", "{:x :number}")):
+            path.write_text(textwrap.dedent(f"""\
+                (macro define-map [k v] `(type-alias M {{,k ,v}}))
+                (define-map   {source})
+                (local a: M {good})
+                (print a.x)
+            """))
+            before = run("lune", "run", ROOT / "cli.luau", "-c", path).stdout
+            run("lune", "run", ROOT / "cli.luau", "check", path)
+            run("lune", "run", ROOT / "cli.luau", "fmt", path)
+            self.assertIn(f"(define-map {source})", path.read_text())
+            run("lune", "run", ROOT / "cli.luau", "check", path)
+            self.assertEqual(before, run("lune", "run", ROOT / "cli.luau", "-c", path).stdout)
 
     def test_auto_type_names(self):
         # A name for a type means the same in each function that takes it (#211).

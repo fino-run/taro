@@ -30,6 +30,58 @@ local function packName(node: Node?): boolean
 	return name ~= nil and typeName(name)
 end
 
+-- How a type in braces differs from Taro's spelling: `array` for {T}, which is [T], and the indexes
+-- of the symbols whose colon to leave out of {[K]: V} or {[K]:V}, which are {[K] V}. A lone keyword,
+-- string or name: may be a field that lacks its type, so those stay errors.
+local function luauSpelling(at: Node): (boolean, {[number]: boolean}?)
+	local items = at.items
+	if at.kind ~= "map" then
+		return false, nil
+	elseif #items == 1 then
+		local only = items[1]
+		return only.kind ~= "string" and only.value ~= "?" and not only.value:find(":", 1, true), nil
+	end
+	local colons: {[number]: boolean}? = nil
+	local i = 1
+	while items[i] do
+		local colon = items[i + 1]
+		local alone = colon ~= nil and colon.kind == "symbol" and colon.value == ":" and items[i + 2] ~= nil
+		if items[i].kind == "vector" and (alone or (colon and colon.touches)) then
+			colons = colons or {}
+			assert(colons)[i + 1] = true
+			i += if alone then 1 else 0
+		end
+		i += 2
+	end
+	return false, colons
+end
+
+-- A type form with {T}, {[K]: V} and {[K]:V} in Taro's spelling. Gives the same node where there are none.
+local function plain(at: Node): Node
+	local array, colons = luauSpelling(at)
+	local items: {Node}, changed = {}, array or colons ~= nil
+	for i, item in at.items do
+		if not (colons and colons[i]) then
+			local new = plain(item)
+			changed = changed or new ~= item
+			table.insert(items, new)
+		elseif item.value ~= ":" then
+			local name = table.clone(item)
+			name.value, name.column, name.touches = item.value:sub(2), item.column + 1, nil
+			table.insert(items, name)
+		end
+	end
+	if not changed then
+		return at
+	end
+	local node = table.clone(at)
+	node.items = items
+	if array then
+		node.kind = "vector"
+	end
+	return node
+end
+
 -- A type form as Taro writes it, for messages that point at Taro's spelling of a form
 -- written as in Luau. Those spellings are translated: one type in braces is an array, a
 -- `:` after an indexer or a field name is dropped, and infix `|` and `->` are prefix forms.
@@ -214,7 +266,7 @@ local function emit(node: Node, path: string, results: boolean?, report: ((at: N
 					return fail(item, "? must follow a type name directly, as in string?; write an optional array, record or type form as (| T nil)")
 				end
 			end
-			-- One type in braces is Luau's array spelling, as in {number}; in Taro it is [number].
+			-- `plain` has made an array of one type in braces, so this is a field without its type or its space.
 			if #items == 1 and not (items[1].kind == "symbol" and items[1].value == ":") then
 				local only = items[1]
 				if only.kind == "symbol" then
@@ -227,13 +279,9 @@ local function emit(node: Node, path: string, results: boolean?, report: ((at: N
 				return fail(at, "record type expects field/type pairs; an array of "
 					.. spell(only) .. " is [" .. spell(only) .. "]")
 			end
-			-- A standalone `:` is Luau's separator after an indexer or a field name.
-			for i, item in ipairs(items) do
+			-- A standalone `:` is Luau's separator after a field name.
+			for _, item in ipairs(items) do
 				if item.kind == "symbol" and item.value == ":" then
-					if i == 2 and items[1].kind == "vector" and items[3] then
-						return fail(at, "record type expects field/type pairs; an indexer is written {"
-							.. spell(items[1]) .. " " .. spell(items[3]) .. "}")
-					end
 					return fail(item, "record type expects field/type pairs; a field is written :name type,"
 						.. " with no colon after the name")
 				end
@@ -358,7 +406,9 @@ local function emit(node: Node, path: string, results: boolean?, report: ((at: N
 		return fail(at, "invalid type form " .. head.value)
 	end
 
+	node = plain(node)
 	return if results then result(node) else visit(node)
 end
 
-return { emit = emit, identifier = identifier, typeName = typeName, packName = packName, spell = spell }
+return { emit = emit, identifier = identifier, typeName = typeName, packName = packName, spell = spell,
+	luauSpelling = luauSpelling, plain = plain }

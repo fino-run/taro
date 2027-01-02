@@ -43,7 +43,7 @@ local slips = {
 -- Forms with one mistake each, which go between the forms of a program, and their errors.
 local planted = {
 	{ "(print (missing-one 1))", ":9: unknown name missing-one" },
-	{ "(fn planted-two [xs: {string}] xs)", ":22: record type expects field/type pairs; an array of string is [string]" },
+	{ "(fn planted-two [xs: {n: number}] xs)", ":23: expected a record field such as :name; a field is written :n number" },
 	-- The ) too many comes before the missing one, since in the other order they make up for each other.
 	{ "(fn planted-three [x]\n  (print x)))", nil },
 	{ "(fn planted-four [x]\n  (print x)", ":1: unclosed list, expected )" },

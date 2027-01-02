@@ -64,7 +64,9 @@
           (literal? t) t
           (vector? t) (do (assert-compile (= (# t.items) 1) "an array schema has one item schema" t)
                           `[,(M.type (. t.items 1))])
-          (and (map? t) (key-entry? t)) `{,@[`[,(M.type (. t.items 1 :items 1))] (M.type (. t.items 2))]}
+          (and (map? t) (key-entry? t))
+          (do (assert-compile (not (. t.items 2 :touches)) "a schema of a table is written {[string] number}, without a colon" t)
+              `{,@[`[,(M.type (. t.items 1 :items 1))] (M.type (. t.items 2))]})
           (map? t) (let [(names schemas) (fields t) items []]
                      (each [i name (ipairs names)]
                        (table.insert items name)

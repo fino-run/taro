@@ -4180,7 +4180,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				if quasi and base and colon then
 					return "__taro_m_auto(" .. quote(base) .. ", " .. quote(colon) .. ")"
 				end
-				return "__taro_m_sym(" .. quote(at.value) .. ", true)"
+				return "__taro_m_sym(" .. quote(at.value) .. (if at.touches then ", true, true)" else ", true)")
 			elseif at.kind == "number" or at.kind == "string" then
 				return "__taro_m_node(" .. quote(at.kind) .. ", " .. quote(at.value) .. ")"
 			end

@@ -3,9 +3,10 @@
 type Kind = "list" | "vector" | "map" | "string" | "symbol" | "number"
 -- `quoted` marks a symbol written in a macro template; `gensym` marks a unique name from gensym;
 -- `hash` marks an argument of a hash function, $1 to $9; `attempt` marks a case made by case-try.
+-- `touches` marks a keyword right after a `]`, as in {[string]:number}, where a type is meant.
 export type Node = {
 	kind: Kind, value: string, items: {Node}, line: number, column: number,
-	quoted: boolean?, gensym: boolean?, hash: boolean?, attempt: boolean?,
+	quoted: boolean?, gensym: boolean?, hash: boolean?, attempt: boolean?, touches: boolean?,
 	-- The macros visible where a macro template wrote this symbol.
 	scope: {[string]: any}?,
 	-- Set where an error was reported and nothing can be compiled: the names that the code in its
@@ -475,7 +476,10 @@ local function read(source: string, filename: string, report: Report?): {Node}
 					hole = {}
 				end
 			end
-			table.insert(parent.items, { kind = kind, items = empty, value = value, line = startLine, column = startColumn, hole = hole })
+			table.insert(parent.items, {
+				kind = kind, items = empty, value = value, line = startLine, column = startColumn, hole = hole,
+				touches = if before == "]" and value:match("^:.") then true else nil,
+			})
 			settle()
 		end
 	end

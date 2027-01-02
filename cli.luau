@@ -1582,7 +1582,40 @@ end
 local input = trim(given :: string)
 local isDirectory = fs.isDir(input)
 
+-- Whether two paths name one file, however they spell it. Lune does not say which file a path
+-- names, so files with the same times and contents are taken for one.
+local function sameFile(first: string, second: string): boolean
+	local function times(path: string): (number?, number?)
+		local metadata = fs.metadata(path)
+		if metadata.kind ~= "file" then
+			return nil, nil
+		end
+		local created, modified = metadata.createdAt, metadata.modifiedAt
+		return if modified then modified.unixTimestampMillis else 0, if created then created.unixTimestampMillis else 0
+	end
+	-- A path below a file is an error, and names no file.
+	local read, same = pcall(function(): boolean
+		local modified, created = times(first)
+		local otherModified, otherCreated = times(second)
+		return modified ~= nil and modified == otherModified and created == otherCreated
+			and fs.readFile(first) == fs.readFile(second)
+	end)
+	return read and same
+end
+
+-- Ends the command, before it writes, where the output would replace Taro source.
+local function refuseSource(out: string)
+	if sameFile(input, out) then
+		exitWith(out .. ": the output is the input file; choose another path", 1)
+	elseif out:lower():match("%.taro$") then
+		exitWith(out .. ": an output that ends in .taro would be Taro source; choose another path", 1)
+	end
+end
+
 if command == "print" then
+	if output then
+		refuseSource(trim(output))
+	end
 	local code = attempt(function()
 		return (compile(input))
 	end)
@@ -1611,6 +1644,7 @@ end
 
 if command == "build" then
 	local out = trim(output :: string)
+	refuseSource(out)
 	-- `...` holds a script's arguments under `taro file.taro`, but Lune passes a file none.
 	local warnings: {string} = {}
 	local function compileScript(path: string): string
@@ -1782,6 +1816,22 @@ local function finish(code: number, failure: string?): never
 	return process.exit(code)
 end
 
+-- The given files, for a check that ends before it reads them: none of them is checked. A path
+-- that does not exist stays as it is.
+local function givenFiles(): {string}
+	local files: {string} = {}
+	for _, root in paths do
+		root = trim(root)
+		local found = if fs.isDir(root) then taroFiles({ root }) else { root }
+		for _, path in found do
+			if not table.find(files, path) then
+				table.insert(files, path)
+			end
+		end
+	end
+	return files
+end
+
 if readsUnsaved then
 	local decoded, texts = pcall(serde.decode, "json", stdio.readToEnd())
 	local valid = decoded and type(texts) == "table"
@@ -1792,11 +1842,13 @@ if readsUnsaved then
 		end
 	end
 	if not valid then
+		unchecked = givenFiles()
 		finish(2, "taro check --unsaved reads a JSON object of paths and texts from standard input")
 	end
 end
 
 local seeds = taroFiles(paths, function(message)
+	unchecked = givenFiles()
 	finish(1, message)
 end)
 if #seeds == 0 then

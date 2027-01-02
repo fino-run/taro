@@ -1,8 +1,9 @@
-"""Checks of how the taro command runs a program and ends."""
+"""Checks of how the taro command runs a program and ends, and of what it writes and reports."""
 
 from pathlib import Path
 import http.server
 import json
+import os
 import socket
 import subprocess
 import tempfile
@@ -274,6 +275,92 @@ class CliTests(unittest.TestCase):
         result = self.taro("tasks")
         self.assertEqual(result.stdout.split(), ["go", "Go"])
         self.assertEqual(result.returncode, 0)
+
+
+class OutputTests(unittest.TestCase):
+    setUp = CliTests.setUp
+    write = CliTests.write
+    lune = CliTests.lune
+    taro = CliTests.taro
+
+    SOURCE = "(print 1)\n"
+
+    def refused(self, source, out, why):
+        """Each command that writes one file refuses `out`, and leaves the directory as it was."""
+        before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
+        for command in [["build"], ["-c"]]:
+            with self.subTest(command=command, out=out):
+                result = self.taro(*command, source, "-o", out)
+                self.assertEqual(result.returncode, 1)
+                self.assertRegex(result.stderr, why)
+                self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, before)
+
+    def test_the_input_is_not_replaced(self):
+        # A script needs no extension.
+        self.write("script", self.SOURCE)
+        spellings = ["script", "./script", str(self.directory / "script")]
+        if (self.directory / "SCRIPT").exists():
+            spellings.append("SCRIPT")
+        try:
+            os.symlink("script", self.directory / "link.luau")
+            spellings.append("link.luau")
+        except OSError:
+            pass  # Windows allows links only to some users.
+        for out in spellings:
+            self.refused("script", out, "the output is the input file")
+        self.write("keep.taro", self.SOURCE)
+        for out in ["keep.taro", "./keep.taro", str(self.directory / "keep.taro")]:
+            self.refused("keep.taro", out, "the output is the input file")
+
+    def test_taro_source_is_not_written(self):
+        self.write("keep.taro", self.SOURCE)
+        self.write("other.taro", "(print 2)\n")
+        for out in ["other.taro", "new.taro", "new.TARO"]:
+            self.refused("keep.taro", out, "ends in .taro")
+        self.assertEqual(self.taro("build", ".", "-o", "built.taro").returncode, 1)
+        self.assertFalse((self.directory / "built.taro").exists())
+
+    def test_another_output_is_written(self):
+        self.write("keep.taro", self.SOURCE)
+        for command in [["build"], ["-c"], ["build"]]:
+            self.assertEqual(self.taro(*command, "keep.taro", "-o", "keep.luau").returncode, 0)
+        self.assertEqual(self.lune("keep").stdout, "1\n")
+
+
+class UncheckedTests(unittest.TestCase):
+    setUp = CliTests.setUp
+    write = CliTests.write
+    lune = CliTests.lune
+    taro = CliTests.taro
+
+    def check(self, *args, input=None):
+        result = self.taro("check", "--json", *args, input=input)
+        return result.returncode, json.loads(result.stdout)
+
+    def test_a_missing_path_leaves_every_given_file_unchecked(self):
+        (self.directory / "src").mkdir()
+        self.write("src/a.taro", "(print 1)\n")
+        self.write("e.taro", "(print (+ 1 :a))\n")
+        failure = "nothing.taro: no such file or directory"
+        self.assertEqual(self.check("e.taro", "nothing.taro"), (1, {
+            "diagnostics": [], "unchecked": ["e.taro", "nothing.taro"], "failure": failure}))
+        self.assertEqual(self.check("nothing.taro", "src", "src/a.taro", "./e.taro"), (1, {
+            "diagnostics": [], "unchecked": ["nothing.taro", "src/a.taro", "e.taro"], "failure": failure}))
+        texts = json.dumps({"new.taro": "1\n"})
+        self.assertEqual(self.check("--unsaved", "new.taro", "nothing.taro", input=texts), (1, {
+            "diagnostics": [], "unchecked": ["new.taro", "nothing.taro"], "failure": failure}))
+        # The text is as it was.
+        result = self.taro("check", "e.taro", "nothing.taro")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", failure + "\n"))
+
+    def test_other_checks_that_end_early(self):
+        self.write("e.taro", "1\n")
+        code, report = self.check("--unsaved", "e.taro", input="[")
+        self.assertEqual((code, report["unchecked"]), (2, ["e.taro"]))
+        # No file was given that could be checked.
+        (self.directory / "empty").mkdir()
+        self.assertEqual(self.check("empty"), (1, {
+            "diagnostics": [], "unchecked": [], "failure": "empty: no .taro files to check"}))
 
 
 if __name__ == "__main__":

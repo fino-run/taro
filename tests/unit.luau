@@ -268,10 +268,27 @@ do
 		evaluate(called .. typed)
 	end
 	emits("(type-alias Result number) (macro Result [x] x) (local g: (-> [number] Result) (fn [x] x))", "((number) -> Result)")
+	-- A map pattern takes its types as a vector pattern does.
+	for _, typed in {
+		"(local {:f f: " .. f .. "} {:f (fn [n] n)}) (f 4)",
+		"(local {: f: " .. f .. "} {:f (fn [n] n)}) (f 4)",
+		"(local {:p [g] : [" .. f .. "]} {:p [(fn [n] n)]}) (g 4)",
+		"(let [{:q {:f f: " .. f .. "}} {:q {:f (fn [n] n)}}] (f 4))",
+	} do
+		check(called .. typed, 4)
+	end
+	-- Only a function's declaration has a result type after ->: in a thread, -> is a step.
+	local inc1 = "(macro inc1 [n] `(+ ,n 1)) (fn sum1 [xs y] (+ (. xs 1) y)) "
+	check(inc1 .. "(-> [1] -> (sum1 (-> 2 inc1)))", 4)
+	check(inc1 .. "(-> [1] (->) (sum1 (-> 2 inc1)))", 4)
+	-- What macrodebug shows is code, also where its text stands in a type.
+	emits('(macro five [x] 5) (type-alias T (macrodebug (-> 2 five)))', 'type T = "5"')
 
 	-- The expansion may bind the name of the local that is threaded; the macro still gets its value.
 	check("(macro keep [v] `(let [,(sym :x) 99] ,v)) (local x 2) (.. (-?> x keep) (-?>> x keep) (-?> (+ x 0) keep))", "222")
 	check("(macro keep [v] `(let [,(sym :x) 99] (+ ,v ,(sym :x)))) (local x 2) (-?> x keep (+ x))", 103)
+	-- Nor does a symbol that a macro spells like the compiler's name stand for the value.
+	check('(macro keep [v] (let [n (sym "__taro_g1_step")] `(let [,n 40] (+ ,v ,n)))) (-?> 2 keep)', 42)
 
 	-- A list that a program writes with the name of the compiler's own step is a call like any other.
 	check("(fn __taro_threaded [x y z] (+ x y z)) (-> 1 (__taro_threaded 2 3))", 6)

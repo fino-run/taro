@@ -681,6 +681,13 @@ for _, value in { "(-> true (if (values (two)) nil))", "(->> (values (two)) (if 
 end
 count(two .. "(fn g [x] (if x (-> x (if (values (two)) nil)) nil)) (g true)", 2)
 check(two .. "(local (a b) (-?> nil (if (values (two)) nil))) (.. (tostring a) (tostring b))", "nilnil")
+-- A threading form is judged by the form that it stands for, however its steps nest
+local paired = "(fn pair [x] (values x 2)) (macro via [f] `(,f)) (macro nest [f] `(-> ,f)) (macro chain [x f] `(-> ,x (-> ,f))) "
+for _, value in { "(-> 1 (-> pair))", "(->> pair (->> 1))", "(-> 1 (->> pair))", "(-> 1 (via pair))", "(-> 1 (nest pair))",
+	"(-?> 1 pair)", "(-?> 1 (-> pair))", "(-> 1 (-?> pair))", "(->> pair (-?>> 1))", "(chain 1 pair)" } do
+	count(paired .. "(fn g [c] (if c (values " .. value .. ") nil)) (g true)", 2)
+	check(paired .. "(local (a b) (if true (values " .. value .. ") nil)) (+ a b)", 3)
+end
 -- Where one value is wanted, a branch gives the first
 check(two .. "(+ 10 (if true (values (two)) 0))", 11)
 count(two .. "(local a (if true (values (two)) nil)) a", 1)

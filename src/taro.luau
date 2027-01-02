@@ -268,20 +268,14 @@ end
 
 -- Whether `node`, as the one operand of values, can give other than one value: a call, "...", or
 -- a form that gives several.
-local function givesSeveral(node: Node): boolean
+-- `expand` gives the form that a threading form stands for, which is judged in its place.
+local function givesSeveral(node: Node, expand: (Node) -> Node): boolean
 	if node.kind == "symbol" then
 		return node.value == "..."
-	elseif isForm(node, "->") or isForm(node, "->>") then
-		-- The last step is the outermost form of the expansion.
-		local step = node.items[#node.items]
-		if #node.items < 3 then
-			return step ~= nil and givesSeveral(step)
-		end
-		local head = if step.kind == "list" then step.items[1] else step
-		return head ~= nil and (head.kind ~= "symbol" or head.value == ":" or head.value == "values"
-			or not (special[head.value] or infix[head.value]))
+	elseif isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>") then
+		return #node.items > 1 and givesSeveral(if #node.items == 2 then node.items[2] else expand(node), expand)
 	elseif isForm(node, "values") then
-		return #node.items ~= 2 or givesSeveral(node.items[2])
+		return #node.items ~= 2 or givesSeveral(node.items[2], expand)
 	elseif isForm(node, "pick-values") then
 		return not (node.items[2] and node.items[2].value == "1")
 	elseif isForm(node, "accumulate") or isForm(node, "faccumulate") then
@@ -303,9 +297,9 @@ local function spreads(node: Node, expand: (Node) -> Node): boolean
 	if isThreading(node) then
 		return #items > 1 and spreads(if #items == 2 then items[2] else expand(node), expand)
 	elseif isForm(node, "values") then
-		return #items ~= 2 or givesSeveral(items[2]) or spreads(items[2], expand)
+		return #items ~= 2 or givesSeveral(items[2], expand) or spreads(items[2], expand)
 	elseif isForm(node, "pick-values") then
-		return givesSeveral(node)
+		return givesSeveral(node, expand)
 	elseif isForm(node, "if") then
 		for i = 3, #items do
 			if (i % 2 == 1 or i == #items) and spreads(items[i], expand) then
@@ -4236,7 +4230,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			return statement(pickForm(node, true), env, tail)
 		elseif (tail == true or multiTail(tail)) and isForm(node, "values") and #node.items == 2
-			and spreads(node.items[2], threaded) then
+			and (spreads(node.items[2], threaded)
+				or isThreading(node.items[2]) and givesSeveral(node.items[2], threaded)) then
+			-- Only as a statement does -?> keep the results of its last step.
 			return statement(node.items[2], env, tail)
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
@@ -4255,7 +4251,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			-- nil for each target that a shorter (values ...) gives no value to.
 			local padding = ""
-			if isForm(node, "values") and not givesSeveral(node.items[#node.items]) then
+			if isForm(node, "values") and not givesSeveral(node.items[#node.items], threaded) then
 				local _, extra = (tail :: string):gsub(",", "")
 				padding = string.rep(", nil", extra + 2 - #node.items)
 			end

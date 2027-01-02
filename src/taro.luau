@@ -319,6 +319,16 @@ local function givesSeveral(node: Node, expand: (Node) -> Node): boolean
 	return isCall(node)
 end
 
+-- A step of -?> or -?>> that calls a macro is expanded before the value that it gets exists, and is
+-- then (__taro_threaded name expansion), where name stands for that value. The head is marked, so a
+-- list that a program writes with that name is not one.
+local expandedStep = "__taro_threaded"
+
+local function isExpandedStep(node: Node): boolean
+	local head = if node.kind == "list" then node.items[1] else nil
+	return head ~= nil and head.threadStep == true
+end
+
 local function isThreading(node: Node): boolean
 	return isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>")
 end
@@ -693,6 +703,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local required: {[string]: boolean} = {}
 	-- Macros visible in this file: defined here or imported.
 	local macros: {[string]: Macro} = if not entry then {} elseif preview or recovery then table.clone(entry.macros) else entry.macros
+	-- What threading forms with macro steps need. `any` is set once a macro is visible: without one
+	-- there is no such step, so nothing looks for it. `inType` is set while a type is expanded,
+	-- where -> is a function type and not a threading form.
+	local threadMacros = { any = next(macros) ~= nil, inType = false }
 	-- The file's top-level scope. Its `...` has a binding of its own, to tell it from the `...`
 	-- of a function, and `arguments` is the first symbol that uses it.
 	local moduleVarargs: Binding = { target = "...", mutable = false }
@@ -1943,6 +1957,34 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	-- The call `step` with `value` inserted as its first argument, or its last when `last`.
 	local function threadStep(step: Node, value: Node, last: boolean): Node
+		if isExpandedStep(step) then
+			local name = step.items[2].value
+			-- `node` with `value` in place of `name`, also where a field or method of it is named.
+			local function standIn(node: Node): Node
+				if node.kind == "symbol" then
+					-- The whole name is the compiler's own symbol, not one a macro spelled like it.
+					-- A field or method of it is a new symbol, and is known by its spelling.
+					local rest = node.value:sub(#name + 1)
+					if node.value:sub(1, #name) ~= name or (rest ~= "" and not rest:match("^[.:]")) then
+						return node
+					elseif rest == "" then
+						return if node.gensym then value else node
+					end
+					local member = table.clone(value)
+					member.value ..= rest
+					return member
+				elseif #node.items == 0 then
+					return node
+				end
+				local copy = table.clone(node)
+				copy.items = {}
+				for i, item in node.items do
+					copy.items[i] = standIn(item)
+				end
+				return copy
+			end
+			return standIn(step.items[3])
+		end
 		local head = if step.kind == "list" then step.items[1] else step
 		if not head then
 			return fail(step, "empty threading step")
@@ -1971,7 +2013,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local value: Node = items[2]
 		for i = 3, #items do
-			value = threadStep(items[i], value, op == "->>" or op == "-?>>")
+			if i == #items and (op == "-?>" or op == "-?>>") and isExpandedStep(items[i]) then
+				-- The last step gets one value, held by a name, also where that is all it gives.
+				value = items[i].items[3]
+			else
+				value = threadStep(items[i], value, op == "->>" or op == "-?>>")
+			end
 		end
 		return value
 	end
@@ -4230,6 +4277,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(lines, "local " .. first.value .. " = " .. start)
 		end
 		local function step(i: number, value: Node): string
+			-- A macro's expansion may bind any name, so it gets a fresh one and not the program's.
+			if isExpandedStep(items[i]) and value == items[2] and not subject:match("^__taro_tmp%d+$") then
+				local copy = temporarySymbol(scope, value)
+				return "local " .. copy.value .. " = " .. subject .. "\n" .. step(i, copy)
+			end
 			local call = threadStep(items[i], value, op == "-?>>")
 			if i == #items then
 				return run(call)
@@ -4858,6 +4910,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local function addMacro(name: string, macro: Macro)
 		macros[name] = macro
+		threadMacros.any = true
 		if exports then
 			exports[name] = macro
 		end
@@ -4984,6 +5037,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(at, "macro " .. name .. " is already defined")
 		end
 		macros[name] = macro
+		threadMacros.any = true
 	end
 
 	-- (import-macros :./m) imports every macro of a module. Fennel's binding/module pairs
@@ -5190,7 +5244,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- file that defines that macro first, then one where the macro is called.
 	local function macroFor(node: Node): Macro?
 		local head = node.items[1]
-		if node.kind ~= "list" or not head or head.kind ~= "symbol" then
+		if node.kind ~= "list" or not head or head.kind ~= "symbol" or head.threadStep then
 			return nil
 		end
 		local scope = head.scope
@@ -5222,15 +5276,135 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local name = head.value
 		local owner = name:match("^([^.]+)%.")
 		return lost[name] or (owner ~= nil and lost[owner])
-			or (lostModule and not (special[name] or infix[name] or mentioned[name:match("^[^.:]+") or name] or mentioned[name]
+			or (lostModule and not head.threadStep and not (special[name] or infix[name] or mentioned[name:match("^[^.:]+") or name] or mentioned[name]
 				or globals[owner or name] or requires[owner or name] ~= nil))
 	end
 
-	-- Expand macro calls at the head of `node` until it is not one.
+	-- Whether a step of a threading form that gets `value` calls a macro: the step is the call, or
+	-- the macro's name alone, or it is a threading form that has such a step once it has the value.
+	function threadMacros.calls(step: Node, value: Node, last: boolean): boolean
+		local head = if step.kind == "list" then step.items[1] else step
+		if not head or head.kind ~= "symbol" or head.threadStep then
+			return false
+		elseif (head.scope and head.scope[head.value] or macros[head.value]) ~= nil then
+			return true
+		end
+		return step.kind == "list" and isThreading(step) and threadMacros.last(threadStep(step, value, last)) ~= nil
+	end
+
+	-- The place of the last step that calls a macro.
+	function threadMacros.last(node: Node): number?
+		if not threadMacros.any then
+			return nil
+		end
+		local items = node.items
+		-- Most threads name no macro and nest no thread, and need no calls built to show it.
+		local possible = false
+		for i = 3, #items do
+			local step = items[i]
+			local head = if step.kind == "list" then step.items[1] else step
+			if head and head.kind == "symbol"
+				and ((head.scope and head.scope[head.value] or macros[head.value]) ~= nil or isThreading(step)) then
+				possible = true
+				break
+			end
+		end
+		if not possible then
+			return nil
+		end
+		local op = items[1].value
+		local last = op == "->>" or op == "-?>>"
+		local nilSafe = op == "-?>" or op == "-?>>"
+		local found: number? = nil
+		local value = items[2]
+		for i = 3, #items do
+			local step = items[i]
+			-- A -?> step gets a name for the value, not the calls that make it.
+			if nilSafe then
+				local name: Node = { kind = "symbol", value = "nil", items = {}, line = step.line, column = step.column }
+				value = name
+			end
+			if threadMacros.calls(step, value, last) then
+				found = i
+			end
+			if not nilSafe and i < #items and not (step.kind == "list" and #step.items == 0) then
+				value = threadStep(step, value, last)
+			end
+		end
+		return found
+	end
+
+	-- The forms whose parameters may be followed by -> and the type of the result.
+	threadMacros.declaresFunction = {
+		["fn"] = true, ["macro"] = true, ["type-fn"] = true, ["export-type-fn"] = true,
+	} :: {[string]: boolean}
+
+	-- The places in `node` that hold types, or nil when it has none.
+	function threadMacros.types(node: Node): {[number]: boolean}?
+		local found: {[number]: boolean}? = nil
+		local items = node.items
+		local head = if node.kind == "list" then items[1] else nil
+		local form = if head and head.kind == "symbol" then head.value else ""
+		local all = form == "type-alias" or form == "export-type" or form == "::"
+		for i, item in items do
+			local before = items[i - 1]
+			local typed = all and i >= 3
+			-- Only after a name that ends in ":" or after "->" can a type follow.
+			local ending = if before and before.kind == "symbol" then string.byte(before.value, -1) else nil
+			if not typed and (ending == 58 or ending == 62) then
+				local text = before.value
+				local earlier = items[i - 2]
+				if text == ":" then
+					-- A pattern's type.
+					typed = earlier ~= nil and (earlier.kind == "vector" or earlier.kind == "map")
+				elseif text:sub(-1) == ":" and text:sub(1, 1) ~= ":" then
+					-- name: Type, also where a name is bound in a list, a vector or a map.
+					typed = true
+				elseif text == "->" and threadMacros.declaresFunction[form] then
+					-- A function's result, after its parameters. In a thread -> is a step.
+					typed = i > 3 and earlier.kind == "vector"
+				end
+			end
+			if typed then
+				local places: {[number]: boolean} = found or {}
+				places[i] = true
+				found = places
+			end
+		end
+		return found
+	end
+
+	-- A -> or ->> with the steps up to `last` written as the nested calls that they stand for.
+	-- The steps after it are left as they are.
+	function threadMacros.nested(node: Node, last: number): Node
+		local first = table.clone(node)
+		first.items = table.move(node.items, 1, last, 1, {})
+		local value = threaded(first)
+		if last == #node.items then
+			return value
+		end
+		local rest = table.clone(node)
+		rest.items = { node.items[1], value }
+		table.move(node.items, last + 1, #node.items, 3, rest.items)
+		return rest
+	end
+
+	-- Expand macro calls at the head of `node` until it is not one. Where a step of a -> or ->>
+	-- calls a macro, the nested calls come first, so that the macro gets the value.
 	local function expandHead(node: Node, depth: number): Node
 		local steps = 0
-		local macro = macroFor(node)
-		while macro do
+		while true do
+			while threadMacros.any and not threadMacros.inType and (isForm(node, "->") or isForm(node, "->>")) do
+				local last = threadMacros.last(node)
+				if not last then
+					break
+				end
+				node = threadMacros.nested(node, last)
+			end
+			local macro = macroFor(node)
+			if not macro then
+				break
+			end
 			if lost[node.items[1].value] then
 				return hole(node)
 			end
@@ -5240,7 +5414,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(node, "macro expansion of " .. node.items[1].value .. " does not terminate")
 			end
 			node = invoke(node, macro, depth)
-			macro = macroFor(node)
 		end
 		return node
 	end
@@ -5398,6 +5571,31 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return build(2, steps[1])
 	end
 
+	-- A -?> or -?>> step that calls a macro is expanded with a fresh name for the value it will get.
+	function threadMacros.nilSafe(node: Node, depth: number): Node
+		local last = node.items[1].value == "-?>>"
+		local copy = table.clone(node)
+		copy.items = {}
+		for i, item in node.items do
+			local value: Node = { kind = "symbol", value = "nil", items = {}, line = item.line, column = item.column }
+			if i < 3 or not threadMacros.calls(item, value, last) then
+				copy.items[i] = expandForm(item, depth + 1)
+				continue
+			end
+			local function made(kind: "list" | "symbol", value: string, parts: {Node}): Node
+				return { kind = kind, value = value, items = parts, line = item.line, column = item.column }
+			end
+			state.gensyms += 1
+			local name = made("symbol", "__taro_g" .. state.gensyms .. "_step", {})
+			name.gensym = true
+			local expansion = expandForm(threadStep(item, name, last), depth + 1)
+			local head = made("symbol", expandedStep, {})
+			head.threadStep = true
+			copy.items[i] = made("list", "", { head, name, expansion })
+		end
+		return copy
+	end
+
 	local expandItems: (Node, number) -> Node
 	function expandForm(node: Node, depth: number): Node
 		if not recovery then
@@ -5427,6 +5625,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if flag and not (flag.kind == "symbol" and (flag.value == "true" or flag.value == "false" or flag.value == "nil")) then
 				fail(flag, "macrodebug expects true, false or nil after the form")
 			end
+			-- The form that is shown is code, also where the text of it stands in a type.
+			threadMacros.inType = false
 			local text = table.clone(node)
 			text.kind = "string"
 			text.value = Macros.view(expandForm(node.items[2], depth + 1))
@@ -5450,11 +5650,24 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return node
 		elseif isForm(node, "quasiquote") then
 			return expandTemplate(node, depth)
+		elseif threadMacros.any and not threadMacros.inType and (isForm(node, "-?>") or isForm(node, "-?>>")) and threadMacros.last(node) then
+			return threadMacros.nilSafe(node, depth)
 		elseif #node.items > 0 then
 			local copy = table.clone(node)
 			copy.items = {}
-			for i, item in node.items do
-				copy.items[i] = expandForm(item, depth + 1)
+			-- Types matter only where a macro could be a step of a thread.
+			local types = if threadMacros.any then threadMacros.types(node) else nil
+			if types then
+				local outer = threadMacros.inType
+				for i, item in node.items do
+					threadMacros.inType = outer or types[i] == true
+					copy.items[i] = expandForm(item, depth + 1)
+				end
+				threadMacros.inType = outer
+			else
+				for i, item in node.items do
+					copy.items[i] = expandForm(item, depth + 1)
+				end
 			end
 			return copy
 		end
@@ -5478,6 +5691,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- The last form, when it is a definition.
 	local definition: Node? = nil
 	local function expandTop(form: Node, depth: number)
+		threadMacros.inType = false
 		local node = expandHead(form, depth)
 		if node.hole or lostCall(node) then
 			table.insert(expanded, hole(node))

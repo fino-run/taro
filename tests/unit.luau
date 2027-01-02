@@ -200,6 +200,120 @@ rejects("(print `x)", "quasiquote is only available in a macro body")
 rejects("(print ,x)", "unquote must be inside a quasiquote")
 rejects("(macro bad [] `(let [x 1] x)) (bad)", "a macro template binds x; write x# for a fresh name")
 rejects("(macro m [] 1) (local m 2)", "cannot bind m; it is a macro")
+-- A macro as a threading step gets the threaded value, as in a direct call (#340).
+do
+	local minus = "(macro minus [x y] `(- ,x ,y)) "
+	check(minus .. "(-> 5 (minus 3))", 2)
+	check(minus .. "(->> 5 (minus 3))", -2)
+	check(minus .. "(-?> 5 (minus 3))", 2)
+	check(minus .. "(-?>> 5 (minus 3))", -2)
+	check(minus .. "(local x: number? nil) (-?> x (minus 3))", nil)
+	-- First, middle and last, with other steps around them.
+	check(minus .. "(-> 100 (minus 1) (+ 2) (minus 3) (* 2) (minus 4))", 192)
+	check(minus .. "(-?> 100 (minus 1) (+ 2) (minus 3) (* 2) (minus 4))", 192)
+	-- A step that is the macro's name alone, also one that gives its argument back.
+	local double = "(macro double [x] `(+ ,x ,x)) (macro id [x] x) "
+	check(double .. "(-> 5 double id)", 10)
+	check(double .. "(-?> 5 id double id)", 10)
+	-- In -> the earlier steps are the argument, so one that is used twice runs twice. In -?> the
+	-- argument is the value of the step before, which is computed once.
+	local counted = double .. "(var n 0) (fn three [] -> number (set n (+ n 1)) 3) "
+	check(counted .. "(.. (-> (three) double) \" \" n)", "6 2")
+	check(counted .. "(.. (-?> (three) double) \" \" n)", "6 1")
+	check(counted .. "(.. (-?> 0 (+ (three)) double) \" \" n)", "6 1")
+	-- What the macro expands to: a threading form, a macro call, values and a splice.
+	check(minus .. "(macro less [x] `(-?> ,x (minus 1))) (+ (-> 5 less) (-?> 5 less))", 8)
+	check(minus .. "(macro one [x] `(minus ,x 1)) (+ (-> 5 one) (-?> 5 one))", 8)
+	check("(macro pair [x] `(values ,x (+ ,x 1))) (local (a b) (-> 1 pair)) (local (c d) (-?> 3 pair)) (.. a b c d)", "1234")
+	check("(macro push [t v] `(splice (table.insert ,t ,v) (table.insert ,t ,v))) (local t []) (-> t (push 1)) (# t)", 2)
+	check("(macro five [name] `(local ,name 5)) (-> answer five) answer", 5)
+	-- Nested threads, branches, case bodies, several targets, values and #(...).
+	check(minus .. "(-> 10 (minus (-> 5 (minus 1))) (minus (-?> 3 (minus 1))))", 4)
+	check(minus .. "(-?> 10 (minus (-?> 5 (minus 1))))", 6)
+	check(minus .. "(if (-?> 1 (minus 1)) (when true (-?> 9 (minus 1))) 0)", 8)
+	check(minus .. "(case (-> 3 (minus 1)) 2 (-?> 7 (minus 1)) _ 0)", 6)
+	check("(macro pair [x] `(values ,x (+ ,x 1))) (var a 0) (var b 0) (set (a b) (-?> 1 pair)) (.. a b)", "12")
+	check("(macro pair [x] `(values ,x (+ ,x 1))) (local (a b c) (values 0 (-?> 1 pair))) (.. a b c)", "012")
+	check(minus .. "(local f #(-?> $ (minus 1) (+ 10))) (f 5)", 14)
+	-- A template may thread through a macro, and use the threaded value by a field of it.
+	check(minus .. "(macro wrap [e] `(let [v# ,e] (-?> v# (minus 1)))) (wrap (-> 9 (minus 1)))", 7)
+	check("(macro size [v] `(# ,(sym (.. v.value \".name\")))) (local o {:name \"abc\"}) (+ (-> o size) (-?> o size))", 6)
+	-- A macro may be given a threading form that is already expanded.
+	check(minus .. "(macro same [e] (macroexpand e)) (same (-?> 5 (minus 1)))", 4)
+	emits(minus .. "(macrodebug (-> 5 (minus 3)))", "(- 5 3)")
+	emits(minus .. "(macrodebug (-> 5 (+ 1) (minus 3) (* 2)))", "(-> (- (+ 5 1) 3) (* 2))")
+	emits(minus .. "(macrodebug (-?> 5 (minus 3)))", "(-?> 5 (__taro_threaded __taro_g1_step (- __taro_g1_step 3)))")
+	-- A step after a macro step is what it is in any other thread.
+	rejects(minus .. "(print (-> 5 (minus 3) (case-try 1 2)))", "case-try expects a value")
+	rejects("(macro no [x] (assert-compile false \"no\" x)) (local v 1) (print (-> v no))", "no")
+	rejects("(macro no [x] (assert-compile false \"no\" x)) (local v 1) (print (-?> v no)) (print v)", "no")
+	rejects(double .. "(local double 1)", "cannot bind double; it is a macro")
+
+	-- A function type is not a threading form, wherever it is written.
+	local called = "(type-alias Result number) (macro Result [x] (assert-compile false \"called from a type\" x)) "
+	check(called .. "(fn apply [f: (-> [number] Result)] (f 4)) (apply (fn [x] x))", 4)
+	local f = "(-> [number] Result)"
+	for _, typed in {
+		"(type-alias F " .. f .. ")",
+		"(export-type F {:f " .. f .. " :g [" .. f .. "]})",
+		"(fn a [g: (-> [" .. f .. "] " .. f .. ")] -> " .. f .. " (. g 1))",
+		"(fn a [x] -> (values " .. f .. " " .. f .. ") (values x x))",
+		"(local c: " .. f .. " (fn [x] x)) (var d: " .. f .. ") (set d (:: c " .. f .. "))",
+		"(local (m: " .. f .. " n: " .. f .. ") (values (fn [x] x) (fn [x] x)))",
+		"(let [[i] : [" .. f .. "] [(fn [x] x)]] i)",
+		"(local xs: [" .. f .. "] []) (each [_ v: " .. f .. " (ipairs xs)] (v 1))",
+		"(macro make [] `(fn [g#: " .. f .. "] -> " .. f .. " g#)) (make)",
+		"(macro ty [] `" .. f .. ") (local u: (ty) (fn [x] x))",
+	} do
+		evaluate(called .. typed)
+	end
+	emits("(type-alias Result number) (macro Result [x] x) (local g: (-> [number] Result) (fn [x] x))", "((number) -> Result)")
+	-- A map pattern takes its types as a vector pattern does.
+	for _, typed in {
+		"(local {:f f: " .. f .. "} {:f (fn [n] n)}) (f 4)",
+		"(local {: f: " .. f .. "} {:f (fn [n] n)}) (f 4)",
+		"(local {:p [g] : [" .. f .. "]} {:p [(fn [n] n)]}) (g 4)",
+		"(let [{:q {:f f: " .. f .. "}} {:q {:f (fn [n] n)}}] (f 4))",
+	} do
+		check(called .. typed, 4)
+	end
+	-- Only a function's declaration has a result type after ->: in a thread, -> is a step.
+	local inc1 = "(macro inc1 [n] `(+ ,n 1)) (fn sum1 [xs y] (+ (. xs 1) y)) "
+	check(inc1 .. "(-> [1] -> (sum1 (-> 2 inc1)))", 4)
+	check(inc1 .. "(-> [1] (->) (sum1 (-> 2 inc1)))", 4)
+	-- What macrodebug shows is code, also where its text stands in a type.
+	emits('(macro five [x] 5) (type-alias T (macrodebug (-> 2 five)))', 'type T = "5"')
+
+	-- The expansion may bind the name of the local that is threaded; the macro still gets its value.
+	check("(macro keep [v] `(let [,(sym :x) 99] ,v)) (local x 2) (.. (-?> x keep) (-?>> x keep) (-?> (+ x 0) keep))", "222")
+	check("(macro keep [v] `(let [,(sym :x) 99] (+ ,v ,(sym :x)))) (local x 2) (-?> x keep (+ x))", 103)
+	-- Nor does a symbol that a macro spells like the compiler's name stand for the value.
+	check('(macro keep [v] (let [n (sym "__taro_g1_step")] `(let [,n 40] (+ ,v ,n)))) (-?> 2 keep)', 42)
+
+	-- A list that a program writes with the name of the compiler's own step is a call like any other.
+	check("(fn __taro_threaded [x y z] (+ x y z)) (-> 1 (__taro_threaded 2 3))", 6)
+	rejects("(print (-?> 1 (__taro_threaded)))", "unknown name __taro_threaded")
+	rejects(double .. "(print (-?> 1 (__taro_threaded __taro_g1_step 5)))", "unknown name __taro_threaded")
+	check(double .. "(macro __taro_threaded [a b] 99) (-?> 3 double)", 6)
+	-- What macroexpand gives still has the value once, also in a list that a macro puts together again.
+	check(double .. "(macro same [e] (macroexpand (macroexpand e))) (same (-?> 3 double double))", 12)
+	check(double .. "(macro again [e] (let [x (macroexpand e)] (list (unpack x.items)))) (again (-?> 3 double))", 6)
+
+	-- A step that is a threading form with a macro step gets the value first, in each of the four.
+	local inc = "(macro inc [x] `(+ ,x 1)) (macro minus [x y] `(- ,x ,y)) "
+	for _, outer in { "->", "-?>" } do
+		for _, inner in { "->", "->>", "-?>", "-?>>" } do
+			-- The value goes first in the step, so an inner ->> or -?>> gives it to minus last.
+			local last = inner:sub(-2) == ">>"
+			check(inc .. ("(%s 5 (%s inc))"):format(outer, inner), 6)
+			check(inc .. ("(%s 50 (%s (minus 3) inc) (minus 1))"):format(outer, inner), if last then -47 else 47)
+			for _, deep in { "->", "-?>" } do
+				check(inc .. ("(%s 50 (%s (%s (minus 3)) inc))"):format(outer, deep, inner), if last then -46 else 48)
+			end
+		end
+	end
+	check(inc .. "(-> 5 (-> (-> (-> (-> inc)))))", 6)
+end
 rejects("(macro m [n] (assert-compile (sym? n) \"m expects a name\" n) n) (m 3)", "case.taro:1:67: m expects a name")
 rejects("(macro boom [] (error \"kaboom\")) (boom)", "macro boom failed: kaboom")
 rejects("(do (macro x [] 1))", "macro must be at the top level of a file")
@@ -251,6 +365,10 @@ do
 	-- A template can name a macro that only the macro's own file imports (#41).
 	assert(run("(import-macros :./outer) (outer 1)") == 101)
 	assert(run("(import-macros :./outer) (local inner (fn [x] x)) (+ (outer 1) (inner 1))") == 102)
+	-- An imported macro gets the threaded value too, by its name or through a module's table.
+	assert(run("(import-macros :./inner) (+ (-> 1 (inner)) (-?> 2 inner))") == 203)
+	assert(run("(import-macros m :./inner) (+ (-> 1 m.inner) (-?> 2 (m.inner)))") == 203)
+	assert(run("(import-macros :./outer) (+ (-> 1 outer) (-?> 2 outer))") == 203)
 	-- A name made with sym means what it means where the macro is called.
 	assert(run("(import-macros :./outer) (macro inner [x] x) (named)") == 1)
 	-- Importing a module again, directly or through another module, adds the same macros (#60).
@@ -707,7 +825,7 @@ end
 count(two .. "(fn g [x] (if x (-> x (if (values (two)) nil)) nil)) (g true)", 2)
 check(two .. "(local (a b) (-?> nil (if (values (two)) nil))) (.. (tostring a) (tostring b))", "nilnil")
 -- A threading form is judged by the form that it stands for, however its steps nest
-local paired = "(fn pair [x] (values x 2)) (macro via [f] `(,f)) (macro nest [f] `(-> ,f)) (macro chain [x f] `(-> ,x (-> ,f))) "
+local paired = "(fn pair [x] (values x 2)) (macro via [x f] `(,f ,x)) (macro nest [x f] `(-> ,x ,f)) (macro chain [x f] `(-> ,x (-> ,f))) "
 for _, value in { "(-> 1 (-> pair))", "(->> pair (->> 1))", "(-> 1 (->> pair))", "(-> 1 (via pair))", "(-> 1 (nest pair))",
 	"(-?> 1 pair)", "(-?> 1 (-> pair))", "(-> 1 (-?> pair))", "(->> pair (-?>> 1))", "(chain 1 pair)" } do
 	count(paired .. "(fn g [c] (if c (values " .. value .. ") nil)) (g true)", 2)

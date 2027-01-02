@@ -12,6 +12,8 @@ export type Node = {
 	-- Set where an error was reported and nothing can be compiled: the names that the code in its
 	-- place has, any of which it may define, and whether each may be a macro's.
 	hole: {[string]: boolean}?,
+	-- Set on the head that the compiler gives an expanded -?> step, which no source can set.
+	threadStep: boolean?,
 }
 -- Takes each error, for a caller that wants all of them.
 export type Report = (line: number, column: number, message: string) -> ()

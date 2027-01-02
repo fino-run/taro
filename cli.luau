@@ -686,6 +686,7 @@ Trial.names = {
 	getfenv = Trial.refuse("getfenv"),
 	setfenv = Trial.refuse("setfenv"),
 	loadstring = Trial.refuse("loadstring"),
+	_G = {},
 	shared = {},
 	coroutine = table.clone(coroutine),
 } :: {[string]: any}
@@ -786,7 +787,9 @@ local function runtimeNames(names: {[string]: any}, from: string): {[string]: an
 		end
 	end
 	-- What a program stores in the real one would stay, and a thread with it.
-	names._G = programGlobals()
+	if not auto then
+		names._G = programGlobals()
+	end
 	names.pcall = locatingPcall
 	names.xpcall = locatingXpcall
 	return names
@@ -1446,6 +1449,9 @@ if command == "repl" then
 			local results = watchedCall({ function()
 				return loadModule(file, chunk)
 			end })
+			if results.abandoned == "cancelled" then
+				error(file .. ": cancelled before it loaded", 0)
+			end
 			if not results[1] then
 				error(results[2], 0)
 			end
@@ -1742,6 +1748,9 @@ if command == "test" then
 			table.clear(testing.tests)
 		end })
 		local loaded, problem = load[1], load[2]
+		if load.abandoned == "cancelled" then
+			loaded, problem = false, "cancelled before it loaded"
+		end
 		if not loaded then
 			broken += 1
 			local text = Diagnostics.briefText(locateError(tostring(problem), maps))

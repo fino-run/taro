@@ -575,6 +575,57 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("cycle", result.stderr)
         self.assertEqual(result.returncode, 0)
 
+    def test_cancelled_reload_keeps_the_module(self):
+        self.write("module.taro", '{:value "original"}\n')
+        self.write("next.taro", """(local t (require :@lune/task))
+(local me (coroutine.running))
+(t.defer (fn [] (t.cancel me)))
+(coroutine.yield)
+""")
+        entries = ["(local module (require :./module))", '(fs.writeFile "module.taro" (fs.readFile "next.taro"))',
+                   ",reload ./module", "(print (. (require :./module) :value) module.value)"]
+        result = self.taro("repl", input="\n".join(entries) + "\n")
+        self.assertIn("module.taro: cancelled before it loaded", result.stderr)
+        self.assertNotIn("reloaded", result.stdout)
+        self.assertIn("original original", result.stdout)
+
+    def test_cancelled_load_of_a_test_file_is_an_error(self):
+        self.write("a_test.taro", """(import-macros :@taro/test)
+(local t (require :@lune/task))
+(local me (coroutine.running))
+(t.delay 0.05 (fn [] (t.cancel me)))
+(t.wait 1)
+(deftest never (assert-eq 1 2))
+""")
+        self.write("b_test.taro", "(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n")
+        result = self.taro("test")
+        self.assertIn("ERROR a_test.taro\n  cancelled before it loaded\n", result.stdout)
+        self.assertIn("1 test, 1 passed, 0 failed, 1 file did not load", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_auto_has_globals_of_its_own(self):
+        self.write("auto.taro", """(macro seed [] (tset _G :raw-print print) `nil)
+(seed)
+(fn f [n: number] -> number
+  (when (. _G :raw-print) ((. _G :raw-print) "printed from auto"))
+  n)
+{: f}
+""")
+        result = self.taro("test", "--auto", "auto.taro")
+        self.assertNotIn("printed from auto", result.stdout)
+        self.assertEqual(result.returncode, 0)
+
+    def test_thread_that_a_timer_reaches_through_the_globals_is_resumed(self):
+        program = """(local t (require :@lune/task))
+(tset _G :waiter (coroutine.running))
+(t.delay 0.4 (fn [] (coroutine.resume (. _G :waiter) "woke")))
+(print (coroutine.yield))
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["woke"])
+                self.assertEqual(result.returncode, 0)
+
     def test_other_commands_end_at_once(self):
         self.write("a_test.taro", FOREVER + "(print \"loaded\")\n"
                    '(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n')

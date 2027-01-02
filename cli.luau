@@ -492,6 +492,17 @@ local function moduleCache(): {[string]: any}
 	end
 	return found
 end
+-- The program's `_G`: one for all its modules, which reads what the real one has. The module cache
+-- has it, so that this script holds it no longer than the modules. No module has such a path.
+local function programGlobals(): any
+	local loaded = moduleCache()
+	local found = loaded._G
+	if not found then
+		found = setmetatable({}, { __index = _G })
+		loaded._G = found
+	end
+	return found
+end
 -- The module that made each table or function that a module gives. Another module can give the
 -- same one, as (require :./other) in its last form does.
 local makers: {[any]: string} = setmetatable({}, { __mode = "k" }) :: any
@@ -503,7 +514,9 @@ local function keep(loaded: {[string]: any}, path: string, value: any): any
 	loaded[path] = if value == nil then true else value
 	return loaded[path]
 end
-local loading: {[string]: boolean} = {}
+-- The thread that loads each module that is loading, by path. Weakly held, so that the marker of a
+-- thread that is collected goes with it.
+local loading: {[string]: thread} = setmetatable({}, { __mode = "v" }) :: any
 local maps: {[string]: any} = {}
 -- The source of each loaded chunk, by its name, for the REPL's ,doc and ,find.
 local loadedSources: {[string]: string} = {}
@@ -673,7 +686,6 @@ Trial.names = {
 	getfenv = Trial.refuse("getfenv"),
 	setfenv = Trial.refuse("setfenv"),
 	loadstring = Trial.refuse("loadstring"),
-	_G = {},
 	shared = {},
 	coroutine = table.clone(coroutine),
 } :: {[string]: any}
@@ -711,10 +723,12 @@ local function requireFrom(from: string): (string) -> any
 		end
 		assert(path)
 		if loaded[path] == nil then
-			if loading[path] then
+			local owner = loading[path]
+			-- A thread that is cancelled leaves its marker.
+			if owner and coroutine.status(owner) ~= "dead" then
 				error(("%s: require cycle through %s"):format(from, path), 2)
 			end
-			loading[path] = true
+			loading[path] = coroutine.running()
 			local ran, result = pcall(function(): any
 				return loadModule(path)
 			end)
@@ -771,6 +785,8 @@ local function runtimeNames(names: {[string]: any}, from: string): {[string]: an
 			names[name] = value
 		end
 	end
+	-- What a program stores in the real one would stay, and a thread with it.
+	names._G = programGlobals()
 	names.pcall = locatingPcall
 	names.xpcall = locatingXpcall
 	return names
@@ -981,7 +997,12 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 	local results: any = nil
 	local waiter: thread? = nil
 	local watched: {[thread]: boolean} = setmetatable({}, { __mode = "k" }) :: any
-	local loadingBefore = table.clone(loading)
+	-- The thread, held while the monitor waits: one that other code cancels could otherwise be
+	-- collected before the monitor sees that it is dead.
+	local hold: {thread} = {}
+	local function grip()
+		hold[1] = next(watched) :: any
+	end
 	startWatched(watched, box, function(given: any)
 		results = given
 		if waiter then
@@ -992,13 +1013,19 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		return results
 	end
 	local state, place = look(watched)
-	local function abandon(how: string)
-		-- A module that was loading in the thread can be required again.
-		for path in loading do
-			if not loadingBefore[path] then
+	-- The modules that the thread was loading can be required again.
+	local function release()
+		for path, owner in loading do
+			if watched[owner] then
 				loading[path] = nil
 			end
 		end
+	end
+	local function abandon(how: string)
+		release()
+		table.clear(hold)
+		-- And those that a coroutine in it was loading, whose markers go when it is collected.
+		collect()
 		results = if how == "cancelled" then { true, n = 1, abandoned = how }
 			else { false, (if place then place .. " " else "") .. "nothing can resume this yield", n = 2, abandoned = how }
 	end
@@ -1012,6 +1039,7 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 		local gap = 0.05
 		local due = os.clock() + gap
 		while true do
+			grip()
 			task.wait(0.01)
 			if results then
 				return
@@ -1023,6 +1051,8 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 					continue
 				end
 				local started = os.clock()
+				-- Nothing else runs during the collection, so a thread that goes in it was stuck.
+				table.clear(hold)
 				collect()
 				-- At most a fiftieth of the time goes to collections.
 				gap = math.max(math.min(gap * 2, 2), (os.clock() - started) * 50)
@@ -1684,21 +1714,32 @@ if command == "test" then
 	end
 
 	-- Loading a file registers its tests with @taro/test; then they run in order.
-	local library = requireFrom("test")("@taro/test")
-	local tests: {{name: string, test: () -> ()}} = library.tests
+	local library: any = requireFrom("test")("@taro/test")
 	local ran, failed, broken = 0, 0, 0
 	-- After a thread is abandoned, the descriptions of the testing forms it was in are forgotten.
 	local function call(box: {any}): any
 		local results = watchedCall(box)
-		if results.abandoned then
+		-- Without the library, the last file did not load, and no test follows.
+		if results.abandoned and library then
 			library["reset-testing"]()
 		end
 		return results
 	end
 	for fileAt, file in files do
-		table.clear(tests)
+		local batch: {any} = {}
 		local load = call({ function()
-			loadFile(file)()
+			local chunk = loadFile(file)
+			local testing = library
+			table.clear(testing.tests)
+			-- Before the last file runs, which may wait in a thread that a module or a test holds: only
+			-- its own code and this thread hold them then.
+			if fileAt == #files then
+				held, library = nil, nil
+			end
+			chunk()
+			library = testing
+			batch = table.move(testing.tests, 1, #testing.tests, 1, {})
+			table.clear(testing.tests)
 		end })
 		local loaded, problem = load[1], load[2]
 		if not loaded then
@@ -1709,12 +1750,7 @@ if command == "test" then
 		end
 		-- Each test is dropped as it runs, and after the last file this script lets go of the modules, so
 		-- that a thread is collected unless a later test can still reach it.
-		local batch: {any} = table.move(tests, 1, #tests, 1, {})
 		local count = #batch
-		table.clear(tests)
-		if fileAt == #files then
-			held = nil
-		end
 		for at = 1, count do
 			local name: string = batch[at].name
 			local box = { batch[at].test }

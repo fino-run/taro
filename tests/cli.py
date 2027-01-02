@@ -501,6 +501,80 @@ class CliTests(unittest.TestCase):
         self.assertIn("true", replies[2]["values"][0])
         self.assertEqual(result.returncode, 0)
 
+    def test_thread_in_the_globals_of_the_program_is_stuck(self):
+        program = """(tset _G :keep (coroutine.running))
+(print "before")
+(coroutine.yield)
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["before"])
+                self.assert_stuck(result, mode, 3)
+
+    def test_modules_share_the_globals_of_the_program(self):
+        self.write("other.taro", '(print (. _G :x))\n(tset _G :y "back")\n{}\n')
+        program = '(tset _G :x "there")\n(require :./other)\n(print (. _G :y))\n'
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["there", "back"])
+                self.assertEqual(result.returncode, 0)
+
+    def test_thread_is_stuck_while_the_last_test_file_loads(self):
+        self.write("chan.taro", CHANNEL)
+        tests = {"a call": "", "a test that refers to the module": "(import-macros :@taro/test)\n(deftest never (chan.wait))\n"}
+        for name, before in tests.items():
+            with self.subTest(name):
+                self.write("a_test.taro", f"(local chan (require :./chan))\n{before}(chan.wait)\n")
+                result = self.taro("test", "a_test.taro")
+                self.assertRegex(result.stdout, rf"ERROR a_test\.taro\n  chan\.taro:2:\d+: {NOTHING}\n")
+                self.assertIn("0 tests, 0 passed, 0 failed, 1 file did not load", result.stdout)
+                self.assertEqual(result.returncode, 1)
+
+    def test_cancelled_thread_that_is_soon_garbage_is_not_stuck(self):
+        program = """(local t (require :@lune/task))
+(local me (coroutine.running))
+(t.defer (fn [] (t.cancel me)))
+(t.defer (fn [] (for [i 1 2000000] (local v {})) (print "cancelled")))
+(coroutine.yield)
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["cancelled"])
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.returncode, 0)
+
+    def test_abandoned_entry_keeps_the_module_that_another_thread_loads(self):
+        self.write("slow.taro", """(local t (require :@lune/task))
+(print "loading slow")
+(while (not (. _G :go)) (t.wait 0.01))
+(tset _G :loaded true)
+{}
+""")
+        entries = ["(local t (require :@lune/task))",
+                   "(do (t.defer (fn [] (require :./slow))) (coroutine.yield))",
+                   "(require :./slow)",
+                   "(do (tset _G :go true) (while (not (. _G :loaded)) (t.wait 0.01)) (t.wait 0.05)"
+                   " (print (type (require :./slow))))"]
+        result = self.taro("repl", input="\n".join(entries) + "\n")
+        self.assertEqual(result.stdout.count("loading slow"), 1)
+        self.assertIn("require cycle through slow.taro", result.stderr)
+        self.assertIn("table", result.stdout)
+        self.assertEqual(result.returncode, 0)
+
+    def test_module_loading_in_a_coroutine_of_an_abandoned_entry_can_be_required_again(self):
+        self.write("stuck.taro", "(coroutine.yield)\n{}\n")
+        load = "(coroutine.resume (coroutine.create (fn [] (require :./stuck))))"
+        entries = ["(local t (require :@lune/task))",
+                   f"(do {load} (coroutine.yield))",
+                   "(require :./stuck)",
+                   f"(do (local me (coroutine.running)) {load} (t.defer (fn [] (t.cancel me))) (coroutine.yield))",
+                   "(require :./stuck)"]
+        result = self.taro("repl", input="\n".join(entries) + "\n")
+        self.assertEqual(re.findall(rf"^(.*?):\d+:\d+: {NOTHING}$", result.stderr, re.MULTILINE),
+                         ["repl", "stuck.taro", "stuck.taro"])
+        self.assertNotIn("cycle", result.stderr)
+        self.assertEqual(result.returncode, 0)
+
     def test_other_commands_end_at_once(self):
         self.write("a_test.taro", FOREVER + "(print \"loaded\")\n"
                    '(import-macros :@taro/test)\n(deftest passes (assert-eq 1 1))\n')

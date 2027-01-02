@@ -1,6 +1,7 @@
 """Checks of how the taro command runs a program and ends, and of what it writes and reports."""
 
 from pathlib import Path
+import functools
 import http.server
 import os
 import json
@@ -8,6 +9,7 @@ import socket
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -707,6 +709,108 @@ class CliTests(unittest.TestCase):
                     "dist/config.luau": "return 42\n"})
         self.assertEqual(self.taro("build", "src/main.taro", "-o", "dist/main.luau").returncode, 0)
         self.assertEqual(self.lune("dist/main").stdout, "42\n")
+
+    # Enough of an MCP server for `add mcp`: the handshake, and the tools of tools.json.
+    MCP_SERVER = """import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" in message:
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "s", "version": "1"}}
+        if message["method"] == "tools/list":
+            with open("tools.json") as tools:
+                result = {"tools": json.load(tools)}
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
+
+    BOM = "\ufeff"
+
+    def description(self, *paths):
+        return {"openapi": "3.0.0", "info": {"title": "T", "version": "1"},
+                "paths": {path: {"get": {"summary": "Gets it.", "responses": {}}} for path in paths}}
+
+    def test_add_reads_a_module_as_windows_writes_it(self):
+        def tools(*names):
+            self.write("tools.json", json.dumps([{"name": name, "description": "One.\nTwo.", "inputSchema": {"type": "object"}}
+                                                 for name in names]))
+
+        def api(*paths):
+            self.write("api.json", json.dumps(self.description(*paths)))
+
+        self.write("server.py", self.MCP_SERVER)
+        tools("one")
+        api("/pets")
+        for given, again, path, change, changed, added in [
+            (["api", "lib", "api.json"], ["api", "lib"], "lib/pets.taro",
+             lambda: api("/pets", "/pets/{id}"), "lib: 1 module, 2 functions, 1 new, 0 gone, 0 changed", "new: get-pets-by-id"),
+            (["mcp", "m.taro", sys.executable, "server.py"], ["mcp", "m.taro"], "m.taro",
+             lambda: tools("one", "two"), "m.taro: 2 tools, 1 new, 0 gone, 0 changed", "new: two"),
+        ]:
+            module = self.directory / path
+            self.assertEqual(self.taro("add", *given).stderr, "")
+            text = module.read_bytes()
+            crlf = text.replace(b"\n", b"\r\n")
+            marked = self.BOM.encode()
+            for written in [crlf, marked + text, marked + crlf]:
+                with self.subTest(module=path, start=written[:4], crlf=b"\r" in written):
+                    module.write_bytes(written)
+                    result = self.taro("add", *again)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertIn(", no changes", result.stdout.splitlines()[0])
+                    # add api leaves a file with the same text as it is, and add mcp writes it again.
+                    self.assertEqual(module.read_bytes(), written if path.startswith("lib/") else text)
+                    self.assertEqual(self.taro("check", path).stderr, "")
+            with self.subTest(module=path, change=True):
+                change()
+                result = self.taro("add", *again)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout.splitlines()[0], changed)
+                self.assertEqual(result.stdout.splitlines()[-1], added)
+                self.assertNotIn(b"\r", module.read_bytes())
+                self.assertEqual(self.taro("check", path).stderr, "")
+                self.assertIn(", no changes", self.taro("add", *again).stdout)
+
+    def test_add_api_reads_a_description_with_a_byte_order_mark(self):
+        texts = {"api.json": json.dumps(self.description("/pets")),
+                 "api.yaml": "openapi: 3.0.0\ninfo: {title: T, version: '1'}\npaths:\n  /pets:\n    get: {responses: {}}\n"}
+        self.files({name: self.BOM + text for name, text in texts.items()})
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(self.directory)))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        for at, source in enumerate([*texts, *(url + name for name in texts)]):
+            with self.subTest(source=source):
+                result = self.taro("add", "api", f"out{at}", source)
+                self.assertEqual((result.stderr, result.stdout), ("", f"out{at}: 1 module, 1 function\n"))
+
+    def test_luaurc_with_a_byte_order_mark(self):
+        self.files({".luaurc": self.BOM + '{"aliases": {"lib": "./lib"}}\r\n',
+                    "lib/.luaurc": self.BOM + '{"aliases": {"deep": "./deep"}}',
+                    "lib/there.taro": "(require :@deep/value)\n", "lib/deep/value.taro": "42\n",
+                    "src/main.taro": "(print (require :@lib/there))\n"})
+        self.assertEqual(self.taro("src/main.taro").stdout, "42\n")
+        result = self.taro("check", "src")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        for _ in range(2):
+            result = self.taro("build", "src", "-o", "out")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.lune("out/main").stdout, "42\n")
+            # A .luaurc that a build wrote is still its own with the mark.
+            config = self.directory / "out/.luaurc"
+            config.write_bytes(self.BOM.encode() + config.read_bytes())
+
+    def test_build_replaces_its_old_luaurc_with_crlf(self):
+        self.files({"src/main.taro": "(local s (require :@taro/schema))\n(print 1)\n",
+                    # As Taro 0.2.0 wrote it, without a first line that says so.
+                    "out/.luaurc": '{"aliases": {"taro": "./.taro"}}\r\n'})
+        result = self.taro("build", "src", "-o", "out")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lune("out/main").stdout, "1\n")
 
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})

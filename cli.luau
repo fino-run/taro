@@ -235,6 +235,12 @@ local function readFile(path: string): string
 	return unsaved[unsavedKey(path)] or fs.readFile(path)
 end
 
+-- A file that taro wrote, as Windows tools may save it again: without their byte order mark and
+-- their \r\n line endings.
+local function asWritten(text: string): string
+	return (Reader.unmarked(text):gsub("\r\n", "\n"))
+end
+
 local function luauName(path: string): string
 	return (path:gsub("%.taro$", ".luau"))
 end
@@ -1049,7 +1055,7 @@ if command == "add" and addsApi then
 	for _, name in if fs.isDir(directory) then fs.readDir(directory) else {} do
 		local path = join(directory, name)
 		if name:match("%.taro$") and fs.isFile(path) then
-			before[name] = fs.readFile(path)
+			before[name] = asWritten(fs.readFile(path))
 			table.insert(found, name)
 		end
 	end
@@ -1076,6 +1082,7 @@ if command == "add" and addsApi then
 	else
 		refuse("cannot read " .. from :: string)
 	end
+	text = Reader.unmarked(text)
 	-- JSON is YAML too, but much faster to read as JSON. Lune 0.10.4 reads a quoted "null", "true" or
 	-- "1" in YAML as if it had no quotes, so those get a mark that is taken off again.
 	local decoded, description: any
@@ -1172,7 +1179,7 @@ if command == "add" then
 		refuse(path .. " is not the name of a .taro file")
 	end
 	local readable, before = pcall(function(): string?
-		return if fs.isFile(path) then fs.readFile(path) else nil
+		return if fs.isFile(path) then asWritten(fs.readFile(path)) else nil
 	end)
 	if not readable then
 		refuse("cannot read " .. path)
@@ -1906,7 +1913,7 @@ local function sourcesRead(): {string}
 		-- A .luaurc that a build wrote is output, wherever it is read from. One in the source
 		-- directory is found there as any file of it.
 		local read, text = pcall(fs.readFile, path)
-		if not (read and fileName(path) == ".luaurc" and text:sub(1, #configMark) == configMark) then
+		if not (read and fileName(path) == ".luaurc" and Reader.unmarked(text):sub(1, #configMark) == configMark) then
 			table.insert(sources, path)
 		end
 	end
@@ -2139,7 +2146,7 @@ if command == "build" then
 			local target = join(directory, ".luaurc")
 			local path = join(out, target)
 			local aliases = configs[directory]
-			local text = if fs.isFile(path) then fs.readFile(path) else nil
+			local text = if fs.isFile(path) then asWritten(fs.readFile(path)) else nil
 			-- Taro 0.2.0 wrote this file without the first line.
 			local written = text and (text:sub(1, #configMark) == configMark or text == '{"aliases": {"taro": "./.taro"}}\n')
 			if aliases and text and not written then
@@ -2488,7 +2495,8 @@ settle(function()
 			if fs.isFile(file) then
 				mirror = join(mirror, "config")
 				fs.writeDir(mirror)
-				fs.writeFile(join(mirror, name), fs.readFile(file))
+				-- luau-analyze does not read one that starts with a byte order mark.
+				fs.writeFile(join(mirror, name), Reader.unmarked(fs.readFile(file)))
 			end
 		end
 	end

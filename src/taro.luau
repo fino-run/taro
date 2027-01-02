@@ -260,9 +260,9 @@ local function allowsNil(result: Node, env: Env): boolean
 			key ..= if given[i] then "1" else "0"
 		end
 		local body = alias.body
-		local answers = known[body] or {}
+		local answers: {[string]: boolean} = known[body] or {}
 		known[body] = answers
-		local open = entered[body] or {}
+		local open: {[string]: boolean} = entered[body] or {}
 		entered[body] = open
 		if open[key] ~= nil then
 			cyclic = cyclic or open[key]

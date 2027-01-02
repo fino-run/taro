@@ -152,6 +152,8 @@ local anyKey = "(any)"
 local strictResultKey = "(strict result)"
 -- Present while compiling the body of a function, unless its declared result type is nil or empty.
 local resultKey = "(result)"
+-- Present while compiling the body of a function that declares its result.
+local declaredKey = "(declared result)"
 -- Present while compiling the body of a function whose declared result is a pack without one fixed
 -- type; its target is the statement that the compiler writes where it adds the result, and its
 -- declared type is "()" for the empty pack.
@@ -211,6 +213,31 @@ local function isCall(node: Node): boolean
 	return head.kind ~= "symbol" or head.value == ":" or not (special[head.value] or infix[head.value])
 end
 
+-- Whether the Luau spelling of a result type says that it allows nil.
+local function nilableText(text: string): boolean
+	return text:match("%?$") ~= nil or text == "any" or text == "unknown" or text == "nil"
+		or text:match("|%s*nil%)?$") ~= nil or text:match("^%(?nil%s*|") ~= nil
+end
+
+-- Whether the declared result `node`, spelled `text` in Luau, allows nil. A pack does where each of
+-- its types does. A variadic type may stand for no value, so it rules nothing out, and nor does the
+-- empty pack: a case that matches nothing gives no results there. A type parameter T... rules nil
+-- out, since it may stand for any values.
+local function allowsNil(node: Node, text: string, path: string): boolean
+	if not isForm(node, "values") then
+		return nilableText(text)
+	end
+	for i = 2, #node.items do
+		local item = node.items[i]
+		if item.kind == "symbol" and item.value:sub(1, 3) == "..." then
+			continue
+		elseif Types.packName(item) or not nilableText(Types.emit(item, path, false, function() end)) then
+			return false
+		end
+	end
+	return true
+end
+
 local deepSimple: (Node) -> boolean
 
 -- True when a form compiles to a Luau expression without hoisting statements, apart from
@@ -268,6 +295,96 @@ function deepSimple(node: Node): boolean
 		end
 	end
 	return true
+end
+
+-- Whether `node`, as the one operand of values, can give other than one value: a call, "...", or
+-- a form that gives several.
+-- `expand` gives the form that a threading form stands for, which is judged in its place.
+local function givesSeveral(node: Node, expand: (Node) -> Node): boolean
+	if node.kind == "symbol" then
+		return node.value == "..."
+	elseif isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>") then
+		return #node.items > 1 and givesSeveral(if #node.items == 2 then node.items[2] else expand(node), expand)
+	elseif isForm(node, "values") then
+		return #node.items ~= 2 or givesSeveral(node.items[2], expand)
+	elseif isForm(node, "pick-values") then
+		return not (node.items[2] and node.items[2].value == "1")
+	elseif isForm(node, "accumulate") or isForm(node, "faccumulate") then
+		local spec = node.items[2]
+		return spec ~= nil and spec.items[1] ~= nil and spec.items[1].kind == "list"
+	end
+	return isCall(node)
+end
+
+local function isThreading(node: Node): boolean
+	return isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>")
+end
+
+-- Whether a branch of `node` gives several values with values or pick-values, so that one Luau
+-- if expression or one temporary would drop all but the first. A call alone in a branch is one
+-- value. `expand` gives the form that a threading form stands for.
+local function spreads(node: Node, expand: (Node) -> Node): boolean
+	local items = node.items
+	if isThreading(node) then
+		return #items > 1 and spreads(if #items == 2 then items[2] else expand(node), expand)
+	elseif isForm(node, "values") then
+		return #items ~= 2 or givesSeveral(items[2], expand) or spreads(items[2], expand)
+	elseif isForm(node, "pick-values") then
+		return givesSeveral(node, expand)
+	elseif isForm(node, "if") then
+		for i = 3, #items do
+			if (i % 2 == 1 or i == #items) and spreads(items[i], expand) then
+				return true
+			end
+		end
+	elseif isForm(node, "do") and #items > 1 or (isForm(node, "when") or isForm(node, "let")) and #items > 2 then
+		return spreads(items[#items], expand)
+	end
+	return false
+end
+
+-- The nil-safe thread that is the last of several operands of values, also through -> and ->>,
+-- where it gives several values. Those follow the earlier ones only where it runs as statements.
+-- Nil for any other form.
+local function lastNilSafe(node: Node, expand: (Node) -> Node): Node?
+	if not isForm(node, "values") or #node.items < 3 then
+		return nil
+	end
+	local last = node.items[#node.items]
+	while (isForm(last, "->") or isForm(last, "->>")) and #last.items > 1 do
+		last = expand(last)
+	end
+	if (isForm(last, "-?>") or isForm(last, "-?>>")) and givesSeveral(last, expand) then
+		return last
+	end
+	return nil
+end
+
+-- The form that several values of `node` come through, where only statements that assign a
+-- temporary for each keep them all: an if, a when or a thread that spreads, or values with a
+-- nil-safe thread after other operands. Nil for any other node.
+local function throughTemporaries(node: Node, expand: (Node) -> Node): Node?
+	while isForm(node, "values") and #node.items == 2 or isForm(node, "->") or isForm(node, "->>") do
+		node = if isForm(node, "values") then node.items[2] else expand(node)
+	end
+	if (isForm(node, "if") or isForm(node, "when") or isThreading(node)) and spreads(node, expand)
+		or lastNilSafe(node, expand) then
+		return node
+	end
+	return nil
+end
+
+-- Whether the value of several targets is compiled through such temporaries. pick-values passes
+-- the number of values on to its operand, also where it is the last operand of values.
+local function takesTemporaries(node: Node, expand: (Node) -> Node): boolean
+	if throughTemporaries(node, expand) then
+		return true
+	end
+	while isForm(node, "->") or isForm(node, "->>") or isForm(node, "values") and #node.items > 1 do
+		node = if isForm(node, "values") then node.items[#node.items] else expand(node)
+	end
+	return isForm(node, "pick-values") and #node.items == 3 and (tonumber(node.items[2].value) or 0) > 1
+		and takesTemporaries(node.items[3], expand)
 end
 
 local function withPrelude(prelude: {string}, code: string): string
@@ -1566,6 +1683,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		scope[loopKey] = nil
 		scope[strictResultKey] = nil
 		scope[resultKey] = inLoop
+		scope[declaredKey] = nil
 		local outerDoubted, outerCompared = doubted, compared
 		if check then
 			doubted = table.clone(doubted)
@@ -1622,10 +1740,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local text = typed(items, start + 1, true)
 			resultType = ": " .. text
+			scope[declaredKey] = inLoop
 			-- A case that matches nothing returns nil, unless the declared type rules nil out.
-			local nilable = text:match("%?$") or text == "any" or text == "unknown" or text == "nil"
-				or text:match("|%s*nil%)?$") or text:match("^%(?nil%s*|")
-			if not nilable then
+			if not allowsNil(items[start + 1], text, path) then
 				scope[strictResultKey] = inLoop
 			end
 			if text == "nil" or text == "()" then
@@ -1659,10 +1776,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local added = addedReturn(declared)
 		local empty = declared and added == "return" and #declared.items == 1
 		scope[addedKey] = if added then { target = added, mutable = false, declared = if empty then "()" else nil } else nil
-		-- (values) does not rule out nil: a case that matches nothing gives no results.
-		if empty then
-			scope[strictResultKey] = nil
-		end
 		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
 		if added == "return" then
 			-- The end of the function returns without it.
@@ -1828,7 +1941,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local value: Node = items[2]
 		for i = 3, #items do
-			value = threadStep(items[i], value, op == "->>")
+			value = threadStep(items[i], value, op == "->>" or op == "-?>>")
 		end
 		return value
 	end
@@ -1843,7 +1956,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		return name
 	end
 
-	local multiValue: (Node, Env) -> string
+	local multiValue: (Node, Env, (number | Node)?) -> string
 	local noValues: (Node, Env) -> string?
 
 	-- The last argument of a call and the last item of an array keep every value of a call, of
@@ -2517,7 +2630,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not hoist then
 				return pickCall(node, env)
 			end
-			local value = multiValue(node.items[3], env)
+			local value = multiValue(node.items[3], env, pickCount(node))
 			local names: {string} = {}
 			for i = 1, pickCount(node) do
 				names[i] = temporary()
@@ -2560,7 +2673,41 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	end
 
 	-- Every value of an expression: (values a b) gives "a, b", a call keeps all its results.
-	function multiValue(node: Node, env: Env): string
+	-- `wanted` is the number of names or targets that take the values, or the (a b ...) that binds
+	-- them. With it, an if or when with values in a branch runs as statements, which assign a
+	-- temporary for each.
+	function multiValue(node: Node, env: Env, wanted: (number | Node)?): string
+		local inner = if wanted then throughTemporaries(node, threaded) else nil
+		local buffer = hoist
+		if wanted and buffer and inner then
+			local count = 0
+			if type(wanted) == "number" then
+				count = wanted
+			else
+				local i = 1
+				while i <= #wanted.items do
+					local _, _, nextIndex = bindingEntry(wanted.items, i)
+					count += 1
+					i = nextIndex
+				end
+			end
+			-- One name takes no temporary.
+			if count > 1 then
+				local names: {string} = {}
+				for i = 1, count do
+					names[i] = temporary()
+				end
+				local targets = table.concat(names, ", ")
+				local scope = table.clone(env)
+				scope[loopKey] = nil -- as for any statement form in an expression
+				local prelude, code = capture(function()
+					return statement(inner, scope, targets)
+				end)
+				table.insert(buffer, "local " .. targets)
+				table.insert(buffer, withPrelude(prelude, code))
+				return mark(node) .. targets
+			end
+		end
 		if not isForm(node, "values") then
 			return rawExpression(node, env)
 		end
@@ -2634,7 +2781,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return fail(node, "let expects a value for each binding")
 			end
 			if pattern.kind == "list" then
-				multiBind(pattern, multiValue(bindings.items[valueAt], scope), scope, false, lines)
+				multiBind(pattern, multiValue(bindings.items[valueAt], scope, pattern), scope, false, lines)
 			else
 				local value = bindings.items[valueAt]
 				local known = annotation ~= "" or settled(value, scope)
@@ -2676,7 +2823,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, "if expects a condition and a value")
 		end
 		-- One return keeps Luau's inferred result type a union such as number?.
-		if tail ~= false and not multiTail(tail) and simple(node) then
+		if tail ~= false and not multiTail(tail) and simple(node) and not (tail == true and spreads(node, threaded)) then
 			if tail == true then
 				noteTail(node, env)
 			end
@@ -3138,7 +3285,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			for i = 1, count do
 				values[i] = temporary()
 			end
-			local value = if count > 1 then multiValue(subject, env) else emit(subject, env)
+			local value = if count > 1 then multiValue(subject, env, count) else emit(subject, env)
 			table.insert(setup, "local " .. table.concat(values, ", ") .. " = " .. (if value == "" then "nil" else value))
 			if check and doubtful(value) then
 				for _, target in values do
@@ -3568,7 +3715,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- kept as a table and a key, so that both can be saved if the value hoists statements.
 		local targets: {{code: string, base: Node?, baseCode: string?, key: Node?, keyCode: string?, dotted: string?}} = {}
 		for _, item in targetNodes do
-			local owner, field_ = if item.kind == "symbol" then item.value:match("^(.+)%.([^.]+)$") else nil, nil
+			local owner: string?, field_: string? = nil, nil
+			if item.kind == "symbol" then
+				owner, field_ = item.value:match("^(.+)%.([^.]+)$")
+			end
 			if isForm(item, ".") and #item.items >= 3 then
 				local base = if #item.items == 3 then item.items[2] else (function(): Node
 					local copy = table.clone(item)
@@ -3588,7 +3738,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 		end
 		local prelude, value = capture(function()
-			return if multiple then multiValue(items[3], env) else emit(items[3], env)
+			return if multiple then multiValue(items[3], env, #targetNodes) else emit(items[3], env)
 		end)
 		if multiple and value == "" then
 			fail(items[3], "set expects at least one value")
@@ -3617,7 +3767,9 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(codes, target.code)
 		end
 		table.move(prelude, 1, #prelude, #saves + 1, saves)
-		return withPrelude(saves, statementText(table.concat(codes, ", ") .. " = " .. value))
+		local code = withPrelude(saves, statementText(table.concat(codes, ", ") .. " = " .. value))
+		-- A set binds no name, so the temporaries for several targets can end with it (#306).
+		return if #targetNodes > 1 and takesTemporaries(items[3], threaded) then block("do", code) else code
 	end
 
 	-- The binding vector without a trailing `&until condition`, and that condition.
@@ -3799,7 +3951,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end)
 			end
 			local form = node.items[3]
-			if isForm(form, "values") or isForm(form, "pick-values") or isCall(form) or deepSimple(form) then
+			while isForm(form, "values") and #form.items == 2 and spreads(form.items[2], threaded) do
+				form = form.items[2]
+			end
+			if not lastNilSafe(form, threaded) and (isForm(form, "values") or isForm(form, "pick-values")
+				or isCall(form) or (deepSimple(form) and not spreads(form, threaded))) then
 				return capture(function()
 					local code = multiValue(form, bodyEnv)
 					return if code == "" then "nil" else code
@@ -3851,7 +4007,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if not init then
 				fail(spec, op .. " expects an initial value")
 			end
-			local initCode = if several then multiValue(init, env) else emit(init, env)
+			local initCode = if several then multiValue(init, env, #ids) else emit(init, env)
 			if initCode == "" then -- (values)
 				fail(init, op .. " expects an initial value")
 			end
@@ -3956,44 +4112,109 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	-- (-?> x (f a) g) and (-?>> ...): each result is saved and tested, so a nil result stops
 	-- the chain with nil, and luau-analyze narrows each step to a non-nil value.
-	local function maybeThread(node: Node, env: Env, tail: Tail): string
+	local function maybeThread(node: Node, env: Env, tail: Tail, outer: Node?): string
 		local items = node.items
 		local op = items[1].value
 		if #items < 2 then
 			fail(node, op .. " expects a starting value")
-		elseif #items == 2 then
+		elseif #items == 2 and not outer then
 			return statement(items[2], env, tail)
 		end
 		local scope = table.clone(env)
-		-- A local that cannot change is tested directly; anything else is saved first.
-		local start = emit(items[2], env)
-		local first, tested = items[2], unmarked(start)
 		local lines: {string} = {}
-		if items[2].kind ~= "symbol" or not plainName(tested) or not pure(items[2], env, start) then
+		local function compiled(at: Node): string
+			local prelude, code = capture(function()
+				return emit(at, env)
+			end)
+			table.move(prelude, 1, #prelude, #lines + 1, lines)
+			return code
+		end
+		-- The operands of values before the thread are evaluated first, each once.
+		local earlier: {Node} = {}
+		if outer then
+			for i = 1, #outer.items - 1 do
+				local operand = outer.items[i]
+				if i > 1 and operand.kind ~= "number" and operand.kind ~= "string" then
+					local code = compiled(operand)
+					if operand.kind ~= "symbol" or not pure(operand, env, unmarked(code)) then
+						operand = temporarySymbol(scope, operand)
+						table.insert(lines, "local " .. operand.value .. " = " .. code)
+					end
+				end
+				earlier[i] = operand
+			end
+		end
+		-- (values earlier... last), or `last` itself without earlier operands.
+		local function after(last: Node): Node
+			if not outer then
+				return last
+			end
+			local whole = table.clone(outer)
+			whole.items = table.clone(earlier)
+			if isForm(last, "values") then
+				table.move(last.items, 2, #last.items, #whole.items + 1, whole.items)
+			else
+				table.insert(whole.items, last)
+			end
+			return whole
+		end
+		local function run(value: Node): string
+			local prelude, code = capture(function()
+				return statement(after(value), scope, tail)
+			end)
+			return withPrelude(prelude, code)
+		end
+		if #items == 2 then
+			table.insert(lines, run(items[2]))
+			return table.concat(lines, "\n")
+		end
+		-- What the earlier operands give where a step stops the chain. Without a declared result, a
+		-- return says (nil :: any), since Luau rejects one with nil where another has the results of
+		-- the last step. With one, a plain nil lets Luau report a type that rules nil out.
+		local stopped: string? = nil
+		if outer then
+			local function made(kind: "list" | "symbol", value: string, parts: {Node}): Node
+				return { kind = kind, value = value, items = parts, line = node.line, column = node.column }
+			end
+			local none = made("symbol", "nil", {})
+			if tail == true and not env[declaredKey] then
+				none = made("list", "", { made("symbol", "::", {}), none, made("symbol", "any", {}) })
+			end
+			stopped = run(none)
+		end
+		-- A return ends each way that runs every step, and an assignment takes a branch for a stop.
+		local function tested(name: string, inner: string): string
+			local opening = "if " .. name .. " ~= nil then"
+			if stopped and tail ~= true then
+				return opening .. "\n" .. indent(inner) .. "\nelse\n" .. indent(stopped) .. "\nend"
+			end
+			return block(opening, inner)
+		end
+		-- A local that cannot change is tested directly; anything else is saved first.
+		local start = compiled(items[2])
+		local first, subject = items[2], unmarked(start)
+		if items[2].kind ~= "symbol" or not plainName(subject) or not pure(items[2], env, start) then
 			first = temporarySymbol(scope, node)
-			tested = first.value
+			subject = first.value
 			table.insert(lines, "local " .. first.value .. " = " .. start)
 		end
 		local function step(i: number, value: Node): string
 			local call = threadStep(items[i], value, op == "-?>>")
 			if i == #items then
-				local prelude, code = capture(function()
-					return statement(call, scope, tail)
-				end)
-				return withPrelude(prelude, code)
+				return run(call)
 			end
 			local result = temporarySymbol(scope, items[i])
 			local prelude, code = capture(function()
 				return emit(call, scope)
 			end)
 			table.insert(prelude, "local " .. result.value .. " = " .. code)
-			table.insert(prelude, block("if " .. result.value .. " ~= nil then", step(i + 1, result)))
+			table.insert(prelude, tested(result.value, step(i + 1, result)))
 			return table.concat(prelude, "\n")
 		end
-		table.insert(lines, block("if " .. tested .. " ~= nil then", step(3, first)))
+		table.insert(lines, tested(subject, step(3, first)))
 		if tail == true then
 			local added = env[addedKey]
-			table.insert(lines, if added then added.target else "return nil")
+			table.insert(lines, stopped or (if added then added.target else "return nil"))
 		end
 		return table.concat(lines, "\n")
 	end
@@ -4116,7 +4337,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- A variadic pack takes every value of a call, so where the form would be a Luau
 			-- expression, with one value from each branch, each branch still gives one.
 			if added.target == "return" and added.declared ~= "()"
-				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) then
+				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) and not spreads(node, threaded) then
 				for i = 3, #node.items do
 					if i % 2 == 1 or i == #node.items then
 						copy.items[i] = oneValue(node.items[i])
@@ -4134,6 +4355,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- fails to match.
 		if added and added.declared == "()" and passesThrough(node) then
 			return "return"
+		end
+
+		local nilSafe = if tail == true or multiTail(tail) then lastNilSafe(node, threaded) else nil
+		if nilSafe then
+			return maybeThread(nilSafe, env, tail, node)
 		end
 
 		if typeFunctionForms[op] then
@@ -4168,7 +4394,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local lines: {string} = {}
 			if pattern.kind == "list" then
-				multiBind(pattern, multiValue(node.items[valueAt], env), env, op == "var", lines)
+				multiBind(pattern, multiValue(node.items[valueAt], env, pattern), env, op == "var", lines)
 			else
 				local value = node.items[valueAt]
 				local known = annotation ~= "" or settled(value, env)
@@ -4187,7 +4413,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if #node.items < 2 then
 				fail(node, "when expects a condition")
 			end
-			if tail ~= false and not multiTail(tail) and #node.items == 3 and deepSimple(node.items[3]) then
+			if tail ~= false and not multiTail(tail) and #node.items == 3 and deepSimple(node.items[3])
+				and not (tail == true and spreads(node.items[3], threaded)) then
 				if tail == true then
 					noteTail(node.items[3], env)
 				end
@@ -4289,6 +4516,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				return statement(pickForm(node, false), env, tail)
 			end
 			return statement(pickForm(node, true), env, tail)
+		elseif (tail == true or multiTail(tail)) and isForm(node, "values") and #node.items == 2
+			and (spreads(node.items[2], threaded)
+				or isThreading(node.items[2]) and givesSeveral(node.items[2], threaded)) then
+			-- Only as a statement does -?> keep the results of its last step.
+			return statement(node.items[2], env, tail)
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
 			return if values == "" then "return" else "return " .. values
@@ -4301,7 +4533,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return "return " .. (if isCall(node) then call(node, env) else emit(node, env))
 		elseif multiTail(tail) and (isForm(node, "values") or isCall(node)) then
 			local values = multiValue(node, env)
-			return if values == "" then assign(tail :: string, "nil") else (tail :: string) .. " = " .. values
+			if values == "" then
+				return assign(tail :: string, "nil")
+			end
+			-- nil for each target that a shorter (values ...) gives no value to.
+			local padding = ""
+			if isForm(node, "values") and not givesSeveral(node.items[#node.items], threaded) then
+				local _, extra = (tail :: string):gsub(",", "")
+				padding = string.rep(", nil", extra + 2 - #node.items)
+			end
+			return (tail :: string) .. " = " .. values .. padding
 		elseif tail then
 			return deliver(tail, emit(node, env))
 		elseif isCall(node) then

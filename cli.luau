@@ -1169,6 +1169,13 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 					task.spawn(monitor)
 				end)
 				coroutine.yield()
+				-- A program that can load code can reach Lune's own exit, which this script does not
+				-- see. A thread that is due may call it after the defer too. The wait is in two, since a
+				-- thread that blocks can make the first due in the same turn as the one that exits.
+				if writesGlobals then
+					task.wait(0.01)
+					task.wait(0.01)
+				end
 				if exiting then
 					return
 				end

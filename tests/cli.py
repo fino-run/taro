@@ -3,6 +3,7 @@
 from pathlib import Path
 import http.server
 import json
+import re
 import socket
 import subprocess
 import tempfile
@@ -28,6 +29,47 @@ PRINTED = ["end of file", "spawned, woke", "later"]
 FOREVER = """(local t (require :@lune/task))
 (t.delay 600 (fn [] (print "too late")))
 """
+
+
+# A yield that nothing can resume, on line 2, between two prints.
+STUCK = """(print 1)
+(coroutine.yield 1)
+(print 2)
+"""
+NOTHING = "nothing can resume this yield"
+# The line of the first form of a program, in each way that modes runs one.
+PLACES = {"file": ("main.taro", 1), "-e": ("-e", 1), "standard input": ("stdin", 1), "task": ("tasks.taro", 3)}
+# A module that keeps the threads that wait in it, so that only the module refers to them.
+CHANNEL = """(local waiting [])
+(fn wait [] (table.insert waiting (coroutine.running)) (coroutine.yield))
+{: wait : waiting}
+"""
+
+
+def free_port():
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        return free.getsockname()[1]
+
+
+def waits():
+    """Forms that wait with task, process and net, and print what they got."""
+    port = free_port()
+    return f"""(local t (require :@lune/task))
+(t.wait 0.05)
+(print "waited")
+(print (. (process.exec "lune" ["--version"]) :ok))
+(local server (net.serve {port} (fn [_] "served")))
+(print (. (net.request "http://127.0.0.1:{port}/") :body))
+(server.stop)
+(var woke false)
+(t.spawn (fn [] (t.wait 0.05) (set woke true)))
+(while (not woke) (t.wait 0.01))
+(print "done")
+"""
+
+
+WAITED = ["waited", "true", "served", "done"]
 
 
 class CliTests(unittest.TestCase):
@@ -263,6 +305,201 @@ class CliTests(unittest.TestCase):
         self.assertFalse(release.is_set())
         self.assertIn("did not answer in 3 seconds", result.stdout)
         self.assertEqual(result.returncode, 3)
+
+    def assert_stuck(self, result, mode, line, column=None):
+        """The result of a run that ended at a yield on a line of the program."""
+        name, first = PLACES[mode]
+        column = r"\d+" if column is None else column
+        self.assertRegex(result.stderr, rf"{re.escape(name)}:{first + line - 1}:{column}: {NOTHING}")
+        self.assertEqual(result.returncode, 1)
+
+    def test_yield_that_nothing_can_resume_is_an_error(self):
+        # With a timer pending, which does not refer to the thread, it is an error at once.
+        for before in ["", FOREVER]:
+            lines = len(before.splitlines())
+            for mode, result in self.modes(before + STUCK):
+                with self.subTest(mode=mode, before=before):
+                    self.assert_stuck(result, mode, lines + 2, 1)
+                    self.assertEqual(result.stdout.splitlines(), ["1"])
+
+    def test_waits_are_not_stuck(self):
+        for mode in PLACES:
+            with self.subTest(mode=mode):
+                result = self.run_mode(mode, waits())
+                self.assertEqual(result.stdout.splitlines(), WAITED)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.returncode, 0)
+
+    def test_timer_resumes_a_thread_that_the_program_holds(self):
+        program = """(local t (require :@lune/task))
+(local held [])
+(t.delay 0.3 (fn [] (t.spawn (. held 1) "woke")))
+(table.insert held (coroutine.running))
+(print (coroutine.yield))
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["woke"])
+                self.assertEqual(result.returncode, 0)
+
+    def test_thread_that_the_program_holds_is_stuck_when_nothing_is_pending(self):
+        self.write("chan.taro", CHANNEL)
+        programs = {
+            "a module": ("(local chan (require :./chan))\n(chan.wait)", "chan.taro:2:"),
+            "a function of the file": ("(local held [])\n"
+                                       "(fn wait [] (table.insert held (coroutine.running)) (coroutine.yield))\n(wait)", None),
+        }
+        for holder, (program, place) in programs.items():
+            for mode, result in self.modes(program):
+                with self.subTest(holder=holder, mode=mode):
+                    if place:
+                        self.assertIn(place, result.stderr)
+                        self.assertIn(NOTHING, result.stderr)
+                        self.assertEqual(result.returncode, 1)
+                    else:
+                        self.assert_stuck(result, mode, 2)
+
+    def test_thread_is_stuck_once_the_work_that_refers_to_it_is_done(self):
+        program = """(local t (require :@lune/task))
+(local me (coroutine.running))
+(t.delay 0.3 (fn [] (print (type me))))
+(coroutine.yield)
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["thread"])
+                self.assert_stuck(result, mode, 4, 1)
+
+    def test_thread_that_other_code_cancels_ends_the_program_quietly(self):
+        program = """(local t (require :@lune/task))
+(local me (coroutine.running))
+(t.delay 0.1 (fn [] (t.cancel me) (print "cancelled")))
+(coroutine.yield)
+(print "not reached")
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual(result.stdout.splitlines(), ["cancelled"])
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.returncode, 0)
+
+    def test_stuck_task_stops_the_tasks_after_it(self):
+        self.write("tasks.taro", """; tasks.taro
+(task :first "First"
+  (coroutine.yield))
+(task :second {:depends [:first]} "Second" (print "second"))
+""")
+        result = self.taro("task", "second")
+        self.assertIn(f"task first: tasks.taro:3:3: {NOTHING}", result.stderr)
+        self.assertNotIn("second", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_stuck_test_fails_and_the_others_run(self):
+        self.write("chan.taro", CHANNEL)
+        self.write("stuck.taro", "(coroutine.yield)\n{}\n")
+        port = free_port()
+        self.write("a_test.taro", f"""(import-macros :@taro/test)
+(local t (require :@lune/task))
+(local held [])
+(deftest waits
+  (t.wait 0.05)
+  (assert-is (. (process.exec "lune" ["--version"]) :ok))
+  (local server (net.serve {port} (fn [_] "served")))
+  (assert-eq "served" (. (net.request "http://127.0.0.1:{port}/") :body))
+  (server.stop))
+(deftest resumed
+  (local me (coroutine.running))
+  (t.delay 0.2 (fn [] (t.spawn me "woke")))
+  (assert-eq "woke" (coroutine.yield)))
+(deftest held-by-the-file
+  (table.insert held (coroutine.running))
+  (coroutine.yield))
+(deftest stuck (testing "inside" (coroutine.yield)))
+(deftest fails (assert-eq 1 2))
+(deftest timer-pending (t.delay 600 (fn [] nil)) (coroutine.yield))
+(deftest cancelled
+  (local me (coroutine.running))
+  (t.delay 0.1 (fn [] (t.cancel me)))
+  (coroutine.yield))
+(deftest passes (assert-eq 1 1))
+""")
+        for name in ["b_test.taro", "c_test.taro"]:
+            self.write(name, "(require :./stuck)\n")
+        self.write("d_test.taro", """(import-macros :@taro/test)
+(local chan (require :./chan))
+(deftest held-by-a-module (chan.wait))
+""")
+        result = self.taro("test")
+        for name, line in [("held-by-the-file", 16), ("stuck", 17), ("timer-pending", 19)]:
+            self.assertRegex(result.stdout, rf"FAIL {name}\n  a_test\.taro:{line}:\d+: {NOTHING}\n")
+        # Without the description of the testing form that the stuck test did not leave.
+        self.assertRegex(result.stdout, r"FAIL fails\n  a_test\.taro:18:\d+: 2: expected 1, got 2\n")
+        self.assertIn("FAIL cancelled\n  cancelled before it ended\n", result.stdout)
+        # The module that did not finish loading is not a require cycle for the next file.
+        for name in ["b_test.taro", "c_test.taro"]:
+            self.assertRegex(result.stdout, rf"ERROR {name}\n  stuck\.taro:1:1: {NOTHING}\n")
+        self.assertRegex(result.stdout, rf"FAIL held-by-a-module\n  chan\.taro:2:\d+: {NOTHING}\n")
+        self.assertIn("9 tests, 3 passed, 6 failed, 2 files did not load", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_stuck_call_of_a_test_made_from_types(self):
+        self.write("stuck.taro", "(coroutine.yield)\n{}\n")
+        for name in ["a.taro", "b.taro"]:
+            self.write(name, "(require :./stuck)\n{}\n")
+        self.write("c.taro", """(fn endless [n: number] -> number
+  (while true (coroutine.yield))
+  n)
+(fn fine [n: number] -> number n)
+(fn yields [n: number] -> number
+  (coroutine.yield)
+  n)
+{: endless : fine : yields}
+""")
+        result = self.taro("test", "--auto", "a.taro", "b.taro", "c.taro")
+        for name in ["a.taro", "b.taro"]:
+            self.assertRegex(result.stdout, rf"ERROR {name}\n  stuck\.taro:1:1: {NOTHING}\n")
+        for name, line in [("endless", 2), ("yields", 6)]:
+            self.assertRegex(result.stdout, rf"FAIL c\.taro: \({name} [^)]*\)\n  c\.taro:{line}:\d+: {NOTHING}\n")
+        self.assertIn("3 functions, 1 passed, 2 failed, 0 skipped, 2 did not load", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_stuck_repl_entry_fails_and_the_session_goes_on(self):
+        self.write("stuck.taro", "(coroutine.yield)\n{}\n")
+        self.write("module.taro", "{:value \"kept\"}\n")
+        entries = ['(local x "before")', "(coroutine.yield)", "(require :./stuck)", "(require :./stuck)",
+                   "(local module (require :./module))", '(fs.writeFile "module.taro" "(coroutine.yield)\\n{}")',
+                   ",reload ./module", "(print x module.value)"]
+        entries += waits().splitlines()
+        entries += ["(local me (coroutine.running))",
+                    '(do (local me (coroutine.running)) (t.delay 0.2 (fn [] (t.spawn me "woke"))) (print (coroutine.yield)))',
+                    '(print "last")']
+        result = self.taro("repl", input="\n".join(entries) + "\n")
+        printed = [line for line in re.split(r"(?:taro> |  \.\.\. |\n)+", result.stdout) if line]
+        for line in ["before kept", *WAITED, "woke", "last"]:
+            self.assertIn(line, printed)
+        self.assertEqual(re.findall(rf"^(.*?):\d+:\d+: {NOTHING}$", result.stderr, re.MULTILINE),
+                         ["repl", "stuck.taro", "stuck.taro", "module.taro"])
+        self.assertNotIn("cycle", result.stderr)
+        self.assertEqual(result.returncode, 0)
+
+    def test_stuck_request_of_an_editor(self):
+        port = free_port()
+        codes = [
+            "(print 1)\n(coroutine.yield)",
+            "(local t (require :@lune/task))",
+            '(do (t.wait 0.05) (local server (net.serve %d (fn [_] "served")))'
+            ' (local body (. (net.request "http://127.0.0.1:%d/") :body)) (server.stop)'
+            ' [body (. (process.exec "lune" ["--version"]) :ok)])' % (port, port),
+        ]
+        requests = "".join(json.dumps({"id": at, "op": "eval", "code": code}) + "\n" for at, code in enumerate(codes))
+        result = self.taro("repl", "--json", input=requests)
+        replies = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(replies[0]["error"], {"message": NOTHING, "file": "repl", "line": 2, "column": 1})
+        self.assertEqual(replies[0]["out"], "1\n")
+        self.assertEqual(len(replies), 3)
+        self.assertIn("served", replies[2]["values"][0])
+        self.assertIn("true", replies[2]["values"][0])
+        self.assertEqual(result.returncode, 0)
 
     def test_other_commands_end_at_once(self):
         self.write("a_test.taro", FOREVER + "(print \"loaded\")\n"

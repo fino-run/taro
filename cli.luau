@@ -227,7 +227,11 @@ end
 local function isFile(path: string): boolean
 	return unsaved[unsavedKey(path)] ~= nil or fs.isFile(path)
 end
+-- Each file that was read, which a build does not write over.
+local filesRead: {[string]: boolean} = {}
+
 local function readFile(path: string): string
+	filesRead[path] = true
 	return unsaved[unsavedKey(path)] or fs.readFile(path)
 end
 
@@ -266,25 +270,6 @@ local function holds(test: (string) -> boolean, path: string): boolean
 		error(found, 0)
 	end
 	return read and found
-end
-
--- Writes a file of a build. A file, or a link to one or to nothing, goes first, so that a link,
--- symbolic or hard, is replaced by a file and what it names keeps its bytes. Anything else, such
--- as a device or a pipe, is written to.
-local function replaceFile(path: string, text: string)
-	-- A link to nothing is neither a file nor a directory, and listing it finds nothing.
-	local listed, problem = pcall(fs.readDir, path)
-	local nothing = not listed and tostring(problem):find("os error [23]%)") ~= nil
-	-- Devices stay, such as /dev/stdout where the output goes to a file, and NUL on Windows.
-	local device = path:find("^/dev/") or path:find("^/proc/")
-		or (process.os == "windows" and (path:lower():match("[^/\\]*$") :: string) == "nul")
-	if not device and (nothing or holds(fs.isFile, path)) then
-		local removed, failure = pcall(fs.removeFile, path)
-		if not removed and not tostring(failure):find("os error [23]%)") then
-			error(failure, 0)
-		end
-	end
-	fs.writeFile(path, text)
 end
 
 -- The files that fmt and check work on: each file named, and the .taro files under each
@@ -340,7 +325,7 @@ local function library(path: string): string?
 		return bundledLibraries[name]
 	end
 	local file = join(libraryDirectory, name .. ".taro")
-	return if fs.isFile(file) then fs.readFile(file) else nil
+	return if fs.isFile(file) then readFile(file) else nil
 end
 
 -- Whether a module path holds Taro source: a .taro file or a library.
@@ -384,7 +369,7 @@ end
 local findAlias = Aliases.finder({
 	directory = workingDirectory,
 	isFile = fs.isFile,
-	readFile = fs.readFile,
+	readFile = readFile,
 	decodeJson = function(text: string): any
 		return serde.decode("json", text)
 	end,
@@ -1683,28 +1668,6 @@ end
 local input = trim(given :: string)
 local isDirectory = holds(fs.isDir, input)
 
--- Whether two paths name one file, however they spell it. Lune does not say which file a path
--- names, so files with the same times and contents are taken for one.
-local function sameFile(first: string, second: string): boolean
-	-- A DateTime is compared at the full precision of the file system.
-	local function times(path: string): (any, any)
-		-- Lune writes a panic to standard error where metadata meets a device or a pipe.
-		if not fs.isFile(path) then
-			return nil, nil
-		end
-		local metadata = fs.metadata(path)
-		return metadata.modifiedAt or false, metadata.createdAt or false
-	end
-	-- A path below a file is an error, and names no file.
-	local read, same = pcall(function(): boolean
-		local modified, created = times(first)
-		local otherModified, otherCreated = times(second)
-		return modified ~= nil and modified == otherModified and created == otherCreated
-			and fs.readFile(first) == fs.readFile(second)
-	end)
-	return read and same
-end
-
 -- Notes a directory in `set` by what is the same however its path is spelled, its times and what is
 -- in it, and gives the path under which it was noted before. `path` is noted where `note` is true.
 local function noted(set: {[string]: {{any}}}, path: string, note: boolean?): string?
@@ -1734,41 +1697,148 @@ local function noted(set: {[string]: {{any}}}, path: string, note: boolean?): st
 	return nil
 end
 
--- The first of `outputs` that is a directory of the source, and that directory: hidden ones count,
--- and none of the output does.
-local function linkedSource(source: string, out: string, outputs: {string}): (string?, string?)
-	local own: {[string]: {{any}}} = {}
-	noted(own, out, true)
-	local targets: {[string]: {{any}}} = {}
-	for _, directory in outputs do
-		noted(targets, directory, true)
+local function fileName(path: string): string
+	return path:match("[^/]*$") :: string
+end
+
+-- Whether two paths name one file, whatever link leads to it. Lune does not say which file a path
+-- names, so files with the same times and contents are taken for one, as are files of one name in
+-- directories that look the same.
+local function sameFile(first: string, second: string): boolean
+	-- A path below a file is an error, and names no file. Lune writes a panic to standard error
+	-- where metadata meets a device or a pipe, so only files are asked for theirs.
+	local read, files = pcall(function(): boolean
+		return fs.isFile(first) and fs.isFile(second)
+	end)
+	if not read or not files then
+		return false
 	end
-	-- A link can lead back up.
+	local compared, alike = pcall(function(): boolean
+		local one, other = fs.metadata(first), fs.metadata(second)
+		-- A DateTime is compared at the full precision of the file system.
+		return one.modifiedAt == other.modifiedAt and one.createdAt == other.createdAt
+			and fs.readFile(first) == fs.readFile(second)
+	end)
+	if compared and alike then
+		return true
+	end
+	local directories: {[string]: {{any}}} = {}
+	noted(directories, parent(first), true)
+	return fileName(first) == fileName(second) and noted(directories, parent(second)) ~= nil
+end
+
+-- Every file below `root`, hidden ones too, but for those below the path of `out`. A directory that
+-- cannot be read holds none, and one that `root` is in is not entered: a link can lead back up.
+-- A link can make the output a directory of the source, which is then entered like any other.
+local function everyFile(root: string, out: string): {string}
+	local skipped = Paths.absolute(out, workingDirectory)
 	local visited: {[string]: {{any}}} = {}
-	local found: string?, at: string? = nil, nil
+	local above = Paths.absolute(root, workingDirectory)
+	while parent(above) ~= above and parent(above) ~= "." do
+		above = parent(above)
+		noted(visited, if above == "" then "/" else above, true)
+	end
+	local found: {string} = {}
 	local function visit(directory: string)
-		if found or noted(own, directory) or noted(visited, directory) then
-			return
-		end
-		noted(visited, directory, true)
-		found = noted(targets, directory)
-		if found then
-			at = directory
-			return
-		end
 		local listed, names = pcall(fs.readDir, directory)
-		if listed then
-			table.sort(names)
-			for _, name in names do
-				local below = join(directory, name)
-				if below ~= out and holds(fs.isDir, below) then
+		if not listed or noted(visited, directory, true) then
+			return
+		end
+		for _, name in names do
+			local below = join(directory, name)
+			local read, deeper = pcall(fs.isDir, below)
+			if read and deeper then
+				if Paths.absolute(below, workingDirectory) ~= skipped then
 					visit(below)
+				end
+			else
+				table.insert(found, below)
+			end
+		end
+	end
+	visit(root)
+	return found
+end
+
+-- Decides, before anything is written or removed, what a build may do. It ends the command where
+-- a planned path is a file of the source whose bytes would change, and gives the planned files
+-- that hold their bytes already, which are left. `sources` is asked only where a file would change.
+local function unchanged(writes: {{path: string, text: string}}, removals: {string}, sources: () -> {string}): {[string]: boolean}
+	local left: {[string]: boolean} = {}
+	local changes: {{path: string, verb: string}} = {}
+	local function isThere(path: string): boolean
+		local read, found = pcall(fs.isFile, path)
+		return read and found
+	end
+	for _, file in writes do
+		-- Only a file is read: a device or a pipe is written to.
+		if isThere(file.path) then
+			local read, text = pcall(fs.readFile, file.path)
+			if read and text == file.text then
+				left[file.path] = true
+			else
+				table.insert(changes, { path = file.path, verb = "replace" })
+			end
+		end
+	end
+	for _, path in removals do
+		table.insert(changes, { path = path, verb = "remove" })
+	end
+	if #changes == 0 then
+		return left
+	end
+	local function modified(path: string): number
+		local read, at = pcall(function(): number
+			return fs.metadata(path).modifiedAt.unixTimestampMillis
+		end)
+		return if read then at else -1
+	end
+	local named: {[string]: {string}} = {}
+	local timed: {[number]: {string}} = {}
+	local listed = sources()
+	table.sort(listed)
+	for _, source in listed do
+		if not isThere(source) then
+			continue
+		end
+		local name, at = fileName(source), modified(source)
+		named[name] = named[name] or {}
+		table.insert(named[name], source)
+		timed[at] = timed[at] or {}
+		table.insert(timed[at], source)
+	end
+	for _, change in changes do
+		for _, candidates in { timed[modified(change.path)] or {}, named[fileName(change.path)] or {} } do
+			for _, source in candidates do
+				if sameFile(change.path, source) then
+					exitWith(("%s: the output would %s %s, a file of the source; choose another path")
+						:format(change.path, change.verb, source), 1)
 				end
 			end
 		end
 	end
-	visit(source)
-	return found, at
+	return left
+end
+
+local function sourcesRead(): {string}
+	local sources: {string} = {}
+	for path in filesRead do
+		-- A .luaurc that a build wrote is output, wherever it is read from. One in the source
+		-- directory is found there as any file of it.
+		local read, text = pcall(fs.readFile, path)
+		if not (read and fileName(path) == ".luaurc" and text:sub(1, #configMark) == configMark) then
+			table.insert(sources, path)
+		end
+	end
+	return sources
+end
+
+-- Writes the file of a build of one file, or of -c -o.
+local function writeOutput(path: string, text: string)
+	if not unchanged({ { path = path, text = text } }, {}, sourcesRead)[path] then
+		fs.writeDir(parent(path))
+		fs.writeFile(path, text)
+	end
 end
 
 -- Ends the command, before it writes, where the output would replace Taro source. A directory that
@@ -1791,8 +1861,7 @@ if command == "print" then
 	end)
 	if output then
 		attempt(function()
-			fs.writeDir(parent(trim(output)))
-			replaceFile(trim(output), code)
+			writeOutput(trim(output), code)
 		end)
 	else
 		stdio.write(code)
@@ -1861,8 +1930,7 @@ if command == "build" then
 					error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
 				end
 			end
-			fs.writeDir(parent(out))
-			replaceFile(out, code)
+			writeOutput(out, code)
 			return 1
 		end
 		-- Compile everything before writing, so a compile error leaves no partial build.
@@ -1872,8 +1940,6 @@ if command == "build" then
 		local count = 0
 		-- Where each module goes, relative to out, by its path.
 		local placed: {[string]: string} = {}
-		-- The Luau files of the directory, each of which goes where it is in the output.
-		local copied: {[string]: boolean} = {}
 		local function add(source: string, target: string, code: string)
 			if origins[target] then
 				error(("%s: %s would also be written by %s"):format(source, join(out, target), origins[target]), 0)
@@ -1881,7 +1947,9 @@ if command == "build" then
 			origins[target] = source
 			table.insert(files, { path = source, target = target, code = code })
 		end
-		for _, relative in walk(input, out) do
+		-- Where `out` is inside the directory that is built, which is not among its files.
+		local skipped = Paths.below(Paths.absolute(out, workingDirectory), Paths.absolute(input, workingDirectory))
+		for _, relative in walk(input, if skipped and skipped ~= "" then join(input, skipped) else out) do
 			local source = join(input, relative)
 			if relative:match("%.taro$") then
 				placed[source] = luauName(relative)
@@ -1889,8 +1957,7 @@ if command == "build" then
 				count += 1
 			elseif relative:match("%.luau?$") then
 				placed[source] = relative
-				copied[relative] = true
-				add(source, relative, fs.readFile(source))
+				add(source, relative, readFile(source))
 			end
 		end
 		-- The modules outside the directory that an alias reaches, and the requires that reach them.
@@ -1899,8 +1966,6 @@ if command == "build" then
 		local reached: {[string]: boolean} = {}
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
-		-- Where `out` is inside the directory that is built, which walk leaves out.
-		local skipped = Paths.below(Paths.absolute(out, workingDirectory), Paths.absolute(input, workingDirectory))
 		-- Whether walk leaves out a file, by its path below `input`: one that is hidden, or in `out`.
 		local function leftOut(within: string): boolean
 			for _, part in within:split("/") do
@@ -1950,7 +2015,7 @@ if command == "build" then
 					table.insert(edges, { from = from, required = required, to = path, alias = alias })
 					if not placed[path] and not reached[path] then
 						reached[path] = true
-						table.insert(copies, { path = path, code = if isTaro(path) then compileScript(path) else fs.readFile(path) })
+						table.insert(copies, { path = path, code = if isTaro(path) then compileScript(path) else readFile(path) })
 					end
 				end
 			end
@@ -2005,35 +2070,31 @@ if command == "build" then
 				table.insert(stale, path)
 			end
 		end
-		-- A directory of the output that is a link into the source would have the build write and
-		-- remove there. An output that is the input directory is written to as it is.
+		-- An output that is the input directory is written to as it is.
 		local own: {[string]: {{any}}} = {}
 		noted(own, input, true)
-		local inPlace = noted(own, out) ~= nil
-		local outputs: {string} = {}
-		for directory in directories do
-			if not inPlace and directory ~= "." and holds(fs.isDir, join(out, directory)) then
-				table.insert(outputs, join(out, directory))
+		local left: {[string]: boolean} = {}
+		if not noted(own, out) then
+			local writes: {{path: string, text: string}} = {}
+			for _, file in files do
+				table.insert(writes, { path = join(out, file.target), text = file.code })
 			end
-		end
-		table.sort(outputs)
-		if #outputs > 0 then
-			local linked, source = linkedSource(input, out, outputs)
-			if linked then
-				error(("%s: this directory of the output is %s of the source; choose another output directory")
-					:format(linked, source :: string), 0)
-			end
+			left = unchanged(writes, stale, function(): {string}
+				local sources = sourcesRead()
+				for _, path in everyFile(input, out) do
+					table.insert(sources, path)
+				end
+				return sources
+			end)
 		end
 		for _, path in stale do
 			fs.removeFile(path)
 		end
 		for _, file in files do
 			local target = join(out, file.target)
-			fs.writeDir(parent(target))
-			if inPlace and copied[file.target] then
+			if not left[target] then
+				fs.writeDir(parent(target))
 				fs.writeFile(target, file.code)
-			else
-				replaceFile(target, file.code)
 			end
 		end
 		return count

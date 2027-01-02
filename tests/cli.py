@@ -5,6 +5,7 @@ import http.server
 import os
 import json
 import socket
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -216,71 +217,136 @@ class CliTests(unittest.TestCase):
     def bytes_of(self, *names):
         return [(self.directory / name).read_bytes() for name in names]
 
-    def test_build_replaces_a_link_in_the_output(self):
-        for number, (label, make, named) in enumerate([("to the input", os.symlink, "a"), ("to another input", os.symlink, "b"),
-                                                        ("hard", os.link, "a"), ("to nothing yet", os.symlink, "new")]):
+    def layout(self, root, files, links):
+        """Writes `files` and then makes `links`, each (kind, target, path), all below `root`."""
+        for name, text in files.items():
+            self.put(f"{root}/{name}", text)
+        for kind, target, name in links:
+            target, path = self.directory / root / target, self.directory / root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if kind == "hard":
+                    os.link(target, path)
+                else:
+                    # A relative target with the separators of the system, which Windows needs.
+                    os.symlink(os.path.relpath(target, path.parent), path, target_is_directory=target.is_dir())
+            except OSError as problem:
+                self.skipTest(f"the system refuses to make a link: {problem}")
+
+    def tree(self, root):
+        found = {}
+        for directory, _, names in os.walk(self.directory / root):
+            for name in names:
+                path = Path(directory) / name
+                found[path.relative_to(self.directory / root).as_posix()] = path.read_bytes() if path.is_file() else None
+        return found
+
+    def test_build_refuses_to_change_a_file_of_the_source(self):
+        five, six, kept = "(print 5)\n", "(print 6)\n", "return 2\n"
+        written = '// Written by taro build. It is replaced or removed on the next build.\n{"aliases": {}}\n'
+        # The files, the links, the directory to build and the output, the planned path and the source.
+        cases = {
+            "an output file to its source": ({"src/a.taro": five}, [("soft", "src/a.taro", "dist/a.luau")],
+                "src", "dist", "dist/a.luau", "src/a.taro"),
+            "an output file to another source": ({"src/a.taro": five, "src/b.taro": six}, [("soft", "src/b.taro", "dist/a.luau")],
+                "src", "dist", "dist/a.luau", "src/b.taro"),
+            "a hard link": ({"src/a.taro": five}, [("hard", "src/a.taro", "dist/a.luau")],
+                "src", "dist", "dist/a.luau", "src/a.taro"),
+            "an output file to a hidden file": ({"src/a.taro": five, "src/.keep/a.luau": kept}, [("soft", "src/.keep/a.luau", "dist/a.luau")],
+                "src", "dist", "dist/a.luau", "src/.keep/a.luau"),
+            "the output to a directory of the source": ({"src/main.taro": five, "src/sub/main.luau": kept}, [("soft", "src/sub", "alias")],
+                "src", "alias", "alias/main.luau", "src/sub/main.luau"),
+            "the output to a hidden directory": ({"src/main.taro": five, "src/.private/main.luau": kept}, [("soft", "src/.private", "dist")],
+                "src", "dist", "dist/main.luau", "src/.private/main.luau"),
+            "a directory of the output": ({"src/sub/main.taro": five, "src/other/main.luau": kept}, [("soft", "src/other", "dist/sub")],
+                "src", "dist", "dist/sub/main.luau", "src/other/main.luau"),
+            "a file to remove": ({"src/sub/main.taro": five, "src/old/.luaurc": written}, [("soft", "src/old", "dist/sub")],
+                "src", "dist", "dist/sub/.luaurc", "src/old/.luaurc"),
+            "a source file to an output": ({"dist/c.luau": "(print 3)\n"}, [("soft", "dist/c.luau", "src/c.taro")],
+                "src", "dist", "dist/c.luau", "src/c.taro"),
+            "a source file to another output": ({"src/main.taro": five, "dist/main.luau": kept}, [("soft", "dist/main.luau", "src/helper.luau")],
+                "src", "dist", "dist/main.luau", "src/helper.luau"),
+            "a source directory to one of the output": ({"src/sub/main.taro": five, "dist/sub/main.luau": kept}, [("soft", "dist/sub", "src/data")],
+                "src", "dist", "dist/sub/main.luau", "src/data/main.luau"),
+        }
+        for number, (label, (files, links, source, out, planned, named)) in enumerate(cases.items()):
             with self.subTest(label):
-                source, out = f"source{number}", f"dist{number}"
-                self.put(f"{source}/a.taro", "(print 5)\n")
-                self.put(f"{source}/b.taro", "(print 6)\n")
-                before = self.bytes_of(f"{source}/a.taro", f"{source}/b.taro")
-                target = f"{source}/{named}.taro"
-                self.link(make, target if make is os.link else f"../{target}", f"{out}/a.luau")
-                for _ in range(2):
-                    self.assertEqual(self.taro("build", source, "-o", out).returncode, 0)
-                self.assertEqual(self.bytes_of(f"{source}/a.taro", f"{source}/b.taro"), before)
-                self.assertFalse((self.directory / source / "new.taro").exists())
-                self.assertFalse((self.directory / out / "a.luau").is_symlink())
-                self.assertEqual(self.lune(f"{out}/a").stdout, "5\n")
+                root = f"case{number}"
+                self.layout(root, files, links)
+                before = self.tree(root)
+                result = self.taro("build", f"{root}/{source}", "-o", f"{root}/{out}")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                verb = "remove" if label == "a file to remove" else "replace"
+                self.assertIn(f"{root}/{planned}: the output would {verb} {root}/{named}, a file of the source", result.stderr)
+                # Nothing was written or removed.
+                self.assertEqual(self.tree(root), before)
 
-    def test_build_of_one_file_and_print_replace_a_link(self):
-        self.put("a.taro", "(print 5)\n")
-        self.put("b.taro", "(print 6)\n")
-        before = self.bytes_of("a.taro", "b.taro")
-        for out, args in [("built.luau", ["build", "a.taro", "-o", "built.luau"]), ("printed.luau", ["-c", "a.taro", "-o", "printed.luau"])]:
-            with self.subTest(out):
-                self.link(os.symlink, "b.taro", out)
-                self.assertEqual(self.taro(*args).returncode, 0)
-                self.assertEqual(self.bytes_of("a.taro", "b.taro"), before)
-                self.assertFalse((self.directory / out).is_symlink())
-                self.assertEqual(self.lune(out.removesuffix(".luau")).stdout, "5\n")
+    def test_one_file_is_not_written_over_a_file_that_it_reads(self):
+        self.put("m.taro", "(macro five [] 5)\n")
+        self.put("a.taro", "(import-macros {: five} :./m)\n(print (five))\n")
+        before = self.bytes_of("a.taro", "m.taro")
+        self.layout(".", {}, [("soft", "m.taro", "out.luau")])
+        for command in [["build"], ["-c"]]:
+            with self.subTest(command=command[0]):
+                result = self.taro(*command, "a.taro", "-o", "out.luau")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertRegex(result.stderr, r"out\.luau: the output would replace (\./)?m\.taro, a file of the source")
+                self.assertEqual(self.bytes_of("a.taro", "m.taro"), before)
 
-    def test_build_refuses_a_linked_directory_of_the_source(self):
-        mark = "-- Written by taro build. It is replaced or removed on the next build.\n"
-        cases = [
-            # The files of the source directory that the output links to.
-            ("where its own copy would go", "sub", {"main.taro": "(print 5)\n", "helper.luau": "return 1\n"}),
-            ("another directory", "other", {"main.luau": "return 2\n"}),
-            ("a hidden one", ".private", {"main.luau": "return 2\n"}),
-            ("with a file to remove", "sub", {".luaurc": mark + '{"aliases": {}}\n', "main.taro": "(print 5)\n"}),
-        ]
-        for number, (label, linked, files) in enumerate(cases):
-            with self.subTest(label):
-                source, out = f"source{number}", f"dist{number}"
-                self.put(f"{source}/sub/main.taro", "(print 5)\n")
-                names = [f"{source}/{linked}/{name}" for name in files]
-                for name, text in zip(names, files.values()):
-                    self.put(name, text)
-                before = self.bytes_of(*names)
-                listed = sorted(os.listdir(self.directory / source / linked))
-                self.link(os.symlink, f"../{source}/{linked}", f"{out}/sub", directory=True)
-                result = self.taro("build", source, "-o", out)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(f"{out}/sub: this directory of the output is {source}/{linked} of the source", result.stderr)
-                self.assertEqual(self.bytes_of(*names), before)
-                self.assertEqual(sorted(os.listdir(self.directory / source / linked)), listed)
-                self.assertEqual(os.listdir(self.directory / out), ["sub"])
+    def test_build_writes_through_a_link_to_no_source(self):
+        files = {"src/a.taro": "(print 5)\n", "src/sub/b.taro": "(print 6)\n", "other.txt": "old\n", "one.taro": "(print 7)\n",
+                 "named.txt": "old\n", "elsewhere/keep.txt": ""}
+        self.layout("w", files, [("soft", "other.txt", "dist/a.luau"), ("soft", "elsewhere", "dist/sub"), ("soft", "named.txt", "one.luau")])
+        self.assertEqual(self.taro("build", "w/src", "-o", "w/dist").returncode, 0)
+        self.assertEqual(self.taro("build", "w/one.taro", "-o", "w/one.luau").returncode, 0)
+        self.assertTrue((self.directory / "w/dist/a.luau").is_symlink())
+        self.assertTrue((self.directory / "w/one.luau").is_symlink())
+        self.assertIn(b"print(5)", self.bytes_of("w/other.txt")[0])
+        self.assertIn(b"print(7)", self.bytes_of("w/named.txt")[0])
+        self.assertEqual(self.lune("w/elsewhere/b").stdout, "6\n")
 
-    def test_build_takes_an_output_with_directories_of_its_own(self):
-        self.put("sub/main.taro", "(print 5)\n")
-        # Inside the source, however its path is spelled, and a link that leads to no source.
-        for out in ["dist", "dist", str(self.directory / "dist")]:
-            self.assertEqual(self.taro("build", ".", "-o", out).returncode, 0)
-        self.put("src/sub/main.taro", "(print 5)\n")
-        (self.directory / "elsewhere").mkdir()
-        self.link(os.symlink, "../elsewhere", "out/sub", directory=True)
-        self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
-        self.assertEqual(self.lune("out/sub/main").stdout, "5\n")
+    def test_build_again(self):
+        self.put("src/main.taro", "(print 5)\n")
+        self.put("src/helper.luau", "return 1\n")
+        self.put("src/sub/other.taro", "(print 1)\n")
+        # Beside the source, and inside it, however its path is spelled.
+        for out in ["dist", "src/dist", str(self.directory / "src/built")]:
+            with self.subTest(out=out):
+                for number in [5, 6, 6]:
+                    self.put("src/main.taro", f"(print {number})\n")
+                    result = self.taro("build", "src", "-o", out)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.lune(Path(out, "main").as_posix()).stdout, f"{number}\n")
+
+    def test_build_into_a_copy_of_the_source_with_its_times(self):
+        self.put("src/main.taro", "(print (require :./helper))\n")
+        self.put("src/helper.luau", "return 1\n")
+        self.put("src/sub/deep.luau", "return 2\n")
+        shutil.copytree(self.directory / "src", self.directory / "dist")
+        before = self.tree("src")
+        for _ in range(2):
+            result = self.taro("build", "src", "-o", "dist")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.tree("src"), before)
+        self.assertEqual(self.lune("dist/main").stdout, "1\n")
+
+    def test_build_again_beside_links_that_lead_back(self):
+        self.put("src/main.taro", "(print 5)\n")
+        links = [("src/.cache", ".cache"), ("src/.up", ".."), ("src/.root", str(self.directory))]
+        for name, target in links:
+            try:
+                os.symlink(os.path.normpath(target), self.directory / name, target_is_directory=True)
+            except OSError as problem:
+                self.skipTest(f"the system refuses to make a link: {problem}")
+        locked = self.directory / "src/.locked"
+        locked.mkdir()
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        for number in [5, 6]:
+            self.put("src/main.taro", f"(print {number})\n")
+            result = self.taro("build", "src", "-o", "dist")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.lune("dist/main").stdout, f"{number}\n")
 
     def test_build_into_the_input_keeps_its_luau_files(self):
         self.put("shared.luau", "return 1\n")

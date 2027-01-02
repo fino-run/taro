@@ -230,10 +230,9 @@ that the `link` header of the one before has for it."
                                    (if kind (.. "\r\ncontent-type: " kind) ""))
                          :content (if file? item.content json? (json.text item) (text-of item))})
     nil)
-  (local names: [string] (icollect [name _ (pairs value)] (tostring name)))
-  (table.sort names)
-  (each [_ name (ipairs names)]
-    (local item (. value name))
+  (each [_ field (ipairs (by-key value))]
+    (local name field.key)
+    (local item field.item)
     (local declared (or (. (:: (or endpoint.types {}) {[string] string}) name) ""))
     ; An array is a part for each item, but one part where the type is JSON. Files are never in JSON.
     (if (and (string.find declared "json" 1 true) (not (takes-file name))) (add name item)

@@ -1,4 +1,4 @@
-; The query and the form that @taro/api writes, with a request that sends nothing.
+; The query and the forms that @taro/api writes, with a request that sends nothing.
 (import-macros {: deftest : testing : assert-eq} :@taro/test)
 (local net (require :@lune/net))
 (local api (require :@taro/api))
@@ -37,6 +37,16 @@
   (testing "the fields of the body itself"
     (assert-eq "5=five&b=c" (form {:body {5 "five" :b "c"}} true))
     (assert-eq "2=x" (form {:body {1 nil 2 "x"}} true))))
+
+; The names of the parts of a multipart body, each with what is in it.
+(fn parts [args: any] -> [string]
+  (local sent (request-of {:name "post" :method "POST" :path "/" :body "multipart" :whole true} args))
+  (icollect [name content (string.gmatch sent.body "name=\"([^\"]*)\"\r\n\r\n([^\r]*)\r\n")]
+    (.. (tostring name) "=" (tostring content))))
+
+(deftest number-keys-in-a-multipart-body
+  (assert-eq ["5=five" "b=c"] (parts {:body {5 "five" :b "c"}}))
+  (assert-eq ["2=x"] (parts {:body {1 nil 2 "x"}})))
 
 (deftest what-does-not-change
   (assert-eq "a=x&a=y" (query {:a ["x" "y"]}))

@@ -804,6 +804,14 @@ for line in sys.stdin:
             config = self.directory / "out/.luaurc"
             config.write_bytes(self.BOM.encode() + config.read_bytes())
 
+    def test_build_replaces_its_old_luaurc_with_crlf(self):
+        self.files({"src/main.taro": "(local s (require :@taro/schema))\n(print 1)\n",
+                    # As Taro 0.2.0 wrote it, without a first line that says so.
+                    "out/.luaurc": '{"aliases": {"taro": "./.taro"}}\r\n'})
+        result = self.taro("build", "src", "-o", "out")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lune("out/main").stdout, "1\n")
+
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})
         result = self.taro("check", "--unsaved", "main.taro", input=json.dumps({"new.taro": "1\n"}))

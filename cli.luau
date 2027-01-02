@@ -2066,7 +2066,7 @@ if command == "build" then
 			local target = join(directory, ".luaurc")
 			local path = join(out, target)
 			local aliases = configs[directory]
-			local text = if fs.isFile(path) then Reader.unmarked(fs.readFile(path)) else nil
+			local text = if fs.isFile(path) then asWritten(fs.readFile(path)) else nil
 			-- Taro 0.2.0 wrote this file without the first line.
 			local written = text and (text:sub(1, #configMark) == configMark or text == '{"aliases": {"taro": "./.taro"}}\n')
 			if aliases and text and not written then

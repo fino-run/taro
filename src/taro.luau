@@ -158,6 +158,9 @@ local declaredKey = "(declared result)"
 -- type; its target is the statement that the compiler writes where it adds the result, and its
 -- declared type is "()" for the empty pack.
 local addedKey = "(added result)"
+-- Present while compiling the body of a function whose declared result list a call that never
+-- returns does not fit: Luau takes it as one value, so it is a statement there (#332).
+local refusesNeverKey = "(refuses never)"
 
 local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
@@ -442,6 +445,24 @@ local function addedReturn(declared: Node?): string?
 		return nil
 	end
 	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
+end
+
+-- Whether a declared result is (values), or a pack with a generic pack or two or more types that
+-- are not variadic. One type, also before or as a variadic one, takes a value of type never.
+local function refusesNever(declared: Node?): boolean
+	if not declared or not isForm(declared, "values") then
+		return false
+	end
+	local fixed = 0
+	for i = 2, #declared.items do
+		local item = declared.items[i]
+		if Types.packName(item) then
+			return true
+		elseif not (item.kind == "symbol" and item.value:sub(1, 3) == "...") then
+			fixed += 1
+		end
+	end
+	return fixed > 1 or #declared.items == 1
 end
 
 -- A when or an if, with each threading form that is the value of a branch replaced by what it
@@ -1775,6 +1796,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local declared = if token(items[index + 1], "->") then items[index + 2] else nil
 		local added = addedReturn(declared)
 		local empty = declared and added == "return" and #declared.items == 1
+		scope[refusesNeverKey] = if refusesNever(declared) then inLoop else nil
 		scope[addedKey] = if added then { target = added, mutable = false, declared = if empty then "()" else nil } else nil
 		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
 		if added == "return" then
@@ -2823,7 +2845,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, "if expects a condition and a value")
 		end
 		-- One return keeps Luau's inferred result type a union such as number?.
-		if tail ~= false and not multiTail(tail) and simple(node) and not (tail == true and spreads(node, threaded)) then
+		if tail ~= false and not multiTail(tail) and simple(node) and not (tail == true and (spreads(node, threaded)
+			or env[refusesNeverKey] and alwaysExits(unthreaded(node, threaded), env))) then
 			if tail == true then
 				noteTail(node, env)
 			end
@@ -4339,7 +4362,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			if added.target == "return" and added.declared ~= "()"
 				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) and not spreads(node, threaded) then
 				for i = 3, #node.items do
-					if i % 2 == 1 or i == #node.items then
+					if (i % 2 == 1 or i == #node.items)
+						and not (env[refusesNeverKey] and alwaysExits(node.items[i], env)) then
 						copy.items[i] = oneValue(node.items[i])
 					end
 				end
@@ -4524,7 +4548,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)
 			return if values == "" then "return" else "return " .. values
-		elseif tail == true and someExit and exits(node, env) then
+		elseif tail == true and (someExit or env[refusesNeverKey]) and exits(node, env) then
 			-- Luau knows that a block that ends in a call of error does not return, but not one of
 			-- process.exit.
 			return statementText(call(node, env)) .. (if op == "error" then "" else '\nerror("process.exit returned")')

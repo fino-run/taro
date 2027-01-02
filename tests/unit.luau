@@ -1790,4 +1790,38 @@ do
 	reports("(macro m [] 1) (local x (foo)) (bar)", { "1:26: unknown name foo", "1:33: unknown name bar" }, { repl = session })
 	assert(next(session.bindings) == nil and next(session.macros) == nil)
 end
+-- A call that never returns is a statement where a value of type never does not fit the declared
+-- results, and only there (#332)
+local function ending(result: string, form: string): string
+	local source = ("(fn f<T...> [x ...: T...] %s %s) f"):format(result, form)
+	return taro.compile(source, "case.taro", { requires = { process = "@lune/process" } })
+end
+local exiting = {
+	'(error "x")', "(process.exit 1)", '(-> "x" error)', '(if x (error "a") (error "b"))',
+	'(if x (-> "a" error) (->> "b" error))', '(if x (do (error "a")) (let [y "b"] (error y)))',
+}
+for _, result in {
+	"-> (values)", "-> (values number number)", "-> (values number? string?)",
+	"-> (values number number ...number)", "-> (values T...)", "-> (values number T...)",
+} do
+	for _, form in exiting do
+		local code = ending(result, form)
+		assert(not code:find("return error", 1, true) and not code:find("return process", 1, true)
+			and not code:find("return (if", 1, true), result .. " " .. form .. ": " .. code)
+	end
+end
+for _, result in {
+	"", "-> number", "-> number?", "-> (values number)", "-> (values ...number)", "-> (values number ...number)",
+} do
+	assert(ending(result, '(error "x")'):find('return error("x")', 1, true), result)
+	assert(ending(result, '(if x (error "a") (error "b"))'):find("return (if x", 1, true), result)
+end
+-- A local or a parameter with one of the names is a function like any other
+for _, source in {
+	'(fn f [error] -> (values) (error "x")) f', '(local error print) (fn f [] -> (values number number) (error "x")) f',
+} do
+	-- The name is encoded in the output.
+	assert(taro.compile(source, "case.taro"):find('return __taro_%x+%("x"%)'), source)
+end
+
 print("Taro tests passed")

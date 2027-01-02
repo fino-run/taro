@@ -1111,6 +1111,52 @@ class CodegenTests(unittest.TestCase):
                 use = "\n(print f)\n" if "(fn f" in program else ""
                 self.assertEqual(self.check_lines(self.CASE_TYPES + program + use), (1, expected))
 
+    def test_functions_with_several_results_that_end_in_error(self):
+        # check accepts them (#332), and they raise and exit as before.
+        program = """
+(fn none [] -> (values) (error "none" 0))
+(fn two [x: number] -> (values number string) (if (> x 0) (values x "a") (error "two" 0)))
+(fn forms [x: number] -> (values number number)
+  (if (= x 1) (error "a" 0) (= x 2) (-> "b" error) (error "c" 0)))
+(fn cases [x: number] -> (values number number)
+  (case x 1 (values 1 2) 2 (do (print x) (error "d" 0)) _ (let [m "e"] (error m 0))))
+(fn clauses [x: number] -> (values number number) (match x 1 (error "f" 0) _ (error "g" 0)))
+(fn threads [x: string?] -> (values) (-?> x error))
+(fn spread [x: number] -> (values number string) (if (> x 0) (values (two x)) (error "h" 0)))
+(fn nested [] -> (values number number)
+  (local g (fn [y: string] -> number (error y 0)))
+  (local h #(error $1 0))
+  (print (pcall g "i"))
+  (print (pcall h "j"))
+  (error "k" 0))
+(fn generic<T...> [...: T...] -> (values T...) (error "l" 0))
+(fn quit [] -> (values) (process.exit 4))
+(fn stop [x: number] -> (values number number) (if (> x 0) (values x x) (process.exit 3)))
+(print (pcall none))
+(print (pcall two 0))
+(print (pcall forms 1))
+(print (pcall forms 2))
+(print (pcall cases 2))
+(print (pcall clauses 1))
+(print (pcall threads "m"))
+(print (select :# (threads nil)))
+(print (pcall spread 0))
+(print (pcall nested))
+(print (pcall generic 1))
+(print quit)
+(print (stop 1))
+(stop 0)
+(print "not reached")
+"""
+        # check runs luau-analyze, which would also report a function without a last return.
+        self.assertEqual(self.check_lines(program), (0, []))
+        result = run("lune", "run", "cli.luau", self.directory / "main.taro", check=False)
+        self.assertEqual(result.returncode, 3)
+        words = result.stdout.split()
+        self.assertEqual(words[-2:], ["1", "1"])
+        for message in ["none", "two", "a", "d", "f", "h", "i", "j", "k", "l", "m"]:
+            self.assertIn(message, words)
+
     def test_case_with_an_optional_declared_pack(self):
         target = self.compile("""
             (fn one [x: number] -> (values number?) (case x 1 2))

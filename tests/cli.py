@@ -389,16 +389,21 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.lune("main").stdout, "5\n")
 
-    def test_build_into_a_directory_that_looks_like_the_input(self):
-        self.put("src/main.taro", "(print 5)\n")
+    def test_build_into_a_copy_of_the_input(self):
+        self.put("src/main.taro", "(print (require :./sub/helper))\n")
+        self.put("src/sub/helper.luau", "return 1\n")
         shutil.copytree(self.directory / "src", self.directory / "dist")
-        # The same names and the same time, as an archive or a copy that keeps times leaves them.
-        for name in ["src", "dist"]:
+        # A copy keeps its times, and another time tells it from the input for certain.
+        for name in ["dist", "dist/sub"]:
             os.utime(self.directory / name, (1_000_000_000, 1_000_000_000))
-        result = self.taro("build", "src", "-o", "dist")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sorted(self.tree("dist")), ["main.luau", "main.taro"])
-        self.assertEqual(self.lune("dist/main").stdout, "5\n")
+        for number in [1, 2]:
+            self.put("src/sub/helper.luau", f"return {number}\n")
+            before = self.tree("src")
+            result = self.taro("build", "src", "-o", "dist")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.tree("src"), before)
+            self.assertEqual(self.bytes_of("dist/sub/helper.luau"), [f"return {number}\n".encode()])
+            self.assertEqual(self.lune("dist/main").stdout, f"{number}\n")
 
     def test_build_and_print_write_to_a_device_and_a_pipe(self):
         if os.name != "nt" and os.geteuid() == 0:

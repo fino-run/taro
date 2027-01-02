@@ -1727,28 +1727,16 @@ local function sameFile(first: string, second: string): boolean
 	return fileName(first) == fileName(second) and noted(directories, parent(second)) ~= nil
 end
 
--- Whether two paths name one directory. Two different paths can look the same: a link and what it
--- leads to, or a copy that keeps its times. For that case alone a probe, an empty file, is written:
--- it shows in both only where they are one.
+-- Whether two paths name one directory. Lune does not say which directory a path names, so two
+-- that look the same, with the same entries, modification time and creation time, are taken for
+-- one, as sameFile takes two files alike for one: a copy that keeps all three is refused too.
 local function sameDirectory(first: string, second: string): boolean
 	if Paths.absolute(first, workingDirectory) == Paths.absolute(second, workingDirectory) then
 		return true
 	end
 	local directories: {[string]: {{any}}} = {}
 	noted(directories, first, true)
-	if not noted(directories, second) then
-		return false
-	end
-	local probe = (".taro-probe-%d"):format(math.random(1, 1e9))
-	-- Where nothing can be written, they cannot be told apart.
-	if not pcall(fs.writeFile, join(second, probe), "") then
-		return true
-	end
-	local shown = fs.isFile(join(first, probe))
-	if not pcall(fs.removeFile, join(second, probe)) then
-		stdio.ewrite(("warning: cannot remove %s\n"):format(join(second, probe)))
-	end
-	return shown
+	return noted(directories, second) ~= nil
 end
 
 -- Every file below `root`, hidden ones too, but for those below the path of `out`. A directory that

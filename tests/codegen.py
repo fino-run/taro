@@ -1178,6 +1178,16 @@ class CodegenTests(unittest.TestCase):
                 self.assertEqual(self.check_lines(program), (0, []))
                 self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["false", "stop"])
 
+    def test_check_reports_a_fixed_result_missing_before_a_generic_pack(self):
+        # Every fixed type takes a nil, so an any first does not hide a number that is missing.
+        code, lines = self.check_lines("""(fn f<T...> [...: T...] -> (values any number T...) (while false (print 1)))
+(local (_ b) (f 1))
+(print (+ b 1))
+""")
+        errors = [line for line in lines if "TypeError" in line]
+        self.assertEqual((code, [line.split(":")[0] for line in errors]), (1, ["1"]), lines)
+        self.assertIn("but got 'nil'", errors[0])
+
     def test_case_with_an_optional_declared_pack(self):
         target = self.compile("""
             (fn one [x: number] -> (values number?) (case x 1 2))

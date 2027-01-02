@@ -1829,15 +1829,16 @@ for _, form in generic do
 	local packed = ending("-> (values T...)", form):gsub("%(T%.%.%.%)", "T...")
 	assert(bare == packed, form .. ":\n" .. bare .. "\n" .. packed)
 end
--- A generic pack may stand for values, so a path without them gives one nil, for check to report,
--- as a single type does
-for _, result in { "-> T...", "-> (values T...)", "-> (values number? T...)", "-> (values number number T...)" } do
+-- A generic pack may stand for values, so a path without them gives a nil for each fixed type, or
+-- one where there is none, for check to report
+for _, result in { "-> T...", "-> (values T...)", "-> (values number? T...)" } do
 	for _, form in { '(when x (error "a"))', "(when x (values ...))", "(while false (print x))", "" } do
 		local code = ending(result, form)
 		assert((code:find("return nil\n", 1, true) or code:find("else nil)", 1, true))
 			and not code:find("return nil,", 1, true) and not code:find("return\n", 1, true), result .. " " .. form .. ": " .. code)
 	end
 end
+assert(ending("-> (values any number T...)", "(while false (print x))"):find("return nil, nil\n", 1, true))
 assert(ending("-> (values T...)", "(when x (print x))"):find("return (if x then (print(x)) else nil)\n", 1, true))
 -- A local or a parameter with one of the names is a function like any other
 for _, source in {

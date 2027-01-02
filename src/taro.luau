@@ -430,7 +430,8 @@ end
 -- The statement that gives the result that the compiler adds to a function that declares
 -- `declared`: a nil for each fixed type of a pack, so none for (values). Nil for a single type,
 -- and for a pack with one fixed type, which take one nil. A generic pack may stand for values,
--- which the compiler cannot add: a pack with one takes one nil, for check to report (#332).
+-- which the compiler cannot add: without a fixed type it takes one nil too, for check to report
+-- (#332).
 local function addedReturn(declared: Node?): string?
 	if not declared or not isForm(declared, "values") then
 		return nil
@@ -445,10 +446,7 @@ local function addedReturn(declared: Node?): string?
 			table.insert(nils, "nil")
 		end
 	end
-	if generic then
-		-- With several fixed types, a call in a branch still keeps every result.
-		return if #nils > 1 then "return nil" else nil
-	elseif #nils == 1 then
+	if #nils == 1 or generic and #nils == 0 then
 		return nil
 	end
 	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")

@@ -450,9 +450,25 @@ local function attempt<T...>(f: () -> T..., cleanup: (() -> ())?): T...
 	return table.unpack(result, 2, result.n)
 end
 
--- The file of each chunk whose name is not its path: a REPL entry, or a module loaded again.
--- Code from before keeps its own chunk name, and so its own positions.
+-- The file of each chunk whose name is not its path: a REPL entry, a module loaded again, or one
+-- whose path is too long. Code from before keeps its own chunk name, and so its own positions.
 local chunkFiles: {[string]: string} = {}
+
+-- Luau cuts `[string "name"]` to 255 bytes, which leaves 244 for the name, and locateError does
+-- not know a cut one. A longer name gets a short one here, which ends as the path does: a
+-- traceback and an error in a thread show it as it is.
+local shortened = 0
+local function chunkName(name: string): string
+	if #name <= 244 then
+		return name
+	end
+	shortened += 1
+	local tail = name:sub(-200)
+	-- From a folder on, or at least from the start of a character.
+	local short = ("...%d%s"):format(shortened, tail:match("/.*$") or (tail:gsub("^[\128-\191]+", "")))
+	chunkFiles[short] = chunkFiles[name] or name
+	return short
+end
 
 -- Rewrites `[string "path"]:line:` in a runtime error to the .taro position of that line.
 local function locateError(message: string, maps: {[string]: any}): string
@@ -919,7 +935,7 @@ end
 -- .lua, so a script run through a #! line needs no extension. `chunk` names the chunk, by
 -- default as the file.
 loadFile = function(path: string, script: boolean?, chunk: string?): (...any) -> ...any
-	local name = chunk or path
+	local name = chunkName(chunk or path)
 	local code: string
 	if isTaro(path) or (script and not path:match("%.luau?$")) then
 		code, maps[name], loadedSources[name] = compile(path)
@@ -2261,7 +2277,8 @@ local edges: {Aliases.Edge} = {}
 -- where `path` passes one. The code for the type checker holds more locals than the code that runs.
 local function checkLimits(path: string, code: string, map: any)
 	local function load(text: string, positions: any)
-		loadGenerated(text, { debugName = ('=[string "%s"]'):format(path), codegenEnabled = false }, { [path] = positions })
+		local name = chunkName(path)
+		loadGenerated(text, { debugName = ('=[string "%s"]'):format(name), codegenEnabled = false }, { [name] = positions })
 	end
 	if not pcall(load, code, map) then
 		load(compile(path))

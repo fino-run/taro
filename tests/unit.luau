@@ -732,6 +732,13 @@ gives("(local (a b) (accumulate [(a b) (values 1 2) _ v (ipairs [1 2])] (values 
 gives("(local (a b c) (accumulate [(a b c) (values 1 2 3) _ _v (ipairs [1 2])] (values b (-?> a pair)))) (values a b c)",
 	"1 2 2")
 
+-- One name takes no temporary, so the numbers of the ones that follow do not move
+emits(paired .. "(local (a) (values 0 (-?> 1 pair))) a", "local __taro_tmp1\nlocal __taro_tmp2 = 1\n")
+-- The stop path of a declared result is a plain nil, for Luau to judge
+emits(paired .. "(fn g [n] -> (values number number) (values 0 (-?> n pair))) g", "return 0, nil\n")
+emits(paired .. "(fn g [n] (values 0 (-?> n pair))) g", "return 0, (nil :: any)\n")
+emits(paired .. "(fn g [n] -> (values number number) ((fn [] (values 0 (-?> n pair))))) g", "return 0, (nil :: any)\n")
+
 -- Where one value is wanted, a branch gives the first
 check(two .. "(+ 10 (if true (values (two)) 0))", 11)
 count(two .. "(local a (if true (values (two)) nil)) a", 1)

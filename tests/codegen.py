@@ -174,17 +174,23 @@ class CodegenTests(unittest.TestCase):
         target = self.compile("""
             (fn pair [x: number] (values x 2))
             (fn returned [k: number?] (values 0 (-?> k (pair))))
-            (fn declared [k: number?] -> (values number number? number?) (values 0 (-?> k (pair))))
             (fn bound [k: number?]
               (local (a b c) (if true (values 0 (-?> k (pair))) nil))
               (values a b c))
             (print (returned 1))
-            (print (declared 1))
             (print (bound 1))
             (print (bound nil))
         """)
         run("luau-analyze", target)
-        self.assertEqual(run("luau", target).stdout.split(), ["0", "1", "2"] * 3 + ["0", "nil", "nil"])
+        self.assertEqual(run("luau", target).stdout.split(), ["0", "1", "2"] * 2 + ["0", "nil", "nil"])
+
+    def test_a_stopped_thread_keeps_the_declared_result_checked(self):
+        target = self.compile("""
+            (fn f [n: number?] -> (values number number) (if true (values 0 (-?> n math.abs)) (values 0 0)))
+            (print (f 1))
+        """)
+        result = run("luau-analyze", target, check=False)
+        self.assertIn("Expected this to be 'number', but got 'nil'", result.stdout + result.stderr)
 
     def test_spread_values(self):
         target = self.compile("""

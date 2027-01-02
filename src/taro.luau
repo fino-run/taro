@@ -152,6 +152,8 @@ local anyKey = "(any)"
 local strictResultKey = "(strict result)"
 -- Present while compiling the body of a function, unless its declared result type is nil or empty.
 local resultKey = "(result)"
+-- Present while compiling the body of a function that declares its result.
+local declaredKey = "(declared result)"
 
 local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
@@ -1533,6 +1535,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		scope[loopKey] = nil
 		scope[strictResultKey] = nil
 		scope[resultKey] = inLoop
+		scope[declaredKey] = nil
 		local outerDoubted, outerCompared = doubted, compared
 		if check then
 			doubted = table.clone(doubted)
@@ -1589,6 +1592,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local text = typed(items, start + 1, true)
 			resultType = ": " .. text
+			scope[declaredKey] = inLoop
 			-- A case that matches nothing returns nil, unless the declared type rules nil out.
 			local nilable = text:match("%?$") or text == "any" or text == "unknown" or text == "nil"
 				or text:match("|%s*nil%)?$") or text:match("^%(?nil%s*|")
@@ -2526,20 +2530,23 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local buffer = hoist
 		if wanted and buffer and ((isForm(inner, "if") or isForm(inner, "when") or isThreading(inner))
 			and spreads(inner, threaded) or lastNilSafe(inner, threaded)) then
-			local names: {string} = {}
+			local count = 0
 			if type(wanted) == "number" then
-				for i = 1, wanted do
-					names[i] = temporary()
-				end
+				count = wanted
 			else
 				local i = 1
 				while i <= #wanted.items do
 					local _, _, nextIndex = bindingEntry(wanted.items, i)
-					table.insert(names, temporary())
+					count += 1
 					i = nextIndex
 				end
 			end
-			if #names > 1 then
+			-- One name takes no temporary.
+			if count > 1 then
+				local names: {string} = {}
+				for i = 1, count do
+					names[i] = temporary()
+				end
 				local targets = table.concat(names, ", ")
 				local scope = table.clone(env)
 				scope[loopKey] = nil -- as for any statement form in an expression
@@ -4006,15 +4013,16 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(lines, run(items[2]))
 			return table.concat(lines, "\n")
 		end
-		-- What the earlier operands give where a step stops the chain. A return says (nil :: any),
-		-- since Luau rejects one with nil where another has the results of the last step.
+		-- What the earlier operands give where a step stops the chain. Without a declared result, a
+		-- return says (nil :: any), since Luau rejects one with nil where another has the results of
+		-- the last step. With one, a plain nil lets Luau report a type that rules nil out.
 		local stopped: string? = nil
 		if outer then
 			local function made(kind: "list" | "symbol", value: string, parts: {Node}): Node
 				return { kind = kind, value = value, items = parts, line = node.line, column = node.column }
 			end
 			local none = made("symbol", "nil", {})
-			if tail == true then
+			if tail == true and not env[declaredKey] then
 				none = made("list", "", { made("symbol", "::", {}), none, made("symbol", "any", {}) })
 			end
 			stopped = run(none)

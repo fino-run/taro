@@ -138,18 +138,20 @@
     (assert-eq "-v=3: write -v 3 or --verbose=3" (refusal [:-v=3] spec))
     (assert-eq {:opts {:verbose "3"} :args []} (parse-args [:-v :3] spec))
     (assert-eq {:opts {:verbose "3"} :args []} (parse-args [:--verbose=3] spec)))
-  (testing "the value is the last letter's"
-    (assert-eq "-abc=3: write -ab -c 3 or -ab --c=3" (refusal [:-abc=3] {}))
-    (assert-eq {:opts {:a true :b true :c "3"} :args []} (parse-args [:-ab :-c :3]))
-    (assert-eq {:opts {:a true :b true :c "3"} :args []} (parse-args [:-ab :--c=3]))
-    (assert-eq "-ac3: write -a -c 3 or -a --c=3" (refusal [:-ac3] {}))
-    (assert-eq {:opts {:a true :c "3"} :args []} (parse-args [:-a :-c :3])))
+  (testing "the value is the last letter's, and only that option is named"
+    (local more ": a group of short options holds only letters; write ")
+    (assert-eq (.. "-abc=3" more "-c 3 or --c=3 for c") (refusal [:-abc=3] {}))
+    (assert-eq (.. "-ac3" more "-c 3 or --c=3 for c") (refusal [:-ac3] {}))
+    (assert-eq (.. "-ac=3" more "-c 3 or --c=3 for c") (refusal [:-ac=3] (:: {:coerce {:a :number}} any)))
+    (assert-eq {:opts {:c "3"} :args []} (parse-args [:-c :3]))
+    (assert-eq {:opts {:c "3"} :args []} (parse-args [:--c=3])))
   (testing "a flag takes no next argument"
     (local spec (:: {:alias {:v :verbose} :flags [:verbose]} any))
     (assert-eq "-v=false: write --verbose=false" (refusal [:-v=false] spec))
     (assert-eq "-v=3: write --verbose=true or --verbose=false" (refusal [:-v=3] spec))
-    (assert-eq "-xv=true: write -x --verbose=true" (refusal [:-xv=true] spec))
-    (assert-eq {:opts {:x true :verbose true} :args []} (parse-args [:-x :--verbose=true] spec))
+    (assert-eq "-xv=true: a group of short options holds only letters; write --verbose=true for v"
+               (refusal [:-xv=true] spec))
+    (assert-eq {:opts {:verbose true} :args []} (parse-args [:--verbose=true] spec))
     (local counted (:: {:alias {:c :count} :flags [:count] :coerce {:count :number}} any))
     (assert-eq "-c3: write --count=3" (refusal [:-c3] counted))
     (assert-eq {:opts {:count 3} :args []} (parse-args [:--count=3] counted)))
@@ -160,7 +162,13 @@
     (assert-eq {:opts {:o ""} :args []} (parse-args [:--o=]))
     (assert-eq "-n-5: write -n -5 or --n=-5" (refusal [:-n-5] {}))
     (assert-eq {:opts {:n "-5"} :args []} (parse-args [:-n :-5]))
-    (assert-eq "-m=a b: write -m \"a b\" or --m=\"a b\"" (refusal ["-m=a b"] {})))
+    (assert-eq "-o=-x y: write --o=VALUE" (refusal ["-o=-x y"] {})))
+  (testing "a value that a shell would not take as it is"
+    (each [_ value (ipairs ["a b" "a\"b" "$x" "a;b" "*" "=3" "~a" "é"])]
+      (local arg (.. "-m=" (tostring value)))
+      (assert-eq (.. arg ": write -m VALUE or --m=VALUE") (refusal [arg] {})))
+    (local plain "aZ09_./:,+-@%")
+    (assert-eq (.. "-m=" plain ": write -m " plain " or --m=" plain) (refusal [(.. "-m=" plain)] {})))
   (testing "without a letter first"
     (assert-eq "-=x: a group of short options holds only letters" (refusal [:-=x] {}))
     (assert-eq "-?a: a group of short options holds only letters" (refusal [:-?a] {})))

@@ -406,7 +406,7 @@ Any other file starts without the shell, as `process.exec` starts it, so on Linu
 
 A value that starts with `-` followed by a digit, such as `-5`, is a value, not an option. `:coerce` maps an option to `"number"` to convert its value, raising an error such as `--count expects a number, got many` for a value that is not one, and `--count expects a number, got no value` for an option without a value. An option that is also in `:flags` needs no value: `--count` is then `true`, `--count=3` is 3, and `--count=true` is an error, since it is not a number. `--no-count` is `false` either way. A later option of the same name replaces an earlier one.
 
-A group of short options holds only letters. The error for another character after a letter says what to write, with the name that `:alias` gives that letter: with `{:alias {:v :verbose}}`, `-v=3` gives `-v=3: write -v 3 or --verbose=3`. For a name in `:flags` it gives only the `--name=` form.
+A group of short options holds only letters. The error for another character after a letter says what to write for the option of the last letter before it, with the name that `:alias` gives that letter: with `{:alias {:v :verbose}}`, `-v=3` gives `-v=3: write -v 3 or --verbose=3`. For a name in `:flags` it gives only the `--name=` form. A value with any character but letters, digits and `_ . / : , + - @ %` shows as `VALUE`.
 
 ### Tasks
 

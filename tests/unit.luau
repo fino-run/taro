@@ -810,6 +810,31 @@ do
 	rejects("(print (+ (values (values 1 2)) 1))", "values with other than one value")
 end
 
+-- A branch with an empty nested values is lowered as the same values without it (#341)
+do
+	local pair = "(fn pair [] (values 1 2)) "
+	for _, value in { "(values 3)", "(values 3 (values))", "(values 3 (values (values)))", "(values (values 3 (values)))" } do
+		check(pair .. "(fn f [q] (if q " .. value .. " (pair))) (select :# (f false))", 1)
+		check(pair .. "(fn f [q] (when q " .. value .. ")) (select :# (f true))", 1)
+		check(pair .. "(local (a b) (if false " .. value .. " (pair))) (.. a (tostring b))", "1nil")
+	end
+	-- What macroexpand and macrodebug show keeps the values as written.
+	local shown = "(macro shown [f] (view (macroexpand f))) "
+	check(shown .. "(shown (print 1 (values 2 (values 3))))", "(print 1 (values 2 (values 3)))")
+	check("(macrodebug (print 1 (values 2 (values))) true)", "(print 1 (values 2 (values)))")
+	check("(macro same [f] (macroexpand f)) (select :# (same (values 3 (values))))", 1)
+end
+
+-- The operand before an empty last one gives one value, also a call or "..." (#341)
+do
+	local pair = "(fn pair [] (values 1 2)) "
+	for _, empty in { "(values)", "(values (values))", "(pick-values 0 (pair))" } do
+		check(pair .. "(fn n [...] (select :# ... " .. empty .. ")) (+ (n 7 8) (* 10 (n 7 8 9)))", 11)
+		check(pair .. "(select :# (pair) " .. empty .. ")", 1)
+		check(pair .. "(# [(pair) " .. empty .. "])", 1)
+	end
+end
+
 -- break and continue in a value inside a loop say what to change (#342)
 for _, word in { "break", "continue" } do
 	local leave = "(" .. word .. ")"

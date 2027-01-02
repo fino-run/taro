@@ -461,6 +461,10 @@ class CodegenTests(unittest.TestCase):
             (var a: number? 0)
             (var b: number? 0)
             (set (a b) (if (> (math.random) 2) (values 1 (values)) (values 2 3)))
+            (fn pair [] -> (values number number) (values 1 2))
+            ;; An empty nested values does not make the other branch give both of its values.
+            (fn one [q: boolean] -> number (if q (values 3 (values)) (pair)))
+            (print (select :# (one false)))
             (print (three))
             (print (packed three))
             (print (pick true))
@@ -469,7 +473,7 @@ class CodegenTests(unittest.TestCase):
         """)
         run("luau-analyze", target)
         self.assertEqual(run("luau", "--codegen", target.name, cwd=target.parent).stdout,
-                         "0\t1\t2\n0\t0\t1\t2\n0\t1\t2\n3\t4\t5\n2\t3\n")
+                         "1\n0\t1\t2\n0\t0\t1\t2\n0\t1\t2\n3\t4\t5\n2\t3\n")
 
     def test_hash_functions(self):
         # A typed slot gives a hash function's arguments their types (#38).

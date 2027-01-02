@@ -303,6 +303,14 @@ function deepSimple(node: Node): boolean
 	return true
 end
 
+-- (pick-values 1 node)
+local function onlyFirst(node: Node): Node
+	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
+		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
+	end
+	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), node })
+end
+
 -- `node` kept to one value where it can give more as a statement: a call or "...". Any other
 -- form is given back.
 local function oneValue(node: Node): Node
@@ -316,12 +324,16 @@ local function oneValue(node: Node): Node
 	elseif not isCall(node) then
 		return node
 	end
-	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), kept })
+	return onlyFirst(kept)
 end
 
+local spreads: (Node, (Node) -> Node) -> boolean
+local givesSeveral: (Node, (Node) -> Node) -> boolean
+
 -- (values a (values b c)) is (values a b c): as the last item, (values ...) gives all its values,
--- also where -> or ->> ends in it. An operand before an empty one still gives one value. Any other
--- form is given back. `expand` gives the form that a threading form stands for.
+-- also where -> or ->> ends in it. An operand before an empty one still gives one value, so that
+-- (values x (values)) is (values x). Any other form is given back. `expand` gives the form that
+-- a threading form stands for.
 local function flattened(node: Node, expand: (Node) -> Node): Node
 	if not isForm(node, "values") then
 		return node
@@ -343,20 +355,27 @@ local function flattened(node: Node, expand: (Node) -> Node): Node
 			table.move(last.items, 2, #last.items, #joined + 1, joined)
 			continue
 		end
-		if #joined > 1 then
-			local before = joined[#joined]
-			while (isForm(before, "->") or isForm(before, "->>")) and #before.items > 1 do
-				before = expand(before)
-			end
-			local kept = oneValue(before)
-			if kept ~= before then
-				joined[#joined] = kept
-			else
-				-- Any other form is not written as the last of the values, which could give more.
-				table.insert(joined, last)
-			end
+		if #joined == 1 then
+			break
 		end
-		break
+		-- What the operand before the empty one stands for.
+		local before = joined[#joined]
+		while (isForm(before, "->") or isForm(before, "->>")) and #before.items > 1
+			or isForm(before, "values") and #before.items == 2 do
+			before = if isForm(before, "values") then before.items[2] else expand(before)
+		end
+		local kept = oneValue(before)
+		if kept ~= before then
+			joined[#joined] = kept
+			break
+		elseif isForm(before, "pick-values") or not spreads(before, expand) and givesSeveral(before, expand) then
+			joined[#joined] = onlyFirst(before)
+			break
+		elseif spreads(before, expand) then
+			-- As an operand that is not last it is an error, which the empty one keeps it.
+			table.insert(joined, last)
+			break
+		end
 	end
 	if not items then
 		return node
@@ -369,7 +388,7 @@ end
 -- Whether `node`, as the one operand of values, can give other than one value: a call, "...", or
 -- a form that gives several.
 -- `expand` gives the form that a threading form stands for, which is judged in its place.
-local function givesSeveral(node: Node, expand: (Node) -> Node): boolean
+function givesSeveral(node: Node, expand: (Node) -> Node): boolean
 	if node.kind == "symbol" then
 		return node.value == "..."
 	elseif isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>") then
@@ -393,7 +412,7 @@ end
 -- Whether a branch of `node` gives several values with values or pick-values, so that one Luau
 -- if expression or one temporary would drop all but the first. A call alone in a branch is one
 -- value. `expand` gives the form that a threading form stands for.
-local function spreads(node: Node, expand: (Node) -> Node): boolean
+function spreads(node: Node, expand: (Node) -> Node): boolean
 	local items = node.items
 	if isThreading(node) then
 		return #items > 1 and spreads(if #items == 2 then items[2] else expand(node), expand)
@@ -1474,9 +1493,14 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end
 			end
 		end
-		-- A last node that gives no values, such as (values), leaves nothing to write.
+		-- A last node that gives no values, such as (values), leaves nothing to write. The one
+		-- before it still gives one value, also where it is a call or "...".
 		if results[#results] == "" then
 			table.remove(results)
+			local last = results[#results]
+			if last and (last:sub(-1) == ")" or last:sub(-3) == "...") then
+				results[#results] = "(" .. last .. ")"
+			end
 		end
 		return results
 	end
@@ -5213,6 +5237,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local function invoke(node: Node, macro: Macro, depth: number): Node
 		local name = node.items[1].value
 		local previousSite, previousFile, previousExpand = state.site, state.file, state.expand
+		local previousShowing = state.showing
+		state.showing = false
 		state.site, state.file = node, path
 		state.expand = function(form: any): Node
 			local ok, result = pcall(completed, form, node, "macro " .. name .. " gave macroexpand")
@@ -5223,7 +5249,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				local raised: Macros.CompileError = { taro = tostring(result) }
 				error(raised, 0)
 			end
-			return expandForm(result, depth + 1)
+			state.showing = true
+			local shown = expandForm(result, depth + 1)
+			state.showing = previousShowing
+			return shown
 		end
 		local before = if recovery then #recovery.problems else 0
 		if recovery then
@@ -5231,6 +5260,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local result = table.pack(pcall(macro, table.unpack(node.items, 2)))
 		state.site, state.file, state.expand = previousSite, previousFile, previousExpand
+		state.showing = previousShowing
 		if not result[1] then
 			local err: any = result[2]
 			if recovery and (err == Recover.reported or #recovery.problems > before or Recover.damaged(node)) then
@@ -5495,7 +5525,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local text = table.clone(node)
 			text.kind = "string"
+			local showing = state.showing
+			state.showing = true
 			text.value = Macros.view(expandForm(node.items[2], depth + 1))
+			state.showing = showing
 			text.items = {}
 			if flag and flag.value ~= "true" then
 				local print = table.clone(node)
@@ -5519,8 +5552,17 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		elseif #node.items > 0 then
 			local copy = table.clone(node)
 			copy.items = {}
+			local threading = isThreading(node)
 			for i, item in node.items do
-				copy.items[i] = expandForm(item, depth + 1)
+				local expanded = expandForm(item, depth + 1)
+				-- What is judged and compiled then sees (values 3) for (values 3 (values)). A step of
+				-- a thread stays, since the thread adds an operand to it, and so does a result type.
+				local before = node.items[i - 1]
+				local result = not threading and before ~= nil and before.kind == "symbol" and before.value == "->"
+				if not state.showing and not (threading and i >= 3) and not result then
+					expanded = flattened(expanded, threaded)
+				end
+				copy.items[i] = expanded
 			end
 			return copy
 		end

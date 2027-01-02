@@ -538,9 +538,13 @@ which it is nil."
 (fn merge<A,B,C,D,E> [a: A? b: B? c: C? d: D? ...: E] -> (of Rest (of Merge (of Merge (of Merge A B) C) D) E)
   "A table with the entries of each table given. A later table's value for a key wins."
   (local result: any {})
-  (each [_ t (ipairs [a b c d ...])]
-    (each [key value (pairs (:: t any))]
-      (tset result key value)))
+  ; By count, because ipairs would stop at the first nil argument.
+  (local given: any (table.pack a b c d ...))
+  (for [i 1 given.n]
+    (local t: any (. given i))
+    (when (~= nil t)
+      (each [key value (pairs t)]
+        (tset result key value))))
   result)
 
 (fn get-in<T,P,D> [t: T path: (path P) default: D?] -> (of GetOr T P D)

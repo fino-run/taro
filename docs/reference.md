@@ -55,6 +55,8 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro guide` | Print [Taro on one page](guide.md), for a coding agent or a person, with links to this reference for the same version |
 | `taro --version` | Print the version |
 
+`build` and `-c` do not write an output that is the input file, and for one file, not one whose name ends in `.taro`. They write nothing and report an error where the output would change a file of the source, also one reached through a link. For a directory, that is every file in it and each file that the build reads. For one file, it is only what the build reads, so a `.luau` module that the input requires, or a module that only another module requires, can be written over.
+
 A command name wins over a file of the same name: `taro test` runs the tests, while `taro ./test` runs a file named `test`. The file to run is compiled as Taro whatever its extension, unless it ends in `.luau` or `.lua`. Each command except `fmt`, `new`, `guide` and `--version` takes `--native`, before the file. `test` also takes `--match text`, which runs only the tests whose names contain `text`. Errors and diagnostics go to stderr.
 
 A file can start with a `#!` line, which the compiler and the formatter skip, so a script can run directly:
@@ -76,6 +78,16 @@ Lune's libraries `fs`, `process`, `net`, `serde`, `stdio`, `regex` and `datetime
 (each [_ name (ipairs (fs.readDir "."))]
   (print name))
 (print (serde.encode :json {:args process.args}))
+```
+
+Lune's `task` library does need `(require :@lune/task)`. In `tasks.taro`, where `task` defines a task, bind it to another name, such as `threads`. Do not stop a thread that waits with `task.cancel`: Lune 0.10 may then never exit. Let the thread end by itself, with a variable that it checks. `(process.exit)` ends a program in which threads still wait.
+
+```clojure
+(local task (require :@lune/task))
+(var stop false)
+(task.spawn (fn [] (while (not stop) (print "tick") (task.wait 0.1)) nil))
+(task.wait 0.35)
+(set stop true)
 ```
 
 A JSON `null` is read as `nil`, and Lune's `serde` has no value that stands for it:
@@ -749,7 +761,7 @@ The module holds the address and not the headers, so a program gives them:
 | `:env`, `:cwd` | For a command: environment variables to add, and the directory to start the server in |
 | `:url` | For an address: the one to use in place of that in the module |
 | `:headers` | For an address: headers to send with each request, such as `authorization` |
-| `:timeout` | Seconds to wait for each answer, 60 unless given |
+| `:timeout` | Seconds to wait for each answer, 60 unless given. A server at an address that sends nothing once the timeout has passed keeps the program running until it closes the connection. So does an `https://` server until its answer is complete, and a process that a stdio server started and that holds the server's error output. `(process.exit)` ends the program |
 
 Run `taro add mcp src/files.taro` again, without the command, when the server has changed. It asks the same server, writes the module again and shows what differs:
 

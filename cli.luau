@@ -1464,6 +1464,49 @@ if command == "eval" or command == "stdin" then
 	return
 end
 
+-- How long a test may stand in a coroutine.yield of its own before the run says where.
+local stuckAfter = 2
+
+-- Runs `work` for a test in a thread of its own, and gives what pcall gives of it. While the thread
+-- stands in its own coroutine.yield, another raises an error, once: Lune prints it, and its exit code
+-- is 1 where the run ends there. A thread that is resumed goes on.
+local function watched(what: string, work: (...any) -> ...any, ...: any): (boolean, ...any)
+	local here, waits = coroutine.running(), false
+	local results: any = nil
+	local thread = task.spawn(function(...: any)
+		results = table.pack(pcall(work, ...))
+		if waits then
+			task.spawn(here)
+		end
+	end, ...)
+	if not results then
+		waits = true
+		task.spawn(function()
+			local since: number? = nil
+			while not results and coroutine.status(thread) ~= "dead" do
+				local yields = coroutine.status(thread) == "suspended" and debug.info(thread, 0, "f") == coroutine.yield
+				local source: any, line: any = nil, nil
+				if yields then
+					source, line = debug.info(thread, 1, "sl")
+				end
+				-- Not a call of Lune, which has this mark, nor a wait of a library of Taro, which has a timer.
+				if not source or source == "__mlua_async_poll" or source:find('^%[string "@taro/') then
+					since = nil
+				elseif not since then
+					since = os.clock()
+				elseif os.clock() - since >= stuckAfter then
+					task.spawn(error, locateError(("%s:%d: %s waits in coroutine.yield. Where nothing resumes it, the run ends here, and the tests after it do not run")
+						:format(source, line, what), maps), 0)
+					return
+				end
+				task.wait(0.05)
+			end
+		end)
+		coroutine.yield()
+	end
+	return table.unpack(results, 1, results.n)
+end
+
 if command == "test" and auto then
 	local autoTests = requireFrom("test")("@taro/auto")
 	local files = attempt(function()
@@ -1481,7 +1524,7 @@ if command == "test" and auto then
 		-- Nothing that another file did stays.
 		Trial.touched, Trial.schemas = nil, {}
 		table.clear(loaded)
-		local ok, module, cases, others = pcall(function(): (any, {Auto.Case}, {Auto.Skipped})
+		local ok, module, cases, others = watched("loading " .. file, function(): (any, {Auto.Case}, {Auto.Skipped})
 			local module = loadModule(file)
 			local cases, others = Auto.casesOf(file, fs.readFile(file), {
 				read = readModule,
@@ -1505,7 +1548,7 @@ if command == "test" and auto then
 				continue
 			end
 			local f = module[case.name]
-			local report = autoTests["test-function"](case, function(given: {any}, count: number): any
+			local reported, report = watched("a call of " .. case.name, autoTests["test-function"], case, function(given: {any}, count: number): any
 				Trial.touched, Trial.raised, Trial.left = nil, false, 5000000
 				local results = table.pack(pcall(f, table.unpack(given, 1, count)))
 				local ended = Trial.left :: number > 0
@@ -1520,6 +1563,9 @@ if command == "test" and auto then
 				local problem = results[2]
 				return { kind = if Trial.raised then "raised" else "failed", message = text(problem), results = {} }
 			end, firstSeed, 300)
+			if not reported then
+				error(report, 0)
+			end
 			if report.skipped then
 				table.insert(others, { name = case.name, reason = report.skipped })
 			else
@@ -1568,7 +1614,7 @@ if command == "test" then
 	local ran, failed, broken = 0, 0, 0
 	for _, file in files do
 		local first = #tests + 1
-		local loaded, problem = pcall(function()
+		local loaded, problem = watched("loading " .. file, function()
 			loadFile(file)()
 		end)
 		if not loaded then
@@ -1583,7 +1629,7 @@ if command == "test" then
 				continue
 			end
 			ran += 1
-			local ok, err = pcall(entry.test)
+			local ok, err = watched("the test " .. entry.name, entry.test)
 			if not ok then
 				failed += 1
 				stdio.write(("FAIL %s\n  %s\n"):format(entry.name, locateError(tostring(err), maps)))

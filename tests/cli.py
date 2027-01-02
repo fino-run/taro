@@ -545,6 +545,20 @@ class CliTests(unittest.TestCase):
             with self.subTest(mode):
                 self.assertEqual((result.returncode, result.stderr), (3, ""))
 
+    def test_process_is_read_only_as_in_lune(self):
+        for write in ['(tset process :exit (fn [_] nil))', '(rawset process :exit nil)',
+                      '(tset process :added 1)', '(tset process.args 1 "x")']:
+            for mode, result in self.modes(f'{write}\n(error "boom" 0)\n'):
+                with self.subTest(write, mode=mode):
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertIn("readonly table", result.stderr)
+        program = """(tset process.env :TARO_ADDED "1")
+(print (table.isfrozen process) (= nil (getmetatable process)) process.env.TARO_ADDED)
+"""
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assertEqual((result.returncode, result.stdout.split()), (0, ["true", "true", "1"]))
+
     def test_thread_kept_by_userdata_in_the_globals_ends_as_lune_ends_it(self):
         program = """(local proxy (newproxy true))
 (tset (getmetatable proxy) :thread (coroutine.running))

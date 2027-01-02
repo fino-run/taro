@@ -33,6 +33,8 @@ process.exit = function(code: number?)
 		error(problem, 2)
 	end
 end :: any
+-- Read-only as Lune's is: a program cannot replace the exit that this script calls.
+table.freeze(process)
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.3.0" -- x-release-please-version

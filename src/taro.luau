@@ -152,6 +152,10 @@ local anyKey = "(any)"
 local strictResultKey = "(strict result)"
 -- Present while compiling the body of a function, unless its declared result type is nil or empty.
 local resultKey = "(result)"
+-- Present while compiling the body of a function whose declared result is a pack without one fixed
+-- type; its target is the statement that the compiler writes where it adds the result, and its
+-- declared type is "()" for the empty pack.
+local addedKey = "(added result)"
 
 local escapes: {[string]: string} = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
@@ -301,6 +305,97 @@ end
 -- Wrap a statement list in a Luau block such as `while c do ... end`.
 local function block(opening: string, inner: string): string
 	return opening .. (if inner ~= "" then "\n" .. indent(inner) else "") .. "\nend"
+end
+
+-- The statement that gives the result that the compiler adds to a function that declares
+-- `declared`: a nil for each fixed type of a pack, so none for (values). Nil for a single type,
+-- and for a pack with one fixed type, which take one nil.
+local function addedReturn(declared: Node?): string?
+	if not declared or not isForm(declared, "values") then
+		return nil
+	end
+	local nils: {string} = {}
+	for i = 2, #declared.items do
+		local item = declared.items[i]
+		if not (item.kind == "symbol" and (item.value:sub(1, 3) == "..." or Types.packName(item))) then
+			table.insert(nils, "nil")
+		end
+	end
+	if #nils == 1 then
+		return nil
+	end
+	return if #nils == 0 then "return" else "return " .. table.concat(nils, ", ")
+end
+
+-- A when or an if, with each threading form that is the value of a branch replaced by what it
+-- expands to, at every level and also in a nested when or if, so that it is judged and compiled
+-- as the expansion is. `node` itself where no branch has one.
+local function unthreaded(node: Node, expand: (Node) -> Node): Node
+	while isForm(node, "->") or isForm(node, "->>") do
+		node = expand(node)
+	end
+	local isWhen = isForm(node, "when")
+	if not isWhen and not isForm(node, "if") then
+		return node
+	end
+	local items: {Node}? = nil
+	for i = 3, #node.items do
+		if i == #node.items or (not isWhen and i % 2 == 1) then
+			local branch = unthreaded(node.items[i], expand)
+			if branch ~= node.items[i] then
+				items = items or table.clone(node.items)
+				assert(items)[i] = branch
+			end
+		end
+	end
+	if not items then
+		return node
+	end
+	local copy = table.clone(node)
+	copy.items = items
+	return copy
+end
+
+-- Whether a form can yield no value as a Luau expression: a comment, a when, or an if without
+-- else or with such a form in a branch.
+local function lacksValue(node: Node): boolean
+	local items = node.items
+	if isForm(node, "when") or isForm(node, "comment") then
+		return true
+	elseif not isForm(node, "if") then
+		return false
+	elseif #items % 2 == 1 then
+		return true
+	end
+	for i = 3, #items do
+		if (i % 2 == 1 or i == #items) and lacksValue(items[i]) then
+			return true
+		end
+	end
+	return false
+end
+
+-- `node` kept to one value where it can give more as a statement: a call or "...". Any other
+-- form is given back.
+local function oneValue(node: Node): Node
+	local function made(kind: "list" | "number" | "symbol", value: string, items: {Node}): Node
+		return { kind = kind, value = value, items = items, line = node.line, column = node.column }
+	end
+	local kept = node
+	if node.kind == "symbol" and node.value == "..." then
+		-- pick-values keeps a call to one value as it is, but not "...".
+		kept = made("list", "", { made("symbol", "values", {}), node })
+	elseif not isCall(node) then
+		return node
+	end
+	return made("list", "", { made("symbol", "pick-values", {}), made("number", "1", {}), kept })
+end
+
+-- Whether a node is what case-try without catch gives back: the values that failed to match.
+local function passesThrough(node: Node): boolean
+	local first = if isForm(node, "values") then node.items[2] else node
+	return first ~= nil and first.kind == "symbol" and first.gensym == true
+		and first.value:match("^__taro_g%d+_unmatched$") ~= nil
 end
 
 -- A statement that starts with "(" would continue the previous line's expression.
@@ -827,7 +922,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		someExit = outer
 		if #lines == 0 and tail == true then
-			return "return nil"
+			local added = env[addedKey]
+			return if added then added.target else "return nil"
 		end
 		return table.concat(lines, "\n")
 	end
@@ -1559,7 +1655,19 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(prelude, reportLine(Tags.noteName, { quote(("%s %s is a parameter of its own here, not the type of %s; write %s: %s")
 				:format(reportPosition(name), name.value, parameter, parameter, name.value)) }))
 		end
+		local declared = if token(items[index + 1], "->") then items[index + 2] else nil
+		local added = addedReturn(declared)
+		local empty = declared and added == "return" and #declared.items == 1
+		scope[addedKey] = if added then { target = added, mutable = false, declared = if empty then "()" else nil } else nil
+		-- (values) does not rule out nil: a case that matches nothing gives no results.
+		if empty then
+			scope[strictResultKey] = nil
+		end
 		local inner = withPrelude(prelude, body(items, start, scope, true, check and resultType == ""))
+		if added == "return" then
+			-- The end of the function returns without it.
+			inner = if inner == "return" then "" else (inner:gsub("\nreturn$", ""))
+		end
 		inferenceNames, tailPrints, tailGives = outerNames, outerPrints, outerGives
 		doubted, compared = outerDoubted, outerCompared
 		return doc .. block(prefix .. header .. generics .. "(" .. table.concat(names, ", ") .. ")" .. resultType, stepped(inner, scope))
@@ -2601,7 +2709,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local code = chain(2, emit(items[2], env))
 		local hasElse = #items % 2 == 0
-		return if tail == true and not hasElse then code .. "\nreturn nil" else code
+		local added = env[addedKey]
+		return if tail == true and not hasElse then code .. "\n" .. (if added then added.target else "return nil") else code
 	end
 
 	type CaseBinding = { name: Node, path: string }
@@ -3377,7 +3486,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		-- The tests narrow the value, so a type taken from it is named before them.
 		local rest: string? = nil
-		if unmatched and not named and tail == true and not exhaustive and not env[strictResultKey] then
+		local added = env[addedKey]
+		if unmatched and not named and tail == true and not exhaustive and not env[strictResultKey] and not added then
 			checks += 1
 			rest = "__taro_rest" .. checks
 			table.insert(lines, "type " .. rest .. " = " .. unmatched)
@@ -3414,6 +3524,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			-- Luau does not check that clauses cover a union, so where the declared result type
 			-- rules out nil, a value that no clause matches is an error instead (#44).
 			table.insert(lines, if env[strictResultKey] then 'error("no case matched")'
+				elseif added then added.target
 				elseif named then "return " .. values[1]
 				elseif rest then "return (nil :: any) :: " .. rest
 				else "return nil")
@@ -3881,7 +3992,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		table.insert(lines, block("if " .. tested .. " ~= nil then", step(3, first)))
 		if tail == true then
-			table.insert(lines, "return nil")
+			local added = env[addedKey]
+			table.insert(lines, if added then added.target else "return nil")
 		end
 		return table.concat(lines, "\n")
 	end
@@ -3976,7 +4088,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	statement = function(node: Node, env: Env, tail: Tail): string
 		local function finish(code: string, value: string): string
 			if tail == true then
-				return code .. "\nreturn " .. value
+				local added = env[addedKey]
+				return code .. "\n" .. (if value == "nil" and added then added.target else "return " .. value)
 			elseif type(tail) == "string" and value ~= "nil" then
 				return code .. "\n" .. assign(tail, value)
 			end
@@ -3986,6 +4099,41 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		local declared = if op == "fn" then fnName(node) else nil
 		if tail == true and not givesBranch[op] then
 			noteTail(node, env)
+		end
+
+		-- Where a function declares no results or several, a tail when or if that can lack a value
+		-- runs as statements, so that the compiler writes the result that it adds (#294, #299). With
+		-- (values), every tail if does, since a Luau if expression has a value.
+		local added = if tail == true then env[addedKey] else nil
+		if added and (op == "if" or op == "when") then
+			-- A branch that is a threading form counts as what it expands to.
+			node = unthreaded(node, threaded)
+		end
+		if added and (op == "when" and #node.items == 3 or op == "if" and #node.items >= 3)
+			and (added.declared == "()" or lacksValue(node)) then
+			local copy = table.clone(node)
+			copy.items = table.clone(node.items)
+			-- A variadic pack takes every value of a call, so where the form would be a Luau
+			-- expression, with one value from each branch, each branch still gives one.
+			if added.target == "return" and added.declared ~= "()"
+				and (if op == "when" then deepSimple(node.items[3]) else simple(node)) then
+				for i = 3, #node.items do
+					if i % 2 == 1 or i == #node.items then
+						copy.items[i] = oneValue(node.items[i])
+					end
+				end
+			end
+			-- A do in the first branch keeps the form from being an expression.
+			local branch = table.clone(node)
+			branch.items = { rename(node.items[1], "do"), copy.items[3] }
+			copy.items[3] = branch
+			node = copy
+		end
+
+		-- A function that declares no results gives none where a step of case-try without catch
+		-- fails to match.
+		if added and added.declared == "()" and passesThrough(node) then
+			return "return"
 		end
 
 		if typeFunctionForms[op] then
@@ -4104,7 +4252,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			return statement(form, env, tail)
 		elseif op == "comment" then
 			-- No code; the value is nil.
-			return if tail == true then "return nil" else ""
+			local written = env[addedKey]
+			return if tail ~= true then "" elseif written then written.target else "return nil"
 		elseif op == "set" then
 			return finish(setStatement(node, env), "nil")
 		elseif op == "->" or op == "->>" then

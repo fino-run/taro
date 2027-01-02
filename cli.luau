@@ -1,6 +1,6 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
-local process = require("@lune/process")
+local lune = require("@lune/process")
 local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
 local task = require("@lune/task")
@@ -18,6 +18,91 @@ local Reader = require("./src/reader")
 local Mcp = require("./src/mcp")
 local OpenApi = require("./src/openapi")
 local Tags = require("./src/tags")
+
+-- Set as soon as process.exit is called. Lune suspends the caller and ends the process only after
+-- every thread that is due has run, so the watcher may run in between, and has to leave it at that.
+local exiting = false
+-- Lune's process, for this script and the programs it runs, with an exit that the watcher sees.
+local process: typeof(lune) = table.clone(lune)
+process.exit = function(code: number?)
+	local before = exiting
+	exiting = true
+	local fine, problem = pcall(lune.exit, code)
+	-- Only an argument that Lune refuses comes back as an error.
+	if not fine then
+		exiting = before
+		error(problem, 2)
+	end
+end :: any
+-- Read-only as Lune's is: a program cannot replace the exit that this script calls.
+table.freeze(process)
+
+-- Set once the program cancels a thread that waits for Lune. That drops the thread's stack, and in
+-- Lune 0.10.4 a collection that then drops the wait before its time keeps the process running for
+-- good. From then on the watcher collects nothing.
+local cancelledWait = false
+-- Whether a thread waits in a function of Lune's, such as task.wait or a read from a socket.
+local function waitsForLune(thread: thread): boolean
+	if coroutine.status(thread) ~= "suspended" then
+		return false
+	end
+	local level = 0
+	while true do
+		local source = debug.info(thread, level, "s")
+		if not source then
+			return false
+		end
+		-- Lune's functions that wait for its scheduler yield from a chunk of this name.
+		if source == "__mlua_async_poll" then
+			return true
+		end
+		level += 1
+	end
+end
+-- What each watched call does when the program has cancelled or closed a thread.
+local cancelHooks: {[() -> ()]: boolean} = {}
+-- Set where the program can write a global: getfenv, loadstring and @lune/luau reach the table of
+-- the globals, and reading it here would cost every function Luau's fast calls. Code that they
+-- load also has Lune's own task, coroutine and process, which this script does not see.
+local writesGlobals = false
+-- Whether a collection could keep the process running: the program cancelled a waiting thread, or
+-- can have done so out of sight.
+local function mayNotCollect(): boolean
+	return cancelledWait or writesGlobals
+end
+local function threadCancelled()
+	if mayNotCollect() then
+		for hook in cancelHooks do
+			task.defer(hook)
+		end
+	end
+end
+-- Lune's task and coroutine, for this script's programs, with a cancel and a close that the
+-- watcher sees.
+local programTask: typeof(task) = table.clone(task)
+programTask.cancel = function(thread: thread)
+	local waits = type(thread) == "thread" and waitsForLune(thread)
+	local fine, problem = pcall(task.cancel, thread)
+	-- Only an argument that Lune refuses comes back as an error.
+	if not fine then
+		error(problem, 2)
+	end
+	cancelledWait = cancelledWait or waits
+	threadCancelled()
+end :: any
+table.freeze(programTask)
+local programCoroutine = table.clone(coroutine)
+programCoroutine.close = function(thread: thread): ...any
+	local waits = type(thread) == "thread" and waitsForLune(thread)
+	local results = table.pack(pcall(coroutine.close, thread))
+	if not results[1] then
+		error(results[2], 2)
+	end
+	cancelledWait = cancelledWait or waits
+	threadCancelled()
+	return table.unpack(results, 2, results.n)
+end
+table.freeze(programCoroutine)
 
 -- The release workflow checks that a v* tag matches this.
 local version = "0.3.0" -- x-release-please-version
@@ -86,6 +171,8 @@ end
 taskRequires["task-root"] = { module = "@taro/task", field = "task-root" }
 
 local function exitWith(message: string, code: number): never
+	-- Writing the message waits, and the exit is decided already.
+	exiting = true
 	stdio.ewrite(Diagnostics.briefText(message) .. "\n")
 	return process.exit(code)
 end
@@ -484,19 +571,33 @@ end
 -- A `require` for code loaded from `from`. Relative requires load .taro modules, compiled
 -- on first use, and .luau modules; `@taro/` requires load libraries; other paths, such as
 -- @lune/fs, use Lune's require.
-local loaded: {[string]: any} = {}
+-- The modules that have loaded, by path. Each require function of a program holds them, and `held`
+-- does while this script needs them: without it, a thread that only a module holds is collected
+-- with the code that waits in it.
+local held: {[string]: any}? = {}
+local cache: {{[string]: any}} = setmetatable({ held }, { __mode = "v" }) :: any
+local function moduleCache(): {[string]: any}
+	local found = cache[1]
+	if not found then
+		found = {}
+		cache[1] = found
+	end
+	return found
+end
 -- The module that made each table or function that a module gives. Another module can give the
 -- same one, as (require :./other) in its last form does.
 local makers: {[any]: string} = setmetatable({}, { __mode = "k" }) :: any
 -- Records what a module gave, and gives the value that require returns for it.
-local function keep(path: string, value: any): any
+local function keep(loaded: {[string]: any}, path: string, value: any): any
 	if (type(value) == "table" or type(value) == "function") and not makers[value] then
 		makers[value] = path
 	end
 	loaded[path] = if value == nil then true else value
 	return loaded[path]
 end
-local loading: {[string]: boolean} = {}
+-- The thread that loads each module that is loading, by path. Weakly held, so that the marker of a
+-- thread that is collected goes with it.
+local loading: {[string]: thread} = setmetatable({}, { __mode = "v" }) :: any
 local maps: {[string]: any} = {}
 -- The source of each loaded chunk, by its name, for the REPL's ,doc and ,find.
 local loadedSources: {[string]: string} = {}
@@ -604,6 +705,8 @@ end
 -- the next reply, and the Lune modules that write or read the terminal are replaced.
 local printed: {out: {string}, err: {string}} = { out = {}, err = {} }
 local hostModules: {[string]: any} = {}
+hostModules["@lune/process"] = process
+hostModules["@lune/task"] = programTask
 local printers: {[string]: (...any) -> ()} = {}
 -- Gives `print` and `warn` other places to write to. Macros run with this script's globals, and
 -- loaded code gets the same two functions. The globals are set by code that assigns them, since
@@ -757,11 +860,13 @@ local function loadModule(path: string, chunk: string?): any
 end
 
 local function requireFrom(from: string): (string) -> any
+	local loaded = moduleCache()
 	return function(required: string): any
 		local path = modulePath(from, required)
 		if path == false and auto and not harmless[required:lower()] then
 			return Trial.module(required:lower())
 		elseif path == false then
+			writesGlobals = writesGlobals or required:lower() == "@lune/luau"
 			-- Lune ignores case in the names of its modules.
 			return hostModules[required:lower()] or require(required)
 		end
@@ -770,10 +875,12 @@ local function requireFrom(from: string): (string) -> any
 		end
 		assert(path)
 		if loaded[path] == nil then
-			if loading[path] then
+			local owner = loading[path]
+			-- A thread that is cancelled leaves its marker.
+			if owner and coroutine.status(owner) ~= "dead" then
 				error(("%s: require cycle through %s"):format(from, path), 2)
 			end
-			loading[path] = true
+			loading[path] = coroutine.running()
 			local ran, result = pcall(function(): any
 				return loadModule(path)
 			end)
@@ -781,7 +888,7 @@ local function requireFrom(from: string): (string) -> any
 			if not ran then
 				error(result, 0)
 			end
-			keep(path, result)
+			keep(loaded, path, result)
 		end
 		if auto and path == "@taro/schema" then
 			-- defschema gives each schema's name to declare.
@@ -822,6 +929,7 @@ end
 -- The names that loaded code has beside Luau's globals, or in place of them, added to `names`.
 local function runtimeNames(names: {[string]: any}, from: string): {[string]: any}
 	names.require = requireFrom(from)
+	names.coroutine = programCoroutine
 	if json then
 		names.print, names.warn = printers.print, printers.warn
 	end
@@ -845,6 +953,12 @@ luau.load("__taro_names = ...", { debugName = "taro" })(function(at: number): ..
 	return table.unpack(values)
 end)
 
+local function noteGlobals(code: string)
+	if code:find("%f[%w_]getfenv%f[^%w_]") or code:find("%f[%w_]loadstring%f[^%w_]") then
+		writesGlobals = true
+	end
+end
+
 -- Loads the Luau that Taro compiled, with `names` in scope, for one run. Code with an environment
 -- of its own loses Luau's fast calls of built-in functions, and Lune does not compile it to native
 -- code, so the names are locals at the top of the code instead. They are not arguments, since
@@ -852,6 +966,7 @@ end)
 -- which closures Luau shares. Taro code cannot assign a global, so files stay separate.
 -- `interpreted` skips the native code, which takes a few milliseconds to compile.
 local function loadCompiled(code: string, debugName: string, names: {[string]: any}, interpreted: boolean?): (...any) -> ...any
+	noteGlobals(code)
 	local function uses(name: string): boolean
 		return code:find("%f[%w_]" .. name .. "%f[^%w_]") ~= nil
 	end
@@ -921,6 +1036,7 @@ loadFile = function(path: string, script: boolean?, chunk: string?): (...any) ->
 		-- @taro/core is called in loops; the other libraries run programs, tasks and tests.
 		return loadCompiled(code, debugName, names, isLibrary(path) and path ~= "@taro/core")
 	end
+	noteGlobals(code)
 	-- Luau code can assign globals, which an environment keeps to the file.
 	return luau.load(code, { debugName = debugName, environment = names })
 end
@@ -964,11 +1080,244 @@ local function incomplete(message: string, path: string): boolean
 	return true
 end
 
+-- A program's code runs in a thread of its own, so that a yield that nothing can resume is an error:
+-- Lune alone would end the process with exit code 0. Code can resume only a thread that it can
+-- reach, and Lune's scheduler holds each thread that waits for it. So once this script holds nothing
+-- of a program, a thread of it that is collected is one that nothing can resume.
+
+-- A table whose only key the next collection takes. Apart from `collect`, so that no frame that
+-- stays holds the key.
+local function canary(): {[any]: boolean}
+	local made: {[any]: boolean} = setmetatable({}, { __mode = "k" }) :: any
+	made[{}] = true
+	return made
+end
+-- Returns after a whole collection that started after the call.
+local function collect()
+	for _ = 1, 2 do
+		local key = canary()
+		while next(key) ~= nil do
+			for _ = 1, 1000 do
+				local _ = {}
+			end
+		end
+	end
+end
+
+-- What the thread in `watched` does: "waits" for Lune's scheduler, "yields" on its own, "exits",
+-- is "dead", or is "gone". With "yields", also the place of the yield, in a file of the program if the thread
+-- is in one, else in a library.
+local function look(watched: {[thread]: boolean}): (string, string?)
+	for thread in watched do
+		if coroutine.status(thread) == "dead" then
+			return "dead", nil
+		end
+		local inLibrary: string? = nil
+		local level = 0
+		while true do
+			local source, line = debug.info(thread, level, "sl")
+			if not source then
+				return "yields", inLibrary
+			end
+			-- Lune's functions that wait for its scheduler yield from a chunk of this name.
+			if source == "__mlua_async_poll" then
+				return "waits", nil
+			end
+			-- process.exit as Lune has it, which a loaded chunk can still reach.
+			if source == "__scheduler_exit" then
+				exiting = true
+				return "exits", nil
+			end
+			local name = source:match('^%[string "(.*)"%]$')
+			if name and line > 0 then
+				local place = locateError(('[string "%s"]:%d:'):format(name, line), maps)
+				if not isLibrary(name) then
+					return "yields", place
+				end
+				inLibrary = inLibrary or place
+			end
+			level += 1
+		end
+	end
+	return "gone", nil
+end
+
+-- Starts a thread that calls the function in `box` and gives `done` what pcall gives. Apart from
+-- `watchedCall`, so that no frame that stays holds the function or the thread.
+local function startWatched(watched: {[thread]: boolean}, box: {any}, done: (any) -> (), ...: any)
+	local run = table.remove(box) :: any
+	local thread = coroutine.create(function(...: any)
+		done(table.pack(pcall(run, ...)))
+	end)
+	watched[thread] = true
+	task.spawn(thread, ...)
+end
+
+local globalsAtStart = table.clone(_G)
+-- Whether the globals may keep a thread: the program has put a table, function, thread or userdata in _G,
+-- or may have written a global.
+local function keptInGlobals(): boolean
+	local function holds(value: any): boolean
+		local kind = type(value)
+		return kind == "table" or kind == "function" or kind == "thread" or kind == "userdata"
+	end
+	if writesGlobals or getmetatable(_G :: any) ~= nil then
+		return true
+	end
+	for key, value in next, _G :: any do
+		if holds(key) or (holds(value) and (globalsAtStart :: any)[key] ~= value) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Set in the run modes, where a program that keeps its thread in the globals ends as Lune alone ends
+-- it. A test or a REPL entry waits: ending there would hide the tests or entries after it.
+local runMode = false
+
+-- As pcall of the function in `box`, which it takes out, with the rest as arguments. A yield that
+-- nothing can resume gives false and a message with its place, and `abandoned` is "stuck". Where
+-- other code cancels or closes the thread, it gives true and `abandoned` is "cancelled". `alone`
+-- says that nothing else runs, so that a coroutine.yield is stuck at once.
+local function watchedCall(box: {any}, alone: boolean?, ...: any): any
+	local results: any = nil
+	local waiter: thread? = nil
+	local watched: {[thread]: boolean} = setmetatable({}, { __mode = "k" }) :: any
+	-- The thread, held while the monitor waits: one that other code cancels could otherwise be
+	-- collected before the monitor sees that it is dead.
+	local hold: {thread} = {}
+	local function grip()
+		hold[1] = next(watched) :: any
+	end
+	startWatched(watched, box, function(given: any)
+		results = given
+		if waiter then
+			task.spawn(waiter)
+		end
+	end, ...)
+	if results then
+		return results
+	end
+	local state, place = look(watched)
+	-- The process is ending: the caller does not go on, and nothing is reported.
+	if exiting then
+		coroutine.yield()
+	end
+	-- The modules that the thread was loading can be required again.
+	local function release()
+		for path, owner in loading do
+			if watched[owner] then
+				loading[path] = nil
+			end
+		end
+	end
+	local function abandon(how: string)
+		release()
+		table.clear(hold)
+		-- And those that a coroutine in it was loading, whose markers go when it is collected.
+		if not mayNotCollect() then
+			collect()
+		end
+		results = if how == "cancelled" then { true, n = 1, abandoned = how }
+			else { false, (if place then place .. " " else "") .. "nothing can resume this yield", n = 2, abandoned = how }
+	end
+	if alone and state == "yields" then
+		abandon("stuck")
+		return results
+	end
+	waiter = coroutine.running()
+	-- Where nothing may be collected, nothing watches either, since even that could lead to a
+	-- collection. A thread that the program cancels is then seen at the cancel.
+	local function cancelled()
+		if results or exiting then
+			return
+		end
+		local state = look(watched)
+		if state == "dead" or state == "gone" then
+			abandon("cancelled")
+			task.spawn(waiter :: thread)
+		end
+	end
+	cancelHooks[cancelled] = true
+	-- In short waits, since Lune does not exit before a wait is up.
+	task.spawn(function()
+		local gap = 0.05
+		local due = os.clock() + gap
+		while true do
+			grip()
+			task.wait(0.01)
+			-- Without a collection there is no stuck thread to find, and the process ends as under Lune.
+			if results or exiting or mayNotCollect() then
+				return
+			end
+			local now, at = look(watched)
+			place = at or place
+			if now == "yields" and not alone then
+				if os.clock() < due then
+					continue
+				end
+				local started = os.clock()
+				-- Nothing else runs during the collection, so a thread that goes in it was stuck.
+				table.clear(hold)
+				collect()
+				-- At most a fiftieth of the time goes to collections.
+				gap = math.max(math.min(gap * 2, 2), (os.clock() - started) * 50)
+				due = os.clock() + gap
+				now = look(watched)
+				if now == "yields" then
+					-- Without this watch, pending work may resume it, and otherwise the process ends.
+					if runMode and keptInGlobals() then
+						return
+					end
+					continue
+				end
+			end
+			if now ~= "waits" then
+				-- A thread that is due now may call process.exit first. Lune checks for an exit
+				-- before it runs what task.defer queued.
+				local monitor = coroutine.running()
+				task.defer(function()
+					task.spawn(monitor)
+				end)
+				coroutine.yield()
+				if exiting or results then
+					return
+				end
+				abandon(if now == "dead" then "cancelled" else "stuck")
+				task.spawn(waiter :: thread)
+				return
+			end
+		end
+	end)
+	coroutine.yield()
+	cancelHooks[cancelled] = nil
+	return results
+end
+
+-- What an error of the program's top level is said to be in, such as the task that runs.
+local context = ""
+
+-- Runs the program of a run mode, `body`, which reports its own errors, while this script holds none
+-- of the program's modules. A yield that nothing can resume ends the process as an error does.
+local function runWatched(body: () -> ())
+	runMode = true
+	local results = watchedCall({ function()
+		local kept = held
+		held = nil
+		body()
+		return kept ~= nil
+	end })
+	if not results[1] then
+		exitWith(context .. locateError(tostring(results[2]), maps), 1)
+	end
+end
+
 -- Runs code of the program and gives what pcall gives. Its error ends the process at once, whatever
 -- is pending, and `context` says where it happened. After the program has run, this script returns,
 -- since process.exit would drop its pending timers, threads and servers: Lune goes on while there
 -- are any, and gives the exit code.
-local function runProgram(context: string, code: (...any) -> ...any, ...: any): {n: number, [number]: any}
+local function runProgram(code: (...any) -> ...any, ...: any): {n: number, [number]: any}
 	local results = table.pack(pcall(code, ...))
 	if not results[1] then
 		exitWith(context .. locateError(tostring(results[2]), maps), 1)
@@ -1278,7 +1627,11 @@ if command == "repl" then
 		state = state,
 		globals = names,
 		evaluate = function(source: string): any
-			return (enter(source)())
+			local results = watchedCall({ (enter(source)) })
+			if not results[1] then
+				error(results[2], 0)
+			end
+			return results[2]
 		end,
 		compile = function(source: string, file: string?): string
 			local code = taro.compile(source, if file then Paths.trim(file) else "repl", {
@@ -1304,6 +1657,7 @@ if command == "repl" then
 		end,
 		reload = function(path: string?, value: any): string?
 			local file = if path then modulePath("repl", path) or nil elseif value ~= nil then makers[value] else nil
+			local loaded = moduleCache()
 			if not file or loaded[file] == nil then
 				return nil
 			end
@@ -1312,17 +1666,26 @@ if command == "repl" then
 			local chunk = file .. "#" .. reloads
 			chunkFiles[chunk] = file
 			local old = loaded[file]
-			local new = loadModule(file, chunk)
+			local results = watchedCall({ function()
+				return loadModule(file, chunk)
+			end })
+			if results.abandoned == "cancelled" then
+				error(file .. ": cancelled before it loaded", 0)
+			end
+			if not results[1] then
+				error(results[2], 0)
+			end
+			local new = results[2]
 			if rawequal(old, new) or (makers[old] == file and replace(old, new)) then
 				return "reloaded " .. file
 			end
-			keep(file, new)
+			keep(loaded, file, new)
 			return "reloaded " .. file .. "; require it again to use the new value"
 		end,
 		reset = function()
 			table.clear(state.bindings)
 			table.clear(state.macros)
-			table.clear(loaded)
+			table.clear(moduleCache())
 			table.clear(values)
 		end,
 	}
@@ -1333,9 +1696,13 @@ if command == "repl" then
 			return serde.decode("json", text)
 		end
 		editorHost.load = function(source: string, file: string?): () -> {string}
-			local chunk = enter(source, file)
+			local box = { (enter(source, file)) }
 			return function(): {string}
-				return shownValues(table.pack(chunk()), 1)
+				local results = watchedCall(box)
+				if not results[1] then
+					error(results[2], 0)
+				end
+				return shownValues(results, 2)
 			end
 		end
 		editorHost.printed = function(): (string, string)
@@ -1398,7 +1765,10 @@ if command == "repl" then
 			stdio.ewrite(Diagnostics.briefText(tostring(chunk)) .. "\n")
 			continue
 		end
-		local results = table.pack(pcall(chunk))
+		-- This frame must not hold the code while it runs.
+		local box = { chunk }
+		chunk = nil :: any
+		local results = watchedCall(box)
 		if not results[1] then
 			stdio.ewrite(locateError(tostring(results[2]), maps) .. "\n")
 		elseif results.n > 1 then
@@ -1455,12 +1825,17 @@ if command == "eval" or command == "stdin" then
 	local chunk = attempt(function()
 		return loadCompiled(code, name, runtimeNames(inputGlobals(), name))
 	end)
-	local results = runProgram("", chunk, table.unpack(programArgs))
-	if writeLines then
-		printLines(results)
-	elseif command == "eval" and (results.n > 2 or (results.n == 2 and results[2] ~= nil)) then
-		stdio.write(table.concat(shownValues(results, 2), "\t") .. "\n")
-	end
+	-- This thread must not hold the code while it runs.
+	local box = { chunk }
+	chunk = nil :: any
+	runWatched(function()
+		local results = runProgram(table.remove(box) :: any, table.unpack(programArgs))
+		if writeLines then
+			printLines(results)
+		elseif command == "eval" and (results.n > 2 or (results.n == 2 and results[2] ~= nil)) then
+			stdio.write(table.concat(shownValues(results, 2), "\t") .. "\n")
+		end
+	end)
 	return
 end
 
@@ -1480,8 +1855,8 @@ if command == "test" and auto then
 		end
 		-- Nothing that another file did stays.
 		Trial.touched, Trial.schemas = nil, {}
-		table.clear(loaded)
-		local ok, module, cases, others = pcall(function(): (any, {Auto.Case}, {Auto.Skipped})
+		table.clear(moduleCache())
+		local outcome = watchedCall({ function(): (any, {Auto.Case}, {Auto.Skipped})
 			local module = loadModule(file)
 			local cases, others = Auto.casesOf(file, fs.readFile(file), {
 				read = readModule,
@@ -1490,7 +1865,8 @@ if command == "test" and auto then
 				end,
 			})
 			return module, cases, others
-		end)
+		end }, true)
+		local ok, module, cases, others = outcome[1], outcome[2], outcome[3], outcome[4]
 		if not ok then
 			if Trial.touched then
 				stdio.write(("skipped %s: uses %s when it loads\n"):format(file, Trial.touched :: string))
@@ -1507,7 +1883,8 @@ if command == "test" and auto then
 			local f = module[case.name]
 			local report = autoTests["test-function"](case, function(given: {any}, count: number): any
 				Trial.touched, Trial.raised, Trial.left = nil, false, 5000000
-				local results = table.pack(pcall(f, table.unpack(given, 1, count)))
+				-- Nothing else runs in a trial, so a call that yields is stuck.
+				local results = watchedCall({ f }, true, table.unpack(given, 1, count))
 				local ended = Trial.left :: number > 0
 				Trial.left = nil
 				if Trial.touched then
@@ -1563,30 +1940,59 @@ if command == "test" then
 	end
 
 	-- Loading a file registers its tests with @taro/test; then they run in order.
-	local library = requireFrom("test")("@taro/test")
-	local tests: {{name: string, test: () -> ()}} = library.tests
+	local library: any = requireFrom("test")("@taro/test")
 	local ran, failed, broken = 0, 0, 0
-	for _, file in files do
-		local first = #tests + 1
-		local loaded, problem = pcall(function()
-			loadFile(file)()
-		end)
+	-- After a thread is abandoned, the descriptions of the testing forms it was in are forgotten.
+	local function call(box: {any}): any
+		local results = watchedCall(box)
+		-- Without the library, the last file did not load, and no test follows.
+		if results.abandoned and library then
+			library["reset-testing"]()
+		end
+		return results
+	end
+	for fileAt, file in files do
+		local batch: {any} = {}
+		local load = call({ function()
+			local chunk = loadFile(file)
+			local testing = library
+			table.clear(testing.tests)
+			-- Before the last file runs, which may wait in a thread that a module or a test holds: only
+			-- its own code and this thread hold them then.
+			if fileAt == #files then
+				held, library = nil, nil
+			end
+			chunk()
+			library = testing
+			batch = table.move(testing.tests, 1, #testing.tests, 1, {})
+			table.clear(testing.tests)
+		end })
+		local loaded, problem = load[1], load[2]
+		if load.abandoned == "cancelled" then
+			loaded, problem = false, "cancelled before it loaded"
+		end
 		if not loaded then
 			broken += 1
 			local text = Diagnostics.briefText(locateError(tostring(problem), maps))
 			stdio.write(("ERROR %s\n  %s\n"):format(file, (text:gsub("\n", "\n  "))))
 			continue
 		end
-		for at = first, #tests do
-			local entry = tests[at]
-			if testMatch and not entry.name:find(testMatch, 1, true) then
+		-- Each test is dropped as it runs, and after the last file this script lets go of the modules, so
+		-- that a thread is collected unless a later test can still reach it.
+		local count = #batch
+		for at = 1, count do
+			local name: string = batch[at].name
+			local box = { batch[at].test }
+			batch[at] = false
+			if testMatch and not name:find(testMatch, 1, true) then
 				continue
 			end
 			ran += 1
-			local ok, err = pcall(entry.test)
-			if not ok then
+			local results = call(box)
+			if not results[1] or results.abandoned then
 				failed += 1
-				stdio.write(("FAIL %s\n  %s\n"):format(entry.name, locateError(tostring(err), maps)))
+				local why = if results.abandoned == "cancelled" then "cancelled before it ended" else results[2]
+				stdio.write(("FAIL %s\n  %s\n"):format(name, locateError(tostring(why), maps)))
 			end
 		end
 	end
@@ -1614,40 +2020,42 @@ if command == "task" or command == "tasks" then
 		directory = up
 		file = "../" .. file
 	end
-	local library = requireFrom("tasks")("@taro/task")
-	library["set-root"](directory)
-	local chunk = attempt(function()
-		return loadFile(file)
+	runWatched(function()
+		local library = requireFrom("tasks")("@taro/task")
+		library["set-root"](directory)
+		local chunk = attempt(function()
+			return loadFile(file)
+		end)
+		runProgram(chunk)
+		if command == "tasks" then
+			local width = 0
+			for _, entry in library.tasks do
+				width = math.max(width, #entry.name)
+			end
+			for _, entry in library.tasks do
+				local line = if entry.doc == "" then entry.name else entry.name .. string.rep(" ", width - #entry.name + 2) .. entry.doc
+				stdio.write(line .. "\n")
+			end
+			process.exit(0)
+		end
+		local planned, order = pcall(library.plan, given)
+		if not planned then
+			exitWith(locateError(tostring(order), maps), 1)
+		end
+		requireFrom("tasks")("@taro/script")["set-echo"](not quiet)
+		-- Each task is named on standard error before it runs, and in its error if it fails.
+		for index, entry in order do
+			if not quiet then
+				stdio.ewrite("task: " .. entry.name .. "\n")
+			end
+			context = ("task %s: "):format(entry.name)
+			if index == #order then
+				runProgram(entry.run, table.unpack(programArgs))
+			else
+				runProgram(entry.run)
+			end
+		end
 	end)
-	runProgram("", chunk)
-	if command == "tasks" then
-		local width = 0
-		for _, entry in library.tasks do
-			width = math.max(width, #entry.name)
-		end
-		for _, entry in library.tasks do
-			local line = if entry.doc == "" then entry.name else entry.name .. string.rep(" ", width - #entry.name + 2) .. entry.doc
-			stdio.write(line .. "\n")
-		end
-		process.exit(0)
-	end
-	local planned, order = pcall(library.plan, given)
-	if not planned then
-		exitWith(locateError(tostring(order), maps), 1)
-	end
-	requireFrom("tasks")("@taro/script")["set-echo"](not quiet)
-	-- Each task is named on standard error before it runs, and in its error if it fails.
-	for index, entry in order do
-		if not quiet then
-			stdio.ewrite("task: " .. entry.name .. "\n")
-		end
-		local context = ("task %s: "):format(entry.name)
-		if index == #order then
-			runProgram(context, entry.run, table.unpack(programArgs))
-		else
-			runProgram(context, entry.run)
-		end
-	end
 	return
 end
 
@@ -1673,10 +2081,15 @@ if command == "run" then
 	local chunk = attempt(function()
 		return loadFile(input, true)
 	end)
-	local results = runProgram("", chunk, table.unpack(programArgs))
-	if writeLines then
-		printLines(results)
-	end
+	-- This thread must not hold the code while it runs.
+	local box = { chunk }
+	chunk = nil :: any
+	runWatched(function()
+		local results = runProgram(table.remove(box) :: any, table.unpack(programArgs))
+		if writeLines then
+			printLines(results)
+		end
+	end)
 	return
 end
 

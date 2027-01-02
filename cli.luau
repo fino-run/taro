@@ -561,8 +561,9 @@ local function requirePlace(path: string, source: string, code: string, map: any
 end
 
 -- The code of the init module at the top of an output, which finds the output's modules with
--- @self/. `placed` gives where each module is. Moves the columns of the source map along.
-local function selfRequires(from: string, code: string, placed: {[string]: string}, map: any): string
+-- @self/. `placed` gives where each module is, and `leftOut` says which files of the directory the
+-- output does not have. Moves the columns of the source map along.
+local function selfRequires(from: string, code: string, placed: {[string]: string}, map: any, leftOut: ((within: string) -> boolean)?): string
 	local found = Aliases.requires(code)
 	for at = #found, 1, -1 do
 		local entry = found[at]
@@ -571,7 +572,7 @@ local function selfRequires(from: string, code: string, placed: {[string]: strin
 		-- A file system that takes other spellings of a name reaches the output's file by this one too.
 		if path and not target then
 			local within = Paths.below(Paths.absolute(path, workingDirectory), Paths.absolute(parent(from), workingDirectory))
-			target = if within then luauName(within) else nil
+			target = if within and not (leftOut and leftOut(within)) then luauName(within) else nil
 		end
 		if target then
 			local literal = ("%q"):format(Aliases.selfName(target))
@@ -1818,7 +1819,7 @@ if command == "build" then
 		end
 		for _, file in files do
 			if file.target == "init.luau" then
-				file.code = selfRequires(file.path, file.code, placed)
+				file.code = selfRequires(file.path, file.code, placed, nil, leftOut)
 			end
 		end
 		if next(libraries) then

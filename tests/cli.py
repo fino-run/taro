@@ -486,6 +486,16 @@ class MissingModuleTests(unittest.TestCase):
         for name in ["main", "init"]:
             self.assertEqual(self.lune("out/" + name).stdout, "42\n")
 
+    def test_build_keeps_the_require_of_a_file_that_it_leaves_out(self):
+        # The init module reaches a hidden file of the source directory from beside it.
+        self.files({"src/.hidden/dep.luau": "return 42\n",
+                    "src/init.luau": 'print(require("./src/.hidden/dep"))\nreturn nil\n'})
+        self.assertEqual(self.taro("build", "src", "-o", "out").returncode, 0)
+        built = (self.directory / "out" / "init.luau").read_text()
+        self.assertIn('require("./src/.hidden/dep")', built)
+        self.files({"use.luau": 'require("./out")\n'})
+        self.assertEqual(self.lune("use").stdout, "42\n")
+
     def test_check_finds_unsaved_modules(self):
         self.files({"main.taro": "(print (require :./new))\n"})
         result = self.taro("check", "--unsaved", "main.taro", input=json.dumps({"new.taro": "1\n"}))

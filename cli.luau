@@ -492,17 +492,6 @@ local function moduleCache(): {[string]: any}
 	end
 	return found
 end
--- The program's `_G`: one for all its modules, which reads what the real one has. The module cache
--- has it, so that this script holds it no longer than the modules. No module has such a path.
-local function programGlobals(): any
-	local loaded = moduleCache()
-	local found = loaded._G
-	if not found then
-		found = setmetatable({}, { __index = _G })
-		loaded._G = found
-	end
-	return found
-end
 -- The module that made each table or function that a module gives. Another module can give the
 -- same one, as (require :./other) in its last form does.
 local makers: {[any]: string} = setmetatable({}, { __mode = "k" }) :: any
@@ -518,6 +507,9 @@ end
 -- thread that is collected goes with it.
 local loading: {[string]: thread} = setmetatable({}, { __mode = "v" }) :: any
 local maps: {[string]: any} = {}
+-- Set where the program can write a global: getfenv, loadstring and @lune/luau reach the table of
+-- the globals, and reading it here would cost every function Luau's fast calls.
+local writesGlobals = false
 -- The source of each loaded chunk, by its name, for the REPL's ,doc and ,find.
 local loadedSources: {[string]: string} = {}
 local loadFile: (string, boolean?, string?) -> (...any) -> ...any
@@ -716,6 +708,7 @@ local function requireFrom(from: string): (string) -> any
 		if path == false and auto and not harmless[required:lower()] then
 			return Trial.module(required:lower())
 		elseif path == false then
+			writesGlobals = writesGlobals or required:lower() == "@lune/luau"
 			-- Lune ignores case in the names of its modules.
 			return hostModules[required:lower()] or require(required)
 		end
@@ -786,10 +779,6 @@ local function runtimeNames(names: {[string]: any}, from: string): {[string]: an
 			names[name] = value
 		end
 	end
-	-- What a program stores in the real one would stay, and a thread with it.
-	if not auto then
-		names._G = programGlobals()
-	end
 	names.pcall = locatingPcall
 	names.xpcall = locatingXpcall
 	return names
@@ -805,6 +794,12 @@ luau.load("__taro_names = ...", { debugName = "taro" })(function(at: number): ..
 	return table.unpack(values)
 end)
 
+local function noteGlobals(code: string)
+	if code:find("%f[%w_]getfenv%f[^%w_]") or code:find("%f[%w_]loadstring%f[^%w_]") then
+		writesGlobals = true
+	end
+end
+
 -- Loads the Luau that Taro compiled, with `names` in scope, for one run. Code with an environment
 -- of its own loses Luau's fast calls of built-in functions, and Lune does not compile it to native
 -- code, so the names are locals at the top of the code instead. They are not arguments, since
@@ -812,6 +807,7 @@ end)
 -- which closures Luau shares. Taro code cannot assign a global, so files stay separate.
 -- `interpreted` skips the native code, which takes a few milliseconds to compile.
 local function loadCompiled(code: string, debugName: string, names: {[string]: any}, interpreted: boolean?): (...any) -> ...any
+	noteGlobals(code)
 	local function uses(name: string): boolean
 		return code:find("%f[%w_]" .. name .. "%f[^%w_]") ~= nil
 	end
@@ -881,6 +877,7 @@ loadFile = function(path: string, script: boolean?, chunk: string?): (...any) ->
 		-- @taro/core is called in loops; the other libraries run programs, tasks and tests.
 		return loadCompiled(code, debugName, names, isLibrary(path) and path ~= "@taro/core")
 	end
+	noteGlobals(code)
 	-- Luau code can assign globals, which an environment keeps to the file.
 	return luau.load(code, { debugName = debugName, environment = names })
 end
@@ -992,6 +989,29 @@ local function startWatched(watched: {[thread]: boolean}, box: {any}, done: (any
 	task.spawn(thread, ...)
 end
 
+local globalsAtStart = table.clone(_G)
+-- Whether the globals may keep a thread: the program has put a table, a function or a thread in _G,
+-- or may have written a global.
+local function keptInGlobals(): boolean
+	local function holds(value: any): boolean
+		local kind = type(value)
+		return kind == "table" or kind == "function" or kind == "thread"
+	end
+	if writesGlobals or getmetatable(_G :: any) ~= nil then
+		return true
+	end
+	for key, value in next, _G :: any do
+		if holds(key) or (holds(value) and (globalsAtStart :: any)[key] ~= value) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Set in the run modes, where a program that keeps its thread in the globals ends as Lune alone ends
+-- it. A test or a REPL entry waits: ending there would hide the tests or entries after it.
+local runMode = false
+
 -- As pcall of the function in `box`, which it takes out, with the rest as arguments. A yield that
 -- nothing can resume gives false and a message with its place, and `abandoned` is "stuck". Where
 -- other code cancels or closes the thread, it gives true and `abandoned` is "cancelled". `alone`
@@ -1062,6 +1082,10 @@ local function watchedCall(box: {any}, alone: boolean?, ...: any): any
 				due = os.clock() + gap
 				now = look(watched)
 				if now == "yields" then
+					-- Without this watch, pending work may resume it, and otherwise the process ends.
+					if runMode and keptInGlobals() then
+						return
+					end
 					continue
 				end
 			end
@@ -1082,6 +1106,7 @@ local context = ""
 -- Runs the program of a run mode, `body`, which reports its own errors, while this script holds none
 -- of the program's modules. A yield that nothing can resume ends the process as an error does.
 local function runWatched(body: () -> ())
+	runMode = true
 	local results = watchedCall({ function()
 		local kept = held
 		held = nil

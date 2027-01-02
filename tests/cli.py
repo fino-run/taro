@@ -501,15 +501,51 @@ class CliTests(unittest.TestCase):
         self.assertIn("true", replies[2]["values"][0])
         self.assertEqual(result.returncode, 0)
 
-    def test_thread_in_the_globals_of_the_program_is_stuck(self):
-        program = """(tset _G :keep (coroutine.running))
-(print "before")
-(coroutine.yield)
+    def test_thread_kept_in_the_globals_ends_as_lune_ends_it(self):
+        programs = {
+            "in _G": "(tset _G :keep (coroutine.running))",
+            "in a closure": "(tset _G :keep (do (local me (coroutine.running)) (fn [] me)))",
+            "by a loaded chunk": '(local luau (require :@lune/luau))\n'
+                                 '((luau.load "local t = ... _G.list = {t}") (coroutine.running))',
+            "in a global of a loaded chunk": '(local luau (require :@lune/luau))\n'
+                                             '((luau.load "kept = ...") (coroutine.running))',
+            "in getfenv": "(tset (getfenv 0) :keep (coroutine.running))",
+        }
+        for name, keeps in programs.items():
+            program = f'{keeps}\n(print "before")\n(coroutine.yield)\n'
+            for mode, result in self.modes(program):
+                with self.subTest(name, mode=mode):
+                    self.assertEqual(result.stdout.splitlines(), ["before"])
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.returncode, 0)
+
+    def test_thread_that_nothing_keeps_is_stuck_beside_a_table_in_the_globals(self):
+        program = '(tset _G :config {:a 1})\n(coroutine.yield)\n'
+        for mode, result in self.modes(program):
+            with self.subTest(mode=mode):
+                self.assert_stuck(result, mode, 2)
+
+    def test_globals_are_the_same_for_a_loaded_chunk(self):
+        program = """(local luau (require :@lune/luau))
+(tset _G :tag 42)
+(print ((luau.load "return _G.tag")))
+((luau.load "_G.other = 7"))
+(var found 0)
+(each [_ _ (pairs _G)] (set found (+ found 1)))
+(print (rawget _G :other) found)
 """
         for mode, result in self.modes(program):
             with self.subTest(mode=mode):
-                self.assertEqual(result.stdout.splitlines(), ["before"])
-                self.assert_stuck(result, mode, 3)
+                self.assertEqual(result.stdout.splitlines(), ["42", "7 2"])
+                self.assertEqual(result.returncode, 0)
+
+    def test_globals_after_a_repl_reset(self):
+        self.write("peek.taro", "(print (. _G :x))\n{}\n")
+        entries = ["(tset _G :x 1)", ",reset", "(tset _G :x 2)", "(require :./peek)"]
+        result = self.taro("repl", input="\n".join(entries) + "\n")
+        self.assertIn("2", re.split(r"(?:taro> |\n)+", result.stdout))
+        self.assertNotIn("nil\ntaro> \n", result.stdout[result.stdout.rfind("taro> "):])
+        self.assertEqual(result.returncode, 0)
 
     def test_modules_share_the_globals_of_the_program(self):
         self.write("other.taro", '(print (. _G :x))\n(tset _G :y "back")\n{}\n')

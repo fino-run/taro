@@ -28,7 +28,7 @@ On `main`. The latest release is [0.3.0](https://github.com/fino-run/taro/releas
 
 | | Issue | Work | Why here |
 | --- | --- | --- | --- |
-| 1 | [#214](https://github.com/fino-run/taro/issues/214) | Measure the [one-page guide](guide.md) with small models. The guide, `taro guide` and every error of a file at once are done | The guide can need more, or less, before agents meet it in new projects |
+| 1 | [#214](https://github.com/fino-run/taro/issues/214) | Measure the [one-page guide](guide.md) with small models. The guide, `taro guide` and every error of a file at once are done | Shows what the page lacks for a small model. `taro new` sends every agent to it |
 | 2 | [#270](https://github.com/fino-run/taro/issues/270) | Check code and describe functions over `taro repl --json` | Uses the form of errors from [#213](https://github.com/fino-run/taro/issues/213) |
 | 3 | [#271](https://github.com/fino-run/taro/issues/271) | Contracts: rules between arguments and on results, for `test --auto` | Settles what a test report says, before step 4 makes it a library |
 | 4 | [#272](https://github.com/fino-run/taro/issues/272) | The `test --auto` engine, called from Taro code and the REPL | After steps 2 and 3, whose forms it uses |

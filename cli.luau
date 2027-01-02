@@ -14,6 +14,7 @@ local Paths = require("./src/paths")
 local Auto = require("./src/auto")
 local Aliases = require("./src/aliases")
 local Scaffold = require("./src/scaffold")
+local Reader = require("./src/reader")
 local Mcp = require("./src/mcp")
 local OpenApi = require("./src/openapi")
 local Tags = require("./src/tags")
@@ -319,8 +320,12 @@ local function isTaro(path: string): boolean
 end
 
 -- The module file at a path without its extension, or nil: a file, or a directory's init module.
-local function moduleAt(base: string): string?
-	for _, suffix in { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" } do
+-- With `loadable`, only a file that Lune loads, which a .taro file is not.
+local function moduleAt(base: string, loadable: boolean?): string?
+	local suffixes = if loadable
+		then { ".luau", ".lua", "/init.luau", "/init.lua" }
+		else { ".taro", ".luau", ".lua", "/init.taro", "/init.luau", "/init.lua" }
+	for _, suffix in suffixes do
 		-- Below a file, isFile raises an error.
 		local readable, found = pcall(isFile, base .. suffix)
 		if readable and found then
@@ -358,7 +363,7 @@ local findAlias = Aliases.finder({
 
 -- The module file a relative require names, as Luau resolves it, or nil. In an init
 -- module, "./" names siblings of its directory and "@self/" names its own directory.
-local function resolve(from: string, required: string): string?
+local function resolve(from: string, required: string, loadable: boolean?): string?
 	local directory = parent(from)
 	local init = from:match("[^/]+$"):match("^init%.") ~= nil
 	if required:sub(1, 6) == "@self/" then
@@ -369,7 +374,7 @@ local function resolve(from: string, required: string): string?
 	elseif init then
 		directory = parent(directory)
 	end
-	return moduleAt(normalize(join(directory, required)))
+	return moduleAt(normalize(join(directory, required)), loadable)
 end
 
 -- The source and path of the .taro file an import-macros path names, relative to `from`.
@@ -499,27 +504,83 @@ local loadFile: (string, boolean?, string?) -> (...any) -> ...any
 
 -- The path of the .taro or .luau module that a require names, or nil if there is none, and the
 -- alias that names it. A require of anything else, such as @lune/fs, gives false.
-local function modulePath(from: string, required: string): (string? | false, Aliases.Alias?)
+local function modulePath(from: string, required: string, loadable: boolean?): (string? | false, Aliases.Alias?)
 	if isLibrary(required) then
 		return if library(required) then required else nil
-	elseif required:match("^%.%.?/") or required:match("^@self/") or required:lower() == "@self" then
-		return resolve(from, required)
+	end
+	-- Lune takes a backslash as a slash in a require that names a file.
+	required = required:gsub("\\", "/")
+	if required:match("^%.%.?/") or required:match("^@self/") or required:lower() == "@self" then
+		return resolve(from, required, loadable)
 	end
 	local alias = findAlias(from, required)
 	if alias then
-		return moduleAt(alias.path), alias
+		return moduleAt(alias.path, loadable), alias
 	end
 	return false
 end
 
+-- Whether a require names no module that the program could load, where `path` is what modulePath
+-- gives for it. What is not a module file must be one of Lune's modules.
+local function isMissing(path: string? | false, required: string): boolean
+	if path ~= false then
+		return path == nil
+	end
+	return required:lower():match("^@lune/") == nil or not pcall(require, required)
+end
+
+-- The line and column of a byte in a text.
+local function lineColumn(text: string, offset: number): (number, number)
+	local line, start = 1, 0
+	for newline in text:sub(1, offset):gmatch("()\n") do
+		line, start = line + 1, newline
+	end
+	return line, offset - start
+end
+
+-- Where a module names the module that `entry` of its Luau requires: at the path of the require form
+-- that the compiler made the call from, and otherwise at that form, as a call that a macro gave.
+local function requirePlace(path: string, source: string, code: string, map: any, entry: Aliases.Require): (number, number)
+	local generatedLine, generatedColumn = lineColumn(code, entry.first)
+	local line, column = taro.locate(map, generatedLine, generatedColumn)
+	local named: {any} = {}
+	local function visit(node: any)
+		local head, target = node.items[1], node.items[2]
+		if node.kind == "list" and #node.items == 2 and head.kind == "symbol" and head.value == "require"
+			and ((target.kind == "string" and target.value == entry.name)
+				or (target.kind == "symbol" and target.value == ":" .. entry.name))
+		then
+			table.insert(named, { form = node, path = target })
+		end
+		for _, item in node.items do
+			visit(item)
+		end
+	end
+	for _, node in Reader.read(source, path, function() end) do
+		visit(node)
+	end
+	for _, found in named do
+		if found.form.line == line and found.form.column == column then
+			return found.path.line, found.path.column
+		end
+	end
+	return line or 1, column or 1
+end
+
 -- The code of the init module at the top of an output, which finds the output's modules with
--- @self/. `placed` gives where each module is. Moves the columns of the source map along.
-local function selfRequires(from: string, code: string, placed: {[string]: string}, map: any): string
+-- @self/. `placed` gives where each module is, and `leftOut` says which files of the directory the
+-- output does not have. Moves the columns of the source map along.
+local function selfRequires(from: string, code: string, placed: {[string]: string}, map: any, leftOut: ((within: string) -> boolean)?): string
 	local found = Aliases.requires(code)
 	for at = #found, 1, -1 do
 		local entry = found[at]
 		local path = modulePath(from, entry.name)
 		local target = if not path then nil elseif isLibrary(path) then ".taro/" .. path:sub(7) .. ".luau" else placed[path]
+		-- A file system that takes other spellings of a name reaches the output's file by this one too.
+		if path and not target then
+			local within = Paths.below(Paths.absolute(path, workingDirectory), Paths.absolute(parent(from), workingDirectory))
+			target = if within and not (leftOut and leftOut(within)) then luauName(within) else nil
+		end
 		if target then
 			local literal = ("%q"):format(Aliases.selfName(target))
 			if map then
@@ -646,7 +707,18 @@ Trial.names = {
 		end
 	end,
 	error = function(message: any, level: number?): never
-		Trial.raised = true
+		-- A value that no clause of a case matches raises through this too. The compiler puts that
+		-- call on a line that no form of the source is on: it is a failure of the function, not an
+		-- argument that the function refuses.
+		local unmatched = false
+		if message == "no case matched" and level == nil then
+			-- There is no caller to look at where error is itself a coroutine's function.
+			local source, line = debug.info(2, "sl")
+			local map = if source then maps[source:match('^%[string "(.*)"%]$') or ""] else nil
+			local marks = if map then map.lines[line] else nil
+			unmatched = marks ~= nil and #marks == 0
+		end
+		Trial.raised = not unmatched
 		-- One level more, for this function.
 		return error(message, if level == 0 then 0 else (level or 1) + 1)
 	end,
@@ -1613,8 +1685,23 @@ if command == "build" then
 	local out = trim(output :: string)
 	-- `...` holds a script's arguments under `taro file.taro`, but Lune passes a file none.
 	local warnings: {string} = {}
+	-- The source and source map of each .taro module that is compiled, by its path.
+	local compiled: {[string]: {source: string, map: any}} = {}
+	-- The requires that the output cannot keep.
+	local lost: {string} = {}
+	local function lose(from: string, code: string, entry: Aliases.Require, why: string)
+		local module = compiled[from]
+		local line, column = requirePlace(from, module.source, code, module.map, entry)
+		table.insert(lost, ("%s:%d:%d: %s"):format(from, line, column, why))
+	end
+	local function refuseLost()
+		if #lost > 0 then
+			error(table.concat(lost, "\n"), 0)
+		end
+	end
 	local function compileScript(path: string): string
-		local code, map = compile(path)
+		local code, map, source = compile(path)
+		compiled[path] = { source = source, map = map }
 		local at = map.arguments
 		if at then
 			-- A build of one file cannot include the library.
@@ -1626,10 +1713,19 @@ if command == "build" then
 	local built = attempt(function()
 		if not isDirectory then
 			local code = compileScript(input)
+			for _, entry in if Aliases.bindsRequire(compiled[input].source, input) then {} else Aliases.requires(code) do
+				local required = entry.name
+				-- A require may name a module that the output reaches and the source does not, such as one
+				-- beside the output or in its .luaurc.
+				if isMissing((modulePath(input, required)), required) and isMissing((modulePath(out, required, true)), required) then
+					lose(input, code, entry, "cannot find module " .. required)
+				end
+			end
+			refuseLost()
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
-				local _, alias = modulePath(input, required)
-				if alias or isLibrary(required) then
+				local path, alias = modulePath(input, required)
+				if path and (alias or isLibrary(required)) then
 					error(("%s: requires %s; build its directory to include the library"):format(input, required), 0)
 				end
 			end
@@ -1668,10 +1764,45 @@ if command == "build" then
 		local reached: {[string]: boolean} = {}
 		-- Libraries the output requires go in out/.taro, reached through an alias in out/.luaurc.
 		local libraries: {[string]: boolean} = {}
+		-- Where `out` is inside the directory that is built, which walk leaves out.
+		local skipped = Paths.below(Paths.absolute(out, workingDirectory), Paths.absolute(input, workingDirectory))
+		-- Whether walk leaves out a file, by its path below `input`: one that is hidden, or in `out`.
+		local function leftOut(within: string): boolean
+			for _, part in within:split("/") do
+				if part:sub(1, 1) == "." then
+					return true
+				end
+			end
+			return skipped ~= nil and skipped ~= "" and Paths.below(within, skipped) ~= nil
+		end
 		local function follow(from: string, code: string, copied: boolean)
+			-- A module that binds require may call what it bound: nothing that it names is missing.
+			local module = compiled[from]
+			local imports = module ~= nil and not Aliases.bindsRequire(module.source, from)
 			for _, entry in Aliases.requires(code) do
 				local required = entry.name
 				local path, alias = modulePath(from, required)
+				-- Luau code may expect a module to be missing, as an optional dependency.
+				if imports then
+					local why: string? = nil
+					if isMissing(path, required) then
+						why = "cannot find module " .. required
+					elseif path and not copied and not alias and not isLibrary(path) then
+						-- A relative path has to name the same module from where this one goes. The one at the
+						-- top reaches the others through @self/; see selfRequires.
+						local within = Paths.below(Paths.absolute(path, workingDirectory), Paths.absolute(input, workingDirectory))
+						local named = if placed[from] == "init.luau" then "" else Aliases.relativeStem(placed[from], required)
+						if not within or named == ".." or named:sub(1, 3) == "../" then
+							why = ("the path %s leaves %s"):format(required, input)
+						elseif leftOut(within) then
+							why = required .. " is not among the files that build compiles"
+						end
+					end
+					if why then
+						lose(from, code, entry, why)
+						continue
+					end
+				end
 				if isLibrary(required) then
 					if path and not libraries[required] then
 						libraries[required] = true
@@ -1679,10 +1810,7 @@ if command == "build" then
 					end
 				elseif alias or (copied and path ~= false) then
 					if not path then
-						if isTaro(from) then
-							error(("%s: cannot find module %s"):format(from, required), 0)
-						end
-						continue -- Luau code may expect it, as an optional dependency.
+						continue -- From Luau code, or a module that binds require.
 					end
 					table.insert(edges, { from = from, required = required, to = path, alias = alias })
 					if not placed[path] and not reached[path] then
@@ -1702,13 +1830,14 @@ if command == "build" then
 				copiesAt += 1
 			end
 		end
+		refuseLost()
 		local configs = Aliases.place(workingDirectory, edges, placed)
 		for _, copy in copies do
 			add(copy.path, placed[copy.path], copy.code)
 		end
 		for _, file in files do
 			if file.target == "init.luau" then
-				file.code = selfRequires(file.path, file.code, placed)
+				file.code = selfRequires(file.path, file.code, placed, nil, leftOut)
 			end
 		end
 		if next(libraries) then
@@ -1817,15 +1946,17 @@ local function checkLimits(path: string, code: string, map: any)
 		load(compile(path))
 	end
 end
+-- The names that each .taro module requires and that no module has, by its path.
+local missing: {[string]: {[string]: boolean}} = {}
 -- Modules that do not compile, and then also those that reach one, and those that no file left to
 -- check reaches.
 local broken: {[string]: boolean} = {}
 do
 	local queue = table.clone(seeds)
 	local function visit(path: string)
-		local code, map
+		local code, map, source
 		if isTaro(path) then
-			code, map = compile(path, not isLibrary(path))
+			code, map, source = compile(path, not isLibrary(path))
 			if not isLibrary(path) then
 				checkLimits(path, code, map)
 			end
@@ -1833,9 +1964,17 @@ do
 			code = readFile(path)
 		end
 		table.insert(modules, { path = path, code = code, map = map })
+		local imports = source ~= nil and not isLibrary(path) and not Aliases.bindsRequire(source, path)
 		for _, entry in Aliases.requires(code) do
 			local required = entry.name
 			local found, alias = modulePath(path, required)
+			if imports and isMissing(found, required) then
+				local line, column = requirePlace(path, source, code, map, entry)
+				table.insert(problems, { file = path, line = line, column = column, kind = "CompileError",
+					text = "cannot find module " .. required })
+				missing[path] = missing[path] or {}
+				missing[path][required] = true
+			end
 			if found then
 				table.insert(queue, found)
 				if not isLibrary(required) then
@@ -2044,7 +2183,8 @@ local mirrorConfigs = settle(function()
 	return Aliases.place(workingDirectory, edges, placed)
 end)
 
-local sources: {[string]: {path: string, map: any, lines: {string}}} = {}
+-- `missing` holds where the Luau of a module calls require for what no module has.
+local sources: {[string]: {path: string, map: any, lines: {string}, missing: {{line: number, column: number}}}} = {}
 local targets: {string} = {}
 local checked: {[string]: boolean} = {}
 for _, seed in seeds do
@@ -2058,10 +2198,21 @@ local function writeModules()
 			then ".taro/" .. module.path:sub(7) .. ".luau"
 			else placed[module.path]
 		fs.writeDir(parent(join(mirror, target)))
-		fs.writeFile(join(mirror, target), if target == "init.luau"
+		local written = if target == "init.luau"
 			then selfRequires(module.path, module.code, placed, module.map)
-			else module.code)
-		sources[target] = { path = module.path, map = module.map, lines = module.code:split("\n") }
+			else module.code
+		fs.writeFile(join(mirror, target), written)
+		local names = missing[module.path]
+		local at: {{line: number, column: number}} = {}
+		for _, entry in if names then Aliases.requires(written) else {} do
+			if (names :: {[string]: boolean})[entry.name] then
+				-- Where the call starts, which is where luau-analyze reports it.
+				local call = written:sub(1, entry.first - 1):find("require%s*%(?%s*$") :: number
+				local line, column = lineColumn(written, call)
+				table.insert(at, { line = line, column = column })
+			end
+		end
+		sources[target] = { path = module.path, map = module.map, lines = module.code:split("\n"), missing = at }
 		if checked[module.path] and not table.find(targets, target) then
 			table.insert(targets, target)
 		end
@@ -2184,9 +2335,19 @@ local ownReport: {path: string}? = nil
 for _, line in report:split("\n") do
 	line = line:gsub("\r$", "")
 	local file, row, column, message = line:match("^(.-):(%d+)%.(%d+)%-%d+%.%d+: (.*)$")
-	if file then
+	-- A require that is reported above as a module that cannot be found.
+	local source = if file then sources[targetOf(file)] else nil
+	local reported = false
+	if source and message:find("^TypeError: Unknown require") then
+		for _, at in source.missing do
+			reported = reported or (tonumber(row) == at.line and tonumber(column) == at.column)
+		end
+	end
+	if reported then
+		dropped += 1
+		ownReport = nil
+	elseif file then
 		local name = targetOf(file)
-		local source = sources[name]
 		local sourceLine: number?, sourceColumn: number?
 		if source and not source.map then
 			sourceLine, sourceColumn = tonumber(row), tonumber(column)

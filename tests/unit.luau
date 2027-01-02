@@ -662,6 +662,25 @@ check(two .. "(local (a b) (pick-values 2 (if true (values (two)) nil))) (+ a b)
 check(two .. "(case (if true (values (two)) nil) (a b) (+ a b))", 3)
 count(two .. "(accumulate [(a b) (if true (values (two)) (values 0 0)) _ _v (ipairs [])] (values a b))", 2)
 check(two .. "(. (collect [_ _v (ipairs [0])] (if true (values (two)) nil)) 1)", 2)
+-- A dotted target of set is read before a value that runs statements
+local logged = [[(var log "") (local t (setmetatable {} {:__index (fn [_ _] (set log (.. log "L")) {})}))
+	(var b 0) (fn pair [] (set log (.. log "R")) (values 1 2)) ]]
+check(logged .. "(set (t.child.x b) (if true (values (pair)) nil)) (.. log b)", "LR2")
+check(logged .. "(set (t.child.x b) (do (local q 1) (pair))) log", "LR")
+check(logged .. "(set t.child.x (do (set log (.. log :R)) 1)) log", "LR")
+-- Threading forms and macros that stand for if or when (#297)
+for _, value in { "(-> true (if (values (two)) nil))", "(->> (values (two)) (if true))", "(-> true (when (values (two))))",
+	"(-?> true (if (values (two)) nil))", "(-?>> true (if true (values (two))))", "(if true (-> true (if (values (two)) nil)) nil)",
+	"(if true (-?> true (if (values (two)) nil)) nil)", "(values (-> true (if (values (two)) nil)))", "(m)" } do
+	local before = two .. "(macro m [] `(when true (values (two)))) "
+	check(before .. "(local (a b) " .. value .. ") (+ a b)", 3)
+	check(before .. "(let [(a b) " .. value .. "] (+ a b))", 3)
+	check(before .. "(var (a b) " .. value .. ") (+ a b)", 3)
+	check(before .. "(var (a b) (values 0 0)) (set (a b) " .. value .. ") (+ a b)", 3)
+	check(before .. "(case " .. value .. " (a b) (+ a b))", 3)
+end
+count(two .. "(fn g [x] (if x (-> x (if (values (two)) nil)) nil)) (g true)", 2)
+check(two .. "(local (a b) (-?> nil (if (values (two)) nil))) (.. (tostring a) (tostring b))", "nilnil")
 -- Where one value is wanted, a branch gives the first
 check(two .. "(+ 10 (if true (values (two)) 0))", 11)
 count(two .. "(local a (if true (values (two)) nil)) a", 1)

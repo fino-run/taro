@@ -291,23 +291,29 @@ local function givesSeveral(node: Node): boolean
 	return isCall(node)
 end
 
+local function isThreading(node: Node): boolean
+	return isForm(node, "->") or isForm(node, "->>") or isForm(node, "-?>") or isForm(node, "-?>>")
+end
+
 -- Whether a branch of `node` gives several values with values or pick-values, so that one Luau
 -- if expression or one temporary would drop all but the first. A call alone in a branch is one
--- value.
-local function spreads(node: Node): boolean
+-- value. `expand` gives the form that a threading form stands for.
+local function spreads(node: Node, expand: (Node) -> Node): boolean
 	local items = node.items
-	if isForm(node, "values") then
-		return #items ~= 2 or givesSeveral(items[2]) or spreads(items[2])
+	if isThreading(node) then
+		return #items > 1 and spreads(if #items == 2 then items[2] else expand(node), expand)
+	elseif isForm(node, "values") then
+		return #items ~= 2 or givesSeveral(items[2]) or spreads(items[2], expand)
 	elseif isForm(node, "pick-values") then
 		return givesSeveral(node)
 	elseif isForm(node, "if") then
 		for i = 3, #items do
-			if (i % 2 == 1 or i == #items) and spreads(items[i]) then
+			if (i % 2 == 1 or i == #items) and spreads(items[i], expand) then
 				return true
 			end
 		end
 	elseif isForm(node, "do") and #items > 1 or (isForm(node, "when") or isForm(node, "let")) and #items > 2 then
-		return spreads(items[#items])
+		return spreads(items[#items], expand)
 	end
 	return false
 end
@@ -1766,7 +1772,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		end
 		local value: Node = items[2]
 		for i = 3, #items do
-			value = threadStep(items[i], value, op == "->>")
+			value = threadStep(items[i], value, op == "->>" or op == "-?>>")
 		end
 		return value
 	end
@@ -1783,6 +1789,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 
 	local multiValue: (Node, Env, (number | Node)?) -> string
 	local noValues: (Node, Env) -> string?
+	local pad0 = {}
+	local pad1 = {}
 
 	-- The last argument of a call and the last item of an array keep every value of a call, of
 	-- (values ...) or of (pick-values n ...), as in Luau. Elsewhere, and for any other form, an
@@ -2503,11 +2511,12 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- temporary for each.
 	function multiValue(node: Node, env: Env, wanted: (number | Node)?): string
 		local inner = node
-		while isForm(inner, "values") and #inner.items == 2 do
-			inner = inner.items[2]
+		while wanted and (isForm(inner, "values") and #inner.items == 2 or isForm(inner, "->") or isForm(inner, "->>")) do
+			inner = if isForm(inner, "values") then inner.items[2] else threaded(inner)
 		end
 		local buffer = hoist
-		if wanted and buffer and (isForm(inner, "if") or isForm(inner, "when")) and spreads(inner) then
+		if wanted and buffer and (isForm(inner, "if") or isForm(inner, "when") or isThreading(inner))
+			and spreads(inner, threaded) then
 			local names: {string} = {}
 			if type(wanted) == "number" then
 				for i = 1, wanted do
@@ -2648,7 +2657,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			fail(node, "if expects a condition and a value")
 		end
 		-- One return keeps Luau's inferred result type a union such as number?.
-		if tail ~= false and not multiTail(tail) and simple(node) and not (tail == true and spreads(node)) then
+		if tail ~= false and not multiTail(tail) and simple(node) and not (tail == true and spreads(node, threaded)) then
 			if tail == true then
 				noteTail(node, env)
 			end
@@ -3537,7 +3546,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		-- kept as a table and a key, so that both can be saved if the value hoists statements.
 		local targets: {{code: string, base: Node?, baseCode: string?, key: Node?, keyCode: string?, dotted: string?}} = {}
 		for _, item in targetNodes do
-			local owner, field_ = if item.kind == "symbol" then item.value:match("^(.+)%.([^.]+)$") else nil, nil
+			local owner: string?, field_: string? = nil, nil
+			if item.kind == "symbol" then
+				owner, field_ = item.value:match("^(.+)%.([^.]+)$")
+			end
 			if isForm(item, ".") and #item.items >= 3 then
 				local base = if #item.items == 3 then item.items[2] else (function(): Node
 					local copy = table.clone(item)
@@ -3768,11 +3780,11 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				end)
 			end
 			local form = node.items[3]
-			while isForm(form, "values") and #form.items == 2 and spreads(form.items[2]) do
+			while isForm(form, "values") and #form.items == 2 and spreads(form.items[2], threaded) do
 				form = form.items[2]
 			end
 			if isForm(form, "values") or isForm(form, "pick-values") or isCall(form)
-				or (deepSimple(form) and not spreads(form)) then
+				or (deepSimple(form) and not spreads(form, threaded)) then
 				return capture(function()
 					local code = multiValue(form, bodyEnv)
 					return if code == "" then "nil" else code
@@ -4124,7 +4136,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 				fail(node, "when expects a condition")
 			end
 			if tail ~= false and not multiTail(tail) and #node.items == 3 and deepSimple(node.items[3])
-				and not (tail == true and spreads(node.items[3])) then
+				and not (tail == true and spreads(node.items[3], threaded)) then
 				if tail == true then
 					noteTail(node.items[3], env)
 				end
@@ -4226,7 +4238,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			return statement(pickForm(node, true), env, tail)
 		elseif (tail == true or multiTail(tail)) and isForm(node, "values") and #node.items == 2
-			and spreads(node.items[2]) then
+			and spreads(node.items[2], threaded) then
 			return statement(node.items[2], env, tail)
 		elseif tail == true and isForm(node, "values") then
 			local values = multiValue(node, env)

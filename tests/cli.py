@@ -260,9 +260,11 @@ class CliTests(unittest.TestCase):
 (fn rethrown [x: number] -> number
   (local (ok _) (pcall (fn [] -> number (case x 1 2))))
   (if (or ok (> x 0)) x (error "no case matched")))
-{: in-if : in-when : in-arm : from-macro : from-built : spread : threaded : as-value : with-level : rethrown}
+(fn no-caller [x: number] -> number (when (< x 0) ((coroutine.wrap error) "no case matched")) x)
+{: in-if : in-when : in-arm : from-macro : from-built : spread : threaded : as-value : with-level : rethrown
+ : no-caller}
 """)
-        self.assertIn("10 functions, 10 passed, 0 failed, 0 skipped", result.stdout)
+        self.assertIn("11 functions, 11 passed, 0 failed, 0 skipped", result.stdout)
         self.assertEqual(result.returncode, 0)
 
     def test_timeout_that_is_not_caught_ends_at_once(self):

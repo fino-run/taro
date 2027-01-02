@@ -651,9 +651,11 @@ Trial.names = {
 		-- argument that the function refuses.
 		local unmatched = false
 		if message == "no case matched" and level == nil then
+			-- There is no caller to look at where error is itself a coroutine's function.
 			local source, line = debug.info(2, "sl")
-			local map = maps[source:match('^%[string "(.*)"%]$') or ""]
-			unmatched = map ~= nil and #map.lines[line] == 0
+			local map = if source then maps[source:match('^%[string "(.*)"%]$') or ""] else nil
+			local marks = if map then map.lines[line] else nil
+			unmatched = marks ~= nil and #marks == 0
 		end
 		Trial.raised = not unmatched
 		-- One level more, for this function.

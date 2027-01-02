@@ -755,9 +755,23 @@ local function run(forms)
 		return one(node, scope)
 	end
 
-	-- The values for several names, which may also come from an accumulate with several.
+	-- Whether a branch of an if or when gives values with values.
+	local function valuesInBranch(node)
+		if isList(node, "if") then
+			for index = 3, #node.items do
+				if (index % 2 == 1 or index == #node.items) and valuesInBranch(node.items[index]) then return true end
+			end
+		elseif isList(node, "when") then
+			return valuesInBranch(node.items[#node.items])
+		end
+		return isList(node, "values")
+	end
+
+	-- The values for several names, which may also come from an accumulate with several, or from
+	-- an if or when with values in a branch.
 	function several(node, scope)
 		if isList(node, "accumulate") or isList(node, "faccumulate") then return eval(node, scope, true) end
+		if (isList(node, "if") or isList(node, "when")) and valuesInBranch(node) then return eval(node, scope) end
 		return many(node, scope)
 	end
 

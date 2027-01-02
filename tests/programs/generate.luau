@@ -590,8 +590,14 @@ local function generate(seed: number, checked: boolean?): string
 	-- Two numbers, where several values count.
 	function pair(depth)
 		local found = functions(PAIR)
-		if #found > 0 and chance(0.6) then return call(pick(found), depth) end
-		return ("(values %s %s)"):format(expr("number", depth), expr("number", depth))
+		local text = if #found > 0 and chance(0.6) then call(pick(found), depth)
+			else ("(values %s %s)"):format(expr("number", depth), expr("number", depth))
+		-- values in a branch of if gives every value, also around a call (#297).
+		if chance(0.2) then
+			if not text:find("^%(values") then text = ("(values %s)"):format(text) end
+			return ("(if %s %s (values %s %s))"):format(expr("boolean", depth), text, number(), number())
+		end
+		return text
 	end
 
 	local function settable(kind)

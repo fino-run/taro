@@ -1130,7 +1130,7 @@ The value of a multiple binding or `set` can be a call, `...`, or `(values ...)`
 
 `(pick-values n expr)` gives exactly the first `n` values of `expr`, padded with `nil`, where several values count: in tail position, as the value of a multiple binding or `set`, last in `(values ...)`, and as the last argument of a call or the last item of an array. `n` must be a non-negative integer literal. Where one value is wanted, such as an operand or an earlier argument, it gives the first value, or `nil` for `0`; as a statement it runs `expr`. The temporaries take inferred types, so `luau-analyze` still checks the values.
 
-In tail position, only a call directly there keeps every result. A tail `if` or `when` whose branches are all plain expressions compiles to one Luau `if` expression, which yields one value; write `(values ...)` or `(pick-values n ...)` in a branch, or bind the results first, to return several.
+In tail position, only a call directly there keeps every result. A tail `if` or `when` whose branches are all plain expressions compiles to one Luau `if` expression, which yields one value; write `(values ...)` or `(pick-values n ...)` in a branch, or bind the results first, to return several. `(values (f))` and `(values ...)` in a branch give every value of the call or of `...`. Once one branch gives several this way, a call alone in another branch keeps all its results too, as it does beside `(values a b)`. `(values (f))` has this effect also where `f` gives exactly one value, and `(pick-values 1 (f))` in its place keeps one. The same holds where the `if` or `when` is the value of a multiple binding or `set`: `(local (a b) (if ok (values (f)) nil))` binds both results of `f`.
 
 As in Luau, the last argument of a call and the last item of an array keep every value of a call or of `(values ...)`. So `(math.max (table.unpack xs))` passes each item of `xs`, `[(f)]` collects the results of `f`, and `(string.format fmt (table.unpack args))` formats them. This holds for method calls too, and for a threading form in that place, which is the call it expands to. To pass one value, write `(pick-values 1 (f))`. A statement form there, such as `(do ... (f))`, gives one value, and so does the value of a table key, `{:a (f)}`.
 
@@ -1138,7 +1138,7 @@ Anywhere else, `(values x)` with one value is just `x`, and `(values a b)` is a 
 
 Declare several results with a type pack: `(fn divmod [a: number b: number] -> (values number number) ...)` gives `: (number, number)`. The last type in a pack or in a function type's arguments can be variadic: `(-> [number ...string] (values ...number))` gives `((number, ...string) -> (...number))`. The empty pack `(values)` is the result of a function that returns nothing: `(-> [number] (values))` gives `((number) -> ())`.
 
-Where a function with a declared pack yields no value, such as one that ends in `each`, `while`, `set` or an `if` without `else`, the compiler returns a `nil` for each type of the pack, not counting a variadic one, and nothing for `(values)`. With two or more types, a call in a branch of such a `when` or `if` keeps every result. A `case` or `match` that no clause matches in a function declared `-> (values)` gives nothing too, and does not raise.
+Where a function with a declared pack yields no value, such as one that ends in `each`, `while`, `set` or an `if` without `else`, the compiler returns a `nil` for each type of the pack, not counting a variadic one, and nothing for `(values)`. A pack with a generic pack, such as `(values T...)` or `(values number T...)`, gets a `nil` for each type before `T...`, or one `nil` where there is none. Since `T...` may stand for values, `taro check` reports this, unless one of the types before `T...` is `any` and all of them allow `nil`. With two or more types, a call in a branch of such a `when` or `if` keeps every result. A `case` or `match` that no clause matches in a function declared `-> (values)` gives nothing too, and does not raise.
 
 ## Pattern matching
 
@@ -1189,7 +1189,9 @@ Luau refines types through the generated tests, so matching `{:kind :circle}` on
     {:kind :rect : w : h} (* w h)))
 ```
 
-With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`.
+With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out.
+
+The name of a type alias rules `nil` out unless it is written with `?`, such as `Found?`. In a union, write `nil` first or last: `(| number nil string)` and `(| number string?)` still raise.
 
 `taro check` compares the tags in the patterns with the type of the value. A tag is a keyword, a string, `true` or `false`, as the pattern itself or as a field of a record pattern. With `:rct` in place of `:rect` above, it reports:
 

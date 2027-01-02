@@ -15,7 +15,7 @@ On `main`. The latest release is [0.3.0](https://github.com/fino-run/taro/releas
 | Libraries | `@taro/core` ([#92](https://github.com/fino-run/taro/issues/92)), schemas that give a type, a validator, JSON Schema and random values ([#210](https://github.com/fino-run/taro/issues/210)), `@taro/script`, `@taro/task`, libraries of others through `.luaurc` ([#111](https://github.com/fino-run/taro/issues/111)) |
 | Typed modules | `taro add mcp` from an MCP server, `taro add api` from an OpenAPI description, with files and lists of several pages ([#216](https://github.com/fino-run/taro/issues/216), still open) |
 | Tests | `taro test` ([#91](https://github.com/fino-run/taro/issues/91)), and `taro test --auto`, which makes tests from function types ([#211](https://github.com/fino-run/taro/issues/211)) |
-| Tools | `check` ([#90](https://github.com/fino-run/taro/issues/90)), `fmt`, `build`, `new` ([#103](https://github.com/fino-run/taro/issues/103)), the REPL and its commands ([#93](https://github.com/fino-run/taro/issues/93)), a REPL protocol in JSON and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)), the result of `check` in JSON and errors in VS Code while typing (first step of [#213](https://github.com/fino-run/taro/issues/213)) |
+| Tools | `check` ([#90](https://github.com/fino-run/taro/issues/90)), `fmt`, `build`, `new` ([#103](https://github.com/fino-run/taro/issues/103)), the REPL and its commands ([#93](https://github.com/fino-run/taro/issues/93)), a REPL protocol in JSON and evaluation in VS Code ([#94](https://github.com/fino-run/taro/issues/94)), the result of `check` in JSON and errors in VS Code while typing (first step of [#213](https://github.com/fino-run/taro/issues/213)), every compile error of a file at once and `taro guide` ([#214](https://github.com/fino-run/taro/issues/214), still open) |
 
 ## In work
 
@@ -28,14 +28,14 @@ On `main`. The latest release is [0.3.0](https://github.com/fino-run/taro/releas
 
 | | Issue | Work | Why here |
 | --- | --- | --- | --- |
-| 1 | [#214](https://github.com/fino-run/taro/issues/214) | Every error of a file at once, and a one-page guide for agents | Steps 2 and 5 need more than the first error |
+| 1 | [#214](https://github.com/fino-run/taro/issues/214) | Measure the [one-page guide](guide.md) with small models. The guide, `taro guide` and every error of a file at once are done | Shows what the page lacks for a small model. `taro new` sends every agent to it |
 | 2 | [#270](https://github.com/fino-run/taro/issues/270) | Check code and describe functions over `taro repl --json` | Uses the form of errors from [#213](https://github.com/fino-run/taro/issues/213) |
 | 3 | [#271](https://github.com/fino-run/taro/issues/271) | Contracts: rules between arguments and on results, for `test --auto` | Settles what a test report says, before step 4 makes it a library |
 | 4 | [#272](https://github.com/fino-run/taro/issues/272) | The `test --auto` engine, called from Taro code and the REPL | After steps 2 and 3, whose forms it uses |
-| 5 | [#213](https://github.com/fino-run/taro/issues/213) | The rest of the language server: definitions, hover, rename | Needs step 1. Lune cannot read its messages without a relay, and fino can, so it may move after step 6 |
+| 5 | [#213](https://github.com/fino-run/taro/issues/213) | The rest of the language server: definitions, hover, rename | Uses every error of a file, from [#214](https://github.com/fino-run/taro/issues/214). Lune cannot read its messages without a relay, and fino can, so it may move after step 6 |
 | 6 | [#215](https://github.com/fino-run/taro/issues/215) | Taro on [fino](https://github.com/joshrotenberg/fino): `.taro` files run there directly, then `taro` itself with the type checker inside | Waits for fino 0.1.0 |
 | 7 | [#217](https://github.com/fino-run/taro/issues/217), [#218](https://github.com/fino-run/taro/issues/218) | Scripts that continue after a crash, and a list of what a script can touch, designed together | Both need to know what each outside call is. Whether it is safe to repeat decides how a script continues. The proofs need nothing first, and the rest runs on fino |
-| 8 | [#238](https://github.com/fino-run/taro/issues/238) | The compiler in Taro, one file at a time | [#268](https://github.com/fino-run/taro/issues/268) can compare the two compilers. After step 1, which changes how the compiler reports errors |
+| 8 | [#238](https://github.com/fino-run/taro/issues/238) | The compiler in Taro, one file at a time | [#268](https://github.com/fino-run/taro/issues/268) can compare the two compilers. After [#214](https://github.com/fino-run/taro/issues/214), which changed how the compiler reports errors |
 | 9 | [#212](https://github.com/fino-run/taro/issues/212) | Small programs with nothing to install, then native code from typed modules | Last. Native code has to give the same results as the compiler does today, and [#268](https://github.com/fino-run/taro/issues/268) can check that. Whether small programs are built by Taro or fino is open |
 
 At any time:

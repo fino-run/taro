@@ -145,7 +145,7 @@ rokit install
 	["AGENTS.md"] = [[
 # Agent instructions
 
-This project is written in [Taro](https://github.com/fino-run/taro) {taro}, a Lisp that compiles to strict-typed Luau. The [language reference]({docs}/reference.md) describes all of it: read it before writing Taro, and do not guess syntax from Fennel, Clojure or Luau.
+This project is written in [Taro](https://github.com/fino-run/taro) {taro}, a Lisp that compiles to strict-typed Luau. Run `taro guide` before writing Taro: it prints one page with the forms that most programs use. The [language reference]({docs}/reference.md) has the rest. Do not guess syntax from Fennel, Clojure or Luau.
 
 ## The loop
 

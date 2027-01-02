@@ -52,9 +52,10 @@ The `taro` executable from a release and `lune run cli.luau` from a checkout tak
 | `taro tasks` | List the tasks in `tasks.taro`, found in the current directory or the closest parent that has one. See [Tasks](#tasks) |
 | `taro task name args...` | Run a task after its dependencies, passing `args` to it. `--quiet` before `name` stops it naming each task and command on standard error |
 | `taro new name`, `taro new --lib name` | Create a project in the directory `name`: an application, or a library. See [Projects](#projects) |
+| `taro guide` | Print [Taro on one page](guide.md), for a coding agent or a person, with links to this reference for the same version |
 | `taro --version` | Print the version |
 
-A command name wins over a file of the same name: `taro test` runs the tests, while `taro ./test` runs a file named `test`. The file to run is compiled as Taro whatever its extension, unless it ends in `.luau` or `.lua`. Each command except `fmt`, `new` and `--version` takes `--native`, before the file. `test` also takes `--match text`, which runs only the tests whose names contain `text`. Errors and diagnostics go to stderr.
+A command name wins over a file of the same name: `taro test` runs the tests, while `taro ./test` runs a file named `test`. The file to run is compiled as Taro whatever its extension, unless it ends in `.luau` or `.lua`. Each command except `fmt`, `new`, `guide` and `--version` takes `--native`, before the file. `test` also takes `--match text`, which runs only the tests whose names contain `text`. Errors and diagnostics go to stderr.
 
 A file can start with a `#!` line, which the compiler and the formatter skip, so a script can run directly:
 
@@ -234,7 +235,7 @@ A request has an `op` and, for most operations, `code`. Each operation from `doc
 | `tasks.taro` | [Tasks](#tasks): `taro task check` checks types and formatting and runs the tests, and `taro task build` compiles `src` to `out` |
 | `rokit.toml` | The versions of Taro, Lune and Luau, for [Rokit](https://github.com/rojo-rbx/rokit). Taro's is the version that created the project |
 | `.github/workflows/test.yml` | A GitHub Actions workflow that installs those versions and runs `taro task check` |
-| `README.md`, `AGENTS.md` | The commands above, for people and for coding agents, with links to this reference |
+| `README.md`, `AGENTS.md` | The commands above, for people and for coding agents, with links to this reference. `AGENTS.md` tells an agent to run `taro guide` before it writes Taro |
 | `.gitignore`, `.gitattributes` | Ignore `out`; keep `\n` line endings, which `taro fmt` expects |
 
 ```sh

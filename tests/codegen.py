@@ -1476,12 +1476,20 @@ class CodegenTests(unittest.TestCase):
         taro = lambda *args, check=True: run("lune", "run", "cli.luau", *args, check=check)
         self.assertEqual(taro("check", program).stdout, "")
         taro("fmt", "--check", program)
-        data.write_bytes(b"south 3\nnorth 12.5\nnorth 2\n")
+        data.write_bytes(b"south 3\nnorth 12.5\r\nnorth 2\n")
         self.assertEqual(taro(program, data).stdout, "north    7.2\nsouth    3.0\n")
         data.write_bytes(b"north 1\nsouth x\n")
         for args, message in (([data], "line 2: expected a name and a number\n"), ([], "usage: means.taro FILE\n")):
             result = taro(program, *args, check=False)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+        printed = taro("guide").stdout
+        self.assertEqual(printed.split("```clojure\n")[1].split("```")[0], program.read_text())
+        self.assertNotIn("<!--", printed)
+        version = taro("--version").stdout.split()[1]
+        links = re.findall(r"\]\(([^)#]+)", printed)
+        self.assertEqual(set(links) - {"https://luau.org"}, {f"https://github.com/fino-run/taro/blob/v{version}/docs/reference.md"})
+        for args in (["guide", "x"], ["guide", "--native"]):
+            self.assertEqual(taro(*args, check=False).returncode, 2, args)
 
     def test_output_file(self):
         out = self.directory / "nested" / "triangular.luau"

@@ -15,7 +15,7 @@ Taro is a Lisp that compiles to strict [Luau](https://luau.org). This page has t
 (fn read-stations [text: string] -> [Station]
   (local by-name: {[string] Station} {})
   (each [i line (ipairs (text:split "\n"))]
-    (local (name value) (line:match "^(%a+) (%-?[%d.]+)$"))
+    (local (name value) (line:match "^(%a+) (%-?[%d.]+)%s*$"))
     (local number (tonumber value))
     (if (and name number)
         (do
@@ -77,7 +77,7 @@ Keep functions short. A `)` too many or too few at the end of a long one is a fr
 
 ## Types
 
-Annotate the parameters and results of functions, and each table that starts empty. The rest is inferred. The colon follows the name: `x: number`. As in values, `[ ]` is an array and `{ }` has pairs.
+Annotate the parameters and results of functions, and each table that starts empty. The rest is inferred. The colon follows the name: `x: number`. As in values, `[ ]` is an array and `{ }` has pairs. Luau's `{string}` and `{[string]: number}` work too, and `taro fmt` changes them to Taro's.
 
 <!-- doctest: (type-alias Item {:name string}) -->
 | Taro type | Luau |

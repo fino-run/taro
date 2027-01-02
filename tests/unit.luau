@@ -1816,20 +1816,29 @@ for _, result in {
 	assert(ending(result, '(error "x")'):find('return error("x")', 1, true), result)
 	assert(ending(result, '(if x (error "a") (error "b"))'):find("return (if x", 1, true), result)
 end
--- A call that never returns is the same code under T... as under (values T...)
-for _, form in exiting do
-	-- The two differ only in how the signature writes the pack.
+-- T... and (values T...) differ only in how the signature writes the pack
+local generic = table.clone(exiting)
+for _, form in {
+	'(when x (error "a"))', "(when x (values ...))", "(when x (print x))", "(if x (print x))",
+	"(var v 0) (set v x)", "(while false (print x))", "(-?> x print)", "(when x (print x) (print x))", "",
+} do
+	table.insert(generic, form)
+end
+for _, form in generic do
 	local bare = ending("-> T...", form)
 	local packed = ending("-> (values T...)", form):gsub("%(T%.%.%.%)", "T...")
 	assert(bare == packed, form .. ":\n" .. bare .. "\n" .. packed)
 end
--- A path that returns without the values of T... still returns nil, for check to report
-for _, form in {
-	'(when x (error "a"))', '(when x (print x) (error "a"))', "(when x (values ...))", "(while false (print x))", "",
-} do
-	local code = ending("-> T...", form)
-	assert(code:find("return nil", 1, true) or code:find("else nil)", 1, true), form .. ": " .. code)
+-- A generic pack may stand for values, so a path without them gives one nil, for check to report,
+-- as a single type does
+for _, result in { "-> T...", "-> (values T...)", "-> (values number? T...)", "-> (values number number T...)" } do
+	for _, form in { '(when x (error "a"))', "(when x (values ...))", "(while false (print x))", "" } do
+		local code = ending(result, form)
+		assert((code:find("return nil\n", 1, true) or code:find("else nil)", 1, true))
+			and not code:find("return nil,", 1, true) and not code:find("return\n", 1, true), result .. " " .. form .. ": " .. code)
+	end
 end
+assert(ending("-> (values T...)", "(when x (print x))"):find("return (if x then (print(x)) else nil)\n", 1, true))
 -- A local or a parameter with one of the names is a function like any other
 for _, source in {
 	'(fn f [error] -> (values) (error "x")) f', '(local error print) (fn f [] -> (values number number) (error "x")) f',

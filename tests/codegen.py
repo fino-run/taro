@@ -1161,18 +1161,22 @@ class CodegenTests(unittest.TestCase):
         for message in ["none", "two", "a", "d", "f", "h", "i", "j", "k", "l", "m", "n"]:
             self.assertIn(message, words)
 
-    def test_check_reports_a_generic_result_that_can_be_missing(self):
-        # T... may stand for values, so a path without them is reported, beside one that raises.
-        code, lines = self.check_lines("""(fn maybe<T...> [x: boolean ...: T...] -> T... (when x (values ...)))
-(fn always<T...> [...: T...] -> T... (error "always" 0))
+    def test_generic_results_that_can_be_missing_or_that_raise(self):
+        # T... may stand for values, so check reports a path without them, and none that raises.
+        for result in ["T...", "(values T...)"]:
+            with self.subTest(result=result):
+                code, lines = self.check_lines(f"""(fn maybe<T...> [x: boolean ...: T...] -> {result} (when x (values ...)))
 (local a: number (maybe false 1))
-(local b: number (always 1))
-(print (+ a b))
+(print (+ a 1))
 """)
-        self.assertEqual(code, 1)
-        errors = [line for line in lines if "TypeError" in line]
-        self.assertEqual([line.split(":")[0] for line in errors], ["1"])
-        self.assertIn("but got 'nil'", errors[0])
+                errors = [line for line in lines if "TypeError" in line]
+                self.assertEqual((code, [line.split(":")[0] for line in errors]), (1, ["1"]), lines)
+                self.assertIn("but got 'nil'", errors[0])
+                program = f"""(fn abort<T...> [] -> {result} (error "stop" 0))
+(print (pcall abort))
+"""
+                self.assertEqual(self.check_lines(program), (0, []))
+                self.assertEqual(run("luau", self.compile(program)).stdout.split(), ["false", "stop"])
 
     def test_case_with_an_optional_declared_pack(self):
         target = self.compile("""

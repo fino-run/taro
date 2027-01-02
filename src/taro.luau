@@ -33,8 +33,6 @@ type Macro = (...any) -> ...any
 -- earlier entries share with later ones.
 export type Repl = {
 	bindings: {[string]: Binding}, macros: {[string]: Macro}, preview: boolean?, session: Macros.Session?,
-	-- The type aliases of earlier entries.
-	aliases: {[string]: Binding}?,
 }
 export type Options = {
 	native: boolean?,
@@ -216,8 +214,9 @@ local function typeKey(name: string): string
 	return "(type) " .. name
 end
 
--- Records the type aliases of a block, which Luau sees in all of it, also before them.
-local function declareTypes(items: {Node}, start: number, env: Env)
+-- Records the type aliases of a block, which Luau sees in all of it, also before them. With
+-- `tail`, a do or let that ends the block adds no Luau block of its own, so its types are these.
+local function declareTypes(items: {Node}, start: number, env: Env, tail: boolean)
 	for i = start, #items do
 		local node = items[i]
 		if (isForm(node, "type-alias") or isForm(node, "export-type")) and #node.items == 3 then
@@ -230,77 +229,117 @@ local function declareTypes(items: {Node}, start: number, env: Env)
 			env[typeKey(name or written)] = {
 				target = "", mutable = false, alias = { body = node.items[3], parameters = parameters, env = env :: any },
 			}
+		elseif tail and i == #items and (isForm(node, "do") or isForm(node, "let")) then
+			declareTypes(node.items, if isForm(node, "do") then 2 else 3, env, true)
 		end
 	end
 end
 
--- Whether a value of the result type `node` can be nil, as far as the file tells. `env` has the
--- type names in scope, `arguments` what each parameter of a generic alias allows, and `seen` the
--- aliases being looked into, so that a recursive alias ends. A name that the file does not define,
--- such as geo.Point or a type parameter, rules nil out.
-local function allowsNil(node: Node, env: Env, arguments: {[string]: () -> boolean}, seen: {[Node]: boolean}): boolean
-	local items = node.items
-	if node.kind == "symbol" then
-		local name = node.value
-		if name:sub(-1) == "?" then
-			return true
-		elseif arguments[name] then
-			return arguments[name]()
-		end
-		local binding = env[typeKey(name)]
-		if not binding then
-			return name == "nil" or name == "any" or name == "unknown"
-		end
-		local alias = binding.alias
-		if not alias or #alias.parameters > 0 or seen[alias.body] then
+-- Whether a value of the result type `result` can be nil, as far as the file tells. `env` has the
+-- type names in scope. A name that the file does not define, such as geo.Point or a type
+-- parameter, rules nil out.
+--
+-- Each alias is looked into once for each combination of what its parameters allow. Aliases may
+-- name each other, so one that is being looked into counts as ruling nil out, and everything is
+-- worked out again until no answer turns true.
+local function allowsNil(result: Node, env: Env): boolean
+	-- By alias body and what the parameters allow.
+	local known: {[Node]: {[string]: boolean}} = {}
+	local entered: {[Node]: {[string]: boolean}} = {}
+	local cyclic, changed = false, false
+	local allows: (Node, Env, {[string]: boolean}) -> boolean
+
+	local function ofAlias(binding: Binding?, given: {boolean}): boolean
+		local alias = if binding then binding.alias else nil
+		if not alias then
 			return false
 		end
-		local inner = table.clone(seen)
-		inner[alias.body] = true
-		return allowsNil(alias.body, alias.env :: any, {}, inner)
-	elseif node.kind ~= "list" or not items[1] then
-		return false
+		local arguments: {[string]: boolean}, key = {}, ""
+		for i, parameter in alias.parameters do
+			arguments[parameter] = given[i] or false
+			key ..= if given[i] then "1" else "0"
+		end
+		local body = alias.body
+		local answers = known[body] or {}
+		known[body] = answers
+		local open = entered[body] or {}
+		entered[body] = open
+		if open[key] ~= nil then
+			cyclic = cyclic or open[key]
+			return answers[key] or false
+		end
+		open[key] = true
+		local answer = allows(body, alias.env :: any, arguments)
+		open[key] = false
+		if answer and not answers[key] then
+			answers[key], changed = true, true
+		end
+		return answer
 	end
-	local head = items[1].value
-	if head == "|" or head == "&" then
-		-- A union needs one member that allows nil, an intersection all of them.
-		for i = 2, #items do
-			if allowsNil(items[i], env, arguments, seen) == (head == "|") then
-				return head == "|"
+
+	allows = function(node: Node, scope: Env, arguments: {[string]: boolean}): boolean
+		local items = node.items
+		if node.kind == "symbol" then
+			local name = node.value
+			if name:match("^:.") then
+				-- A keyword is the type of that string.
+				return false
+			elseif name:sub(-1) == "?" then
+				return true
+			elseif arguments[name] ~= nil then
+				return arguments[name]
 			end
-		end
-		return head == "&"
-	elseif head == "values" then
-		-- A pack, which rules nil out where one of its types does. A variadic type may stand for
-		-- no value. The empty pack keeps the error: the nil that a case would give does not check
-		-- against () (#294).
-		if #items == 1 then
+			local binding = scope[typeKey(name)]
+			if not binding then
+				return name == "nil" or name == "any" or name == "unknown"
+			end
+			local alias = binding.alias
+			return alias ~= nil and #alias.parameters == 0 and ofAlias(binding, {})
+		elseif node.kind ~= "list" or not items[1] then
 			return false
 		end
-		for i = 2, #items do
-			if items[i].value:sub(1, 3) ~= "..." and not allowsNil(items[i], env, arguments, seen) then
+		local head = items[1].value
+		if head == "|" or head == "&" then
+			-- A union needs one member that allows nil, an intersection all of them.
+			for i = 2, #items do
+				if allows(items[i], scope, arguments) == (head == "|") then
+					return head == "|"
+				end
+			end
+			return head == "&"
+		elseif head == "values" then
+			-- A pack, which rules nil out where one of its types does. A variadic type may stand for
+			-- no value. The empty pack keeps the error: the nil that a case would give does not check
+			-- against () (#294).
+			if #items == 1 then
 				return false
 			end
-		end
-		return true
-	elseif head == "of" and items[2] then
-		local binding = env[typeKey(items[2].value)]
-		local alias = if binding then binding.alias else nil
-		if not alias or seen[alias.body] then
-			return false
-		end
-		local inner = table.clone(seen)
-		inner[alias.body] = true
-		local bound: {[string]: () -> boolean} = {}
-		for i, parameter in alias.parameters do
-			local argument = items[i + 2]
-			bound[parameter] = function()
-				return argument ~= nil and allowsNil(argument, env, arguments, seen)
+			for i = 2, #items do
+				local item = items[i]
+				if not (item.kind == "symbol" and item.value:sub(1, 3) == "...") and not allows(item, scope, arguments) then
+					return false
+				end
 			end
+			return true
+		elseif head == "path" and #items == 2 then
+			return allows(items[2], scope, arguments)
+		elseif head == "of" and items[2] then
+			local given: {boolean} = {}
+			for i = 3, #items do
+				given[i - 2] = allows(items[i], scope, arguments)
+			end
+			return ofAlias(scope[typeKey(items[2].value)], given)
 		end
-		return allowsNil(alias.body, alias.env :: any, bound, inner)
+		return false
 	end
-	return false
+
+	while true do
+		entered, cyclic, changed = {}, false, false
+		local answer = allows(result, env, {})
+		if answer or not (cyclic and changed) then
+			return answer
+		end
+	end
 end
 
 local deepSimple: (Node) -> boolean
@@ -557,9 +596,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	local arguments: Node? = nil
 	if entry then
 		for name, binding in entry.bindings do
-			top[name] = binding
-		end
-		for name, binding in entry.aliases or {} do
 			top[name] = binding
 		end
 	end
@@ -880,7 +916,7 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 	-- form is a statement. Where one gives a value, the returns stay, for the type of the result.
 	local function body(items: {Node}, start: number, env: Env, tail: Tail, open: boolean?): string
 		items = spliced(items, start)
-		declareTypes(items, start, env)
+		declareTypes(items, start, env, tail == true)
 		local lines: {string} = {}
 		local outer = someExit
 		local function add(i: number)
@@ -1618,6 +1654,10 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			table.insert(names, target .. annotation)
 			i = nextIndex
 		end
+		-- A type parameter of this function hides an alias with its name.
+		for parameter in generics:gmatch("[%a_][%w_]*") do
+			scope[typeKey(parameter)] = { target = "", mutable = false }
+		end
 		local start = index + 1
 		local resultType = ""
 		if token(items[start], "->") then
@@ -1626,12 +1666,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 			end
 			local text = typed(items, start + 1, true)
 			resultType = ": " .. text
-			-- A case that matches nothing returns nil, unless the declared type rules nil out. A type
-			-- parameter of this function hides an alias with its name.
-			for parameter in generics:gmatch("[%a_][%w_]*") do
-				scope[typeKey(parameter)] = { target = "", mutable = false }
-			end
-			if not allowsNil(items[start + 1], scope, {}, {}) then
+			-- A case that matches nothing returns nil, unless the declared type rules nil out.
+			if not allowsNil(items[start + 1], scope) then
 				scope[strictResultKey] = inLoop
 			end
 			if text == "nil" or text == "()" then
@@ -2617,6 +2653,8 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		if not bindings or bindings.kind ~= "vector" then
 			return fail(node, "let expects a vector of name/value pairs")
 		end
+		-- The bindings share a Luau block with the types of the body.
+		declareTypes(node.items, 3, scope, tail == true)
 		local lines: {string} = {}
 		-- A binding's hoisted statements go just before it, after the bindings it can see.
 		local saved = hoist
@@ -5293,10 +5331,6 @@ local function compileRaw(source: string, filename: string?, options: Options?,
 		for name, binding in top do
 			if isField(binding.target) then
 				repl.bindings[name] = binding
-			elseif binding.alias then
-				local aliases = repl.aliases or {}
-				repl.aliases = aliases
-				aliases[name] = binding
 			end
 		end
 	end

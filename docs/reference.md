@@ -1187,7 +1187,7 @@ Luau refines types through the generated tests, so matching `{:kind :circle}` on
     {:kind :rect : w : h} (* w h)))
 ```
 
-With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out, and the name of a [type alias](#types) of the same file that allows `nil`:
+With an optional result type, such as `-> number?`, or none, a value that no clause matches gives `nil`. So does a type pack whose types all allow `nil`, such as `(values number? string?)`, where a variadic type such as `...number` rules nothing out, and the name of a [type alias](#types) of the same file that allows `nil` (each entry of `taro repl` counts as its own file):
 
 ```clojure
 (type-alias Found (| number nil))

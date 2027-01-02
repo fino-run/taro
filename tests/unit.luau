@@ -612,12 +612,48 @@ for _, source in {
 	local ok, err = pcall(evaluate, source)
 	assert(not ok and tostring(err):find("no case matched", 1, true), source .. ": " .. tostring(err))
 end
--- An alias of an earlier REPL entry
-do
-	local session = { bindings = {}, macros = {} }
-	taro.compile("(type-alias M (| number nil))", "repl", { repl = session })
-	local code = taro.compile("(fn f [x: number] -> M (case x 1 2))", "repl", { repl = session })
-	assert(not code:find("no case matched", 1, true), code)
+-- The form of a type says whether it allows nil: a keyword or a string is a string, also where it
+-- ends in ? or reads "...", and path only groups.
+for _, declared in { "(path number?)", "(values (path M) number?)", "(of Id (path number?))", "(| :a? nil)" } do
+	check(unmatched(declared, optional), nil)
+end
+for _, declared in { ":ready?", '"a?"', '(values "...")', '(values "...rest" number?)', "(values number? :a?)",
+	'(| :a? "b?")', "(path number)", "true", "(values false number?)", "{:a number?}" } do
+	local ok, err = pcall(evaluate, unmatched(declared))
+	assert(not ok and tostring(err):find("no case matched", 1, true), declared .. ": " .. tostring(err))
+end
+-- A type parameter hides an alias in a function without a result too, and a let that ends a
+-- function shares its block with the types of its body.
+local inner = "(let [f (fn [] -> T (case 0 1 2))] (type-alias T number) (f))"
+for _, source in {
+	"(type-alias T number?) (fn g<T> [n: T] (fn f [] -> T (case 0 1 n)) (f)) (g 1)",
+	"(type-alias T number?) (fn g [] " .. inner .. ") (g)",
+	"(type-alias T number?) (fn g [] " .. inner .. " nil) (g)",
+	"(type-alias T number?) (fn g [] (fn f [] -> T (case 0 1 2)) (do (type-alias T number) (f))) (g)",
+} do
+	local ok, err = pcall(evaluate, source)
+	assert(not ok and tostring(err):find("no case matched", 1, true), source .. ": " .. tostring(err))
+end
+check("(type-alias T number) (fn g [] (let [f (fn [] -> T (case 0 1 2))] (type-alias T number?) (f))) (g)", nil)
+-- Aliases that name each other, asked for in either order
+for _, declared in { "(values A B)", "(values B A)" } do
+	check(unmatched(declared, "(type-alias A (| B nil)) (type-alias B (& A any))"), nil)
+end
+-- Each alias is looked into once, not once for each time that it is named
+for _, parameter in { "", "<T>" } do
+	local function named(i)
+		return if parameter == "" then "A" .. i else "(of A" .. i .. " T)"
+	end
+	local lines = { "(type-alias A0" .. parameter .. " {:next string})" }
+	for i = 1, 26 do
+		local one = named(i - 1)
+		table.insert(lines, "(type-alias A" .. i .. parameter .. " (| " .. one .. " " .. one .. "))")
+	end
+	local result = if parameter == "" then "A26" else "(of A26 number)"
+	table.insert(lines, "(fn f [x: number y: " .. result .. "] -> " .. result .. " (case x 1 y))")
+	local started = os.clock()
+	taro.compile(table.concat(lines, "\n"), "chain")
+	assert(os.clock() - started < 2, "a chain of aliases takes too long")
 end
 
 -- pick-values (#75)
